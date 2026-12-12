@@ -1045,3 +1045,65 @@ fn glyph_clusters_map_glyphs_to_text() {
     let fi = t.text.find("fi").unwrap();
     assert!(clusters.iter().flatten().any(|r| *r == (fi..fi + 2)), "{clusters:?}");
 }
+
+// ---------------------------------------------------------------- T4 (§4.1 tests, loading off the UI thread)
+
+#[test]
+fn variable_range_and_static_700_face_per_css_fonts_4() {
+    let var = TestFont::new("Var")
+        .with_range('a', 'z', 500)
+        .with_table(b"fvar", fvar());
+    let bold = TestFont::new("Bold").style(700, false).with_range('a', 'z', 600);
+    let (mut eng, ids) = engine_with(vec![
+        FaceRule::new("W", vec![bytes(&var)]).weight(100.0, 900.0),
+        FaceRule::new("W", vec![bytes(&bold)]).weight(700.0, 700.0),
+    ]);
+    // 650 lies only inside the variable face's range: that face, instance wght 650
+    let l = eng.layout(&StyledText::plain("ab", style("W").weight(650.0)), None, 1.0);
+    let r = &l.glyph_runs()[0];
+    assert_eq!(r.font.id(), eng.fonts.face_blob_id(ids[0]));
+    assert_eq!(r.coords[0], 8192, "wght (650 − 400) / 500 = 0.5: {:?}", r.coords);
+    assert!(!r.embolden);
+    // 700 matches both rules exactly: the later-declared rule is checked first (§4.1 step 3)
+    let l = eng.layout(&StyledText::plain("ab", style("W").weight(700.0)), None, 1.0);
+    assert_eq!(runs(&l)[0].0, eng.fonts.face_blob_id(ids[1]));
+}
+
+#[test]
+fn arabic_word_in_one_range_stays_one_run() {
+    let ar = TestFont::new("Ar").with_range('\u{0621}', '\u{064A}', 400);
+    let (mut eng, ids) = engine_with(vec![
+        FaceRule::new("A", vec![bytes(&ar)]).unicode_range([0x0600..=0x06FF]),
+    ]);
+    let l = eng.layout(&StyledText::plain("مرحبا", style("A")), None, 1.0);
+    let rs = runs(&l);
+    assert_eq!(rs.len(), 1, "one shaping run keeps Arabic joining possible: {rs:?}");
+    assert_eq!(rs[0].0, eng.fonts.face_blob_id(ids[0]));
+    assert_eq!(rs[0].1.len(), 5);
+}
+
+#[test]
+fn face_loaded_on_a_worker_registers_without_file_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("face.woff2");
+    std::fs::write(&path, woff2(&latin().build(), brotli_c)).unwrap();
+    let policy = LoadPolicy {
+        root: Some(dir.path().to_path_buf()),
+        ..LoadPolicy::default()
+    };
+    let rule = FaceRule::new("Worker", vec![FaceSource::File(path.clone())]);
+    let loaded = std::thread::spawn(move || LoadedFace::load(&rule, &policy, None))
+        .join()
+        .unwrap()
+        .expect("loads on the worker");
+    assert_eq!(loaded.rule().family, "Worker");
+    // the file is gone before registration: registering and shaping need no I/O
+    drop(dir);
+    let mut store = FontStore::new();
+    let generation = store.generation();
+    let id = store.add_loaded(loaded);
+    assert!(store.generation() > generation);
+    let mut eng = TextEngine::new(store);
+    let l = eng.layout(&StyledText::plain("fix", style("Worker")), None, 1.0);
+    assert_eq!(runs(&l)[0].0, eng.fonts.face_blob_id(id));
+}

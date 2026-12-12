@@ -2907,6 +2907,7 @@ dependencies = [
  "markise-theme",
  "memchr",
  "proptest",
+ "tempfile",
  "unicode-segmentation",
 ]
 

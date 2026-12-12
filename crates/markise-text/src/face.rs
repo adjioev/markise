@@ -492,6 +492,11 @@ impl LoadedFace {
         &self.rule
     }
 
+    /// Id of the font data: glyph runs shaped with this face report it (`GlyphRun::font`).
+    pub fn blob_id(&self) -> u64 {
+        self.blob.id()
+    }
+
     /// Size of the font data held.
     pub fn byte_len(&self) -> usize {
         self.blob.data().len()

@@ -26,6 +26,8 @@ markise-testfmt.workspace = true
 criterion.workspace = true
 markise-corpus.workspace = true
 proptest.workspace = true
+# theme folders with font files (ADR 0005 T4 tests)
+tempfile.workspace = true
 
 [[bench]]
 name = "layout"

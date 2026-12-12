@@ -19,4 +19,5 @@ mod segments;
 mod site;
 mod source_view;
 mod theme;
+mod theme_fonts;
 mod view;

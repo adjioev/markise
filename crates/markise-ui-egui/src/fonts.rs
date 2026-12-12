@@ -1357,4 +1357,71 @@ mod tests {
         assert_eq!(r.locals, vec![("jb".to_string(), "JetBrains Mono".to_string())]);
         assert_ne!(r.key(), FontRequest::default().key());
     }
+
+    /// ADR 0005 T4: one scan of the font folders feeds the `local()` index of the parley path.
+    #[test]
+    fn system_index_scan_fills_the_local_name_index_t4() {
+        let dir = tempfile::tempdir().unwrap();
+        let (regular, bold) = loco_faces();
+        std::fs::write(dir.path().join("r.ttf"), regular).unwrap();
+        std::fs::write(dir.path().join("b.otf"), bold).unwrap();
+        let idx = SystemFonts::scan(&[dir.path().to_path_buf()]);
+        let names = idx.face_names();
+        assert_eq!(names.files(), 2);
+        for name in [
+            "Loco Sans Bold",
+            "LocoSans-Bold",
+            "locosans-regular",
+            "Loco Sans Regular",
+        ] {
+            assert!(names.find(name).is_some(), "{name}");
+        }
+        assert_eq!(names.find("LocoSans-Bold").unwrap().path, dir.path().join("b.otf"));
+    }
+
+    fn loco_faces() -> (Vec<u8>, Vec<u8>) {
+        use markise_text::testing::TestFont;
+        let regular = TestFont::new("Loco Sans").with_range(' ', '~', 500).build();
+        let bold = TestFont::new("Loco Sans")
+            .style(700, false)
+            .with_range(' ', '~', 650)
+            .build();
+        (regular, bold)
+    }
+
+    /// ADR 0005 T4: the parley plan keeps CSS order — a loaded `@font-face` family, then an
+    /// installed family with its regular and bold faces; `local()` resolves through the index.
+    #[test]
+    fn parley_plan_keeps_css_order_and_loads_theme_and_installed_faces_t4() {
+        let fonts = tempfile::tempdir().unwrap();
+        let (regular, bold) = loco_faces();
+        std::fs::write(fonts.path().join("r.ttf"), &regular).unwrap();
+        std::fs::write(fonts.path().join("b.otf"), bold).unwrap();
+        let theme_dir = tempfile::tempdir().unwrap();
+        std::fs::write(theme_dir.path().join("prose.ttf"), regular).unwrap();
+        let css = "@font-face { font-family: Prose; src: url(prose.ttf); }\n\
+                   @font-face { font-family: Heavy; src: local('LocoSans-Bold'); }\n\
+                   body { font-family: Prose, 'Loco Sans', serif; }\n\
+                   h1, h2 { font-family: Heavy, Prose; }\n";
+        std::fs::write(theme_dir.path().join("t.css"), css).unwrap();
+        let path = theme_dir.path().join("t.css");
+        let imported = markise_theme::import_theme_file(&path, &Default::default()).unwrap();
+        let mut req = FontRequest::of(imported.variant(false));
+        req.parley = true;
+        let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
+        let r = resolve_with(&req, &idx);
+        let plan = &r.parley;
+        assert_eq!(plan.faces.len(), 2, "{:?} missing {:?}", plan.faces, r.missing);
+        assert_eq!(
+            plan.body,
+            vec![PlanEntry::Theme("Prose".into()), PlanEntry::Installed(0)]
+        );
+        assert_eq!(plan.installed[0].name, "Loco Sans");
+        assert_eq!(plan.installed[0].faces.len(), 2, "regular and bold");
+        let heading = plan.heading.as_ref().expect("heading stack");
+        assert_eq!(heading[0], PlanEntry::Theme("Heavy".into()));
+        // without the parley flag no theme face is read
+        req.parley = false;
+        assert!(resolve_with(&req, &idx).parley.is_empty());
+    }
 }
