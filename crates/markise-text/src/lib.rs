@@ -14,10 +14,13 @@
 pub mod coverage;
 pub mod face;
 pub mod fallback;
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]
+mod folder_fonts;
 pub mod keys;
 mod layout;
 pub mod matching;
 pub mod names;
+pub mod script_fallback;
 mod store;
 pub mod style;
 pub mod styled;

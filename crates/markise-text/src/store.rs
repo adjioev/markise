@@ -212,6 +212,10 @@ impl FontStore {
                     shared: false,
                     system_fonts: system,
                 });
+                #[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]
+                if system {
+                    crate::folder_fonts::load(&mut collection, &dirs);
+                }
                 // touch the family list so the platform enumeration happens here
                 let _ = collection.family_names().count();
                 let names = FaceNameIndex::scan(&dirs);

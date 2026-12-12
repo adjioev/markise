@@ -1144,3 +1144,63 @@ fn tabs_among_overlapping_runs_widen_by_their_own_style() {
         assert!((got - want).abs() < 0.01, "tab at {at}: {got} vs {want}");
     }
 }
+
+// ---------------------------------------------------------------- script fallback (T6, §4.6)
+
+#[test]
+fn script_fallback_tables_are_well_formed_t6() {
+    use markise_text::script_fallback::all_tables;
+    use parley::fontique::{Script, ScriptExt};
+    for (platform, table) in all_tables() {
+        let mut seen = Vec::new();
+        for row in table {
+            let code = std::str::from_utf8(&row.script).unwrap();
+            assert!(Script::from_bytes(row.script).sample().is_some(), "{platform}: {code}");
+            assert!(!row.families.is_empty(), "{platform}: {code}");
+            assert!(!seen.contains(&row.script), "{platform}: {code} twice");
+            seen.push(row.script);
+        }
+        // the scripts this milestone promises on every platform
+        for code in [b"Arab", b"Hebr", b"Thai", b"Deva"] {
+            assert!(
+                seen.contains(code),
+                "{platform}: {}",
+                std::str::from_utf8(code).unwrap()
+            );
+        }
+    }
+}
+
+/// Linux/FreeBSD without fontconfig: discovery reads the font folders itself; generic families
+/// and script fallbacks come from the tables (ADR 0005 §4.6, T6).
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]
+#[test]
+fn linux_folder_index_serves_generics_and_script_fallbacks_t6() {
+    let dir = tempfile::tempdir().unwrap();
+    let sans = TestFont::new("DejaVu Sans")
+        .with_range('a', 'z', 500)
+        .with_chars(" ", 250);
+    let mono = TestFont::new("DejaVu Sans Mono").with_range('a', 'z', 600);
+    let thai = TestFont::new("Noto Sans Thai").with_range('\u{0E01}', '\u{0E5B}', 700);
+    for (file, font) in [("sans.ttf", &sans), ("mono.ttf", &mono), ("thai.ttf", &thai)] {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut store = FontStore::new();
+    store.start_discovery_in(vec![dir.path().to_path_buf()], true);
+    assert!(store.wait_for_system(std::time::Duration::from_secs(20)));
+    let mut eng = TextEngine::new(store);
+    let advances = |eng: &mut TextEngine, text: &str, family: &str| -> Vec<f32> {
+        let l = eng.layout(&StyledText::plain(text, style(family)), None, 1.0);
+        l.glyph_runs()
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+            .collect()
+    };
+    // 10 px: sans 5, mono 6, Thai 7 per glyph
+    assert_eq!(advances(&mut eng, "ab", "sans-serif"), [5.0, 5.0]);
+    assert_eq!(advances(&mut eng, "ab", "monospace"), [6.0, 6.0]);
+    assert_eq!(advances(&mut eng, "ab", "system-ui"), [5.0, 5.0]);
+    // a Thai word in a sans-serif paragraph: the script fallback, no .notdef
+    let mixed = advances(&mut eng, "a กข", "sans-serif");
+    assert_eq!(mixed, [5.0, 2.5, 7.0, 7.0], "{mixed:?}");
+}

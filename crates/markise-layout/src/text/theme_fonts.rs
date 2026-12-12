@@ -43,7 +43,8 @@ impl std::fmt::Debug for InstalledFamily {
 }
 
 /// Theme fonts for [`ParleyShaper::set_fonts`](super::ParleyShaper::set_fonts), built off the
-/// UI thread. Empty = the fonts of the epaint definitions only (the default theme).
+/// UI thread, and the per-script fallback families. Empty = the fonts of the epaint definitions
+/// only (the default theme before any fallback was needed).
 #[derive(Clone, Debug, Default)]
 pub struct ParleyFontPlan {
     /// Loaded `@font-face` faces, in declaration order.
@@ -54,6 +55,9 @@ pub struct ParleyFontPlan {
     /// Heading stack; `None` = the body stack.
     pub heading: Option<Vec<PlanEntry>>,
     pub mono: Vec<PlanEntry>,
+    /// Per-script fallback families (ADR 0005 §4.6, T6): indices into [`Self::installed`], tried
+    /// in every role after the theme's stack and the epaint chain (Thai, Devanagari, …).
+    pub scripts: Vec<usize>,
 }
 
 impl ParleyFontPlan {

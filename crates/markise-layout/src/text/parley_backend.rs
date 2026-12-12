@@ -101,14 +101,36 @@ impl RoleFamilies {
         for face in &plan.faces {
             store.add_loaded(face.clone());
         }
+        let scripts = script_families(plan);
         for role in FontRole::ALL {
             let stack = plan_stack(plan, role);
             let mut families = plan_families(stack, store);
             families.append(&mut this.roles[role.index()]);
+            insert_before_generic(&mut families, &scripts);
             this.roles[role.index()] = families;
         }
         this
     }
+}
+
+/// The per-script fallback families of `plan` (ADR 0005 T6), as parley families.
+fn script_families(plan: &ParleyFontPlan) -> Vec<Family> {
+    plan.scripts
+        .iter()
+        .filter(|&&i| i < plan.installed.len())
+        .map(|&i| Family::named(&installed_alias(i)))
+        .collect()
+}
+
+/// Inserts `extra` in front of the generic family that ends a role's chain (at the end when
+/// there is none), skipping families the chain has already.
+fn insert_before_generic(families: &mut Vec<Family>, extra: &[Family]) {
+    let at = match families.last() {
+        Some(Family::Generic(_)) => families.len() - 1,
+        _ => families.len(),
+    };
+    let new: Vec<Family> = extra.iter().filter(|f| !families.contains(f)).cloned().collect();
+    families.splice(at..at, new);
 }
 
 /// Registers the faces of `defs` (see [`RoleFamilies::from_font_definitions`]); returns the

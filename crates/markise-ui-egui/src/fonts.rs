@@ -1094,8 +1094,9 @@ fn stretch_percent(w: ttf_parser::Width) -> f32 {
 }
 
 /// [`resolve_with`] against the global system index (blocking on the first call).
-/// Also loads the system default faces (with the CJK and symbol fallbacks when `fallback`). File reads:
-/// call on the theme worker.
+/// Also loads the system default faces (with the CJK and symbol fallbacks when `fallback`, and on
+/// the parley path the per-script fallback families, [`add_script_fallbacks`]). File reads: call
+/// on the theme worker.
 pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
     let mut r = if req.is_empty() {
         ResolvedFonts::default()
@@ -1103,7 +1104,27 @@ pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
         resolve_with(req, SystemFonts::global())
     };
     r.defaults = load_defaults(fallback);
+    if req.parley && fallback {
+        add_script_fallbacks(&mut r.parley, SystemFonts::global());
+    }
     r
+}
+
+/// The parley path's per-script fallback (ADR 0005 §4.6, T6): for each script row of this
+/// platform's table ([`markise_text::script_fallback`]) the first installed family, loaded into
+/// `plan` (all its style faces; mapped when they live in the OS-protected folder). The CJK rows
+/// are skipped: the CJK face of [`DefaultFaces`] serves them, as on the epaint path. Loaded with
+/// the CJK and symbol fallback, i.e. once a document shows a character no loaded face has.
+pub fn add_script_fallbacks(plan: &mut ParleyFontPlan, idx: &SystemFonts) {
+    use markise_text::script_fallback::{CJK_SCRIPTS, platform_table};
+    for row in platform_table().iter().filter(|r| !CJK_SCRIPTS.contains(&r.script)) {
+        let Some(i) = row.families.iter().find_map(|name| installed_family(name, idx, plan)) else {
+            continue;
+        };
+        if !plan.scripts.contains(&i) {
+            plan.scripts.push(i);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1530,6 +1551,44 @@ mod tests {
         // without the parley flag no theme face is read
         req.parley = false;
         assert!(resolve_with(&req, &idx).parley.is_empty());
+    }
+
+    /// ADR 0005 T6: the parley path's per-script fallback loads the first installed family of
+    /// this platform's Thai and Devanagari rows; a paragraph in those scripts then shapes without
+    /// `.notdef` on the default fonts. Synthetic fonts under the table's family names.
+    #[test]
+    fn script_fallback_families_reach_the_parley_chain_t6() {
+        use markise_layout::TextShaper as _;
+        use markise_text::testing::TestFont;
+        let family_of = |code: &[u8; 4]| {
+            let table = markise_text::script_fallback::platform_table();
+            table.iter().find(|r| &r.script == code).unwrap().families[0]
+        };
+        let (thai, deva) = (family_of(b"Thai"), family_of(b"Deva"));
+        let fonts = tempfile::tempdir().unwrap();
+        let thai_font = TestFont::new(thai).with_range('\u{0E01}', '\u{0E5B}', 700);
+        let deva_font = TestFont::new(deva).with_range('\u{0900}', '\u{097F}', 600);
+        std::fs::write(fonts.path().join("thai.ttf"), thai_font.build()).unwrap();
+        std::fs::write(fonts.path().join("deva.ttf"), deva_font.build()).unwrap();
+        let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
+        let mut plan = ParleyFontPlan::default();
+        add_script_fallbacks(&mut plan, &idx);
+        let names: Vec<&str> = plan.scripts.iter().map(|&i| plan.installed[i].name.as_str()).collect();
+        assert_eq!(names, [thai, deva]);
+
+        let defs = definitions_with(&DefaultFaces::default(), &FontSet::default());
+        let notdef = |plan: &ParleyFontPlan, text: &str| {
+            let mut shaper = markise_layout::ParleyShaper::with_fonts(&defs, plan);
+            let style =
+                markise_layout::TextStyle::new(10.0, 14.0, markise_layout::FontRole::Body, egui::Color32::BLACK);
+            let block = shaper.shape(&markise_layout::StyledText::single(text, style), None);
+            let parley = block.as_any().downcast_ref::<markise_layout::text::ParleyBlock>();
+            parley.unwrap().has_notdef()
+        };
+        for text in ["Thai: \u{0E01}\u{0E02}", "Hindi: \u{0915}\u{0916}"] {
+            assert!(notdef(&ParleyFontPlan::default(), text), "{text:?} needs the fallback");
+            assert!(!notdef(&plan, text), "{text:?}");
+        }
     }
 
     fn sys_face(name: &str, weight: u16, italic: bool, stretch: f32) -> SysFace {
