@@ -439,6 +439,7 @@ impl EditorView {
     /// Updates the view's focus (reveal set, virtual paragraph) for the current selection.
     /// Returns `true` when the focused item's layout input changed.
     pub fn refresh_focus(&mut self) -> bool {
+        let composed = self.sync_composition();
         if !self.reveal {
             // frozen (pointer drag): the markers shown stay as they are, so the geometry under
             // the pointer does not shift mid-selection (ADR 0006 §2.4, M2b-6)
@@ -448,7 +449,24 @@ impl EditorView {
         let focus = self.session.selection().primary().focus;
         let f = markise_layout::caret::focus_for(&self.view, focus, self.reveal);
         self.view.set_caret_source(focus.offset);
-        self.view.set_focus(f)
+        self.view.set_focus(f) | composed
+    }
+
+    /// Shows the session's IME composition in the view (ADR 0005 §4.4). Returns `true` when
+    /// the display changed.
+    pub fn sync_composition(&mut self) -> bool {
+        let look = self.session.composition().map(|c| c.look());
+        self.view.set_composition(look)
+    }
+
+    /// The caret inside the shown preedit, in absolute document coordinates; `None` when no
+    /// fragment shows the preedit (the UI then draws it at the caret itself).
+    pub fn preedit_caret_rect(&mut self, shaper: &mut dyn TextShaper, images: &dyn Images) -> Option<Rect> {
+        let cursor = self.session.composition()?.caret();
+        let mut g = self.geometry(shaper, images);
+        let (i, r) = g.preedit_caret(cursor)?;
+        let y = self.view.item_y(i) as f32;
+        Some(r.translate(epaint::vec2(0.0, y)))
     }
 
     /// Toggles the collapsible block at item `idx`. Closing a callout around the caret moves the

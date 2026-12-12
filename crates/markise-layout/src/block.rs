@@ -419,11 +419,18 @@ pub struct ItemFocus {
     /// whitespace lies outside the item's source span, so the item hash does not change while
     /// it grows (issue #16).
     pub trailing_len: u32,
+    /// The IME composition shown in this item (ADR 0005 §4.4): set by the view on every item
+    /// the composition touches, also when the caret is elsewhere.
+    pub compose: Option<crate::compose::ItemCompose>,
 }
 
 impl ItemFocus {
     pub fn is_empty(&self) -> bool {
-        self.reveal.is_empty() && !self.raw_source && !self.virtual_after && self.trailing_ws.is_none()
+        self.reveal.is_empty()
+            && !self.raw_source
+            && !self.virtual_after
+            && self.trailing_ws.is_none()
+            && self.compose.is_none()
     }
 }
 
@@ -798,6 +805,8 @@ struct InlineBuilder<'a> {
     link_targets: Option<&'a dyn crate::links::LinkTargets>,
     /// How review marks are shown (issue #88).
     review: ReviewView,
+    /// The IME composition shown in the item ([`ItemFocus::compose`]).
+    compose: Option<&'a crate::compose::ItemCompose>,
 }
 
 impl<'a> InlineBuilder<'a> {
@@ -822,6 +831,7 @@ impl<'a> InlineBuilder<'a> {
             measure: false,
             link_targets: None,
             review: ReviewView::All,
+            compose: None,
         }
     }
 
@@ -887,6 +897,7 @@ impl<'a> InlineBuilder<'a> {
             self.reveal = &f.reveal;
             self.trailing = f.trailing_ws;
             self.src = src;
+            self.compose = f.compose.as_ref();
         }
         self
     }
@@ -1105,7 +1116,22 @@ impl<'a> InlineBuilder<'a> {
         let mut job = std::mem::take(&mut self.job);
         self.finish(&mut job);
         job.source_map = Some(Arc::new(std::mem::take(&mut self.map)));
-        (job, std::mem::take(&mut self.links))
+        let mut links = std::mem::take(&mut self.links);
+        self.show_composition(&mut job, &mut links);
+        (job, links)
+    }
+
+    /// Hides the replaced selection and inserts the preedit (ADR 0005 §4.4), moving the
+    /// marks with the text.
+    fn show_composition(&self, job: &mut StyledText, links: &mut Links) {
+        let Some(c) = self.compose else { return };
+        let Some(splice) = crate::compose::apply(job, c) else {
+            return;
+        };
+        for (r, _) in links.iter_mut() {
+            *r = splice.map_range(r);
+        }
+        links.retain(|(r, _)| !r.is_empty());
     }
 
     fn flush(&mut self) {
@@ -1114,7 +1140,8 @@ impl<'a> InlineBuilder<'a> {
             let mut job = std::mem::take(&mut self.job);
             self.finish(&mut job);
             job.source_map = Some(Arc::new(std::mem::take(&mut self.map)));
-            let links = std::mem::take(&mut self.links);
+            let mut links = std::mem::take(&mut self.links);
+            self.show_composition(&mut job, &mut links);
             self.segments.push(Segment::Text(job, links));
         } else {
             self.map = SourceMap::default();
@@ -2371,6 +2398,7 @@ pub fn layout_item(
                 x,
                 y,
                 width,
+                p.focus.and_then(|f| f.compose.as_ref()),
             );
         }
         _ if p.disclosure.is_some() => {
@@ -2661,6 +2689,7 @@ pub fn layout_item(
                 y,
                 width,
                 hl,
+                p.focus.and_then(|f| f.compose.as_ref()),
             );
         }
         ItemKind::Math => {
@@ -2704,6 +2733,7 @@ pub fn layout_item(
                         x,
                         y,
                         width,
+                        p.focus.and_then(|f| f.compose.as_ref()),
                     );
                 }
             }
@@ -2749,6 +2779,7 @@ pub fn layout_item(
                     x,
                     y,
                     width,
+                    p.focus.and_then(|f| f.compose.as_ref()),
                 );
             }
         }
@@ -2766,6 +2797,7 @@ pub fn layout_item(
                 x,
                 y,
                 width,
+                p.focus.and_then(|f| f.compose.as_ref()),
             );
         }
         ItemKind::Table => {
@@ -4022,8 +4054,11 @@ fn code_box(
     x: f32,
     y: f32,
     width: f32,
+    compose: Option<&crate::compose::ItemCompose>,
 ) -> f32 {
-    code_box_hl(out, shaper, t, bx, lines, origin, seg, text, label, x, y, width, None)
+    code_box_hl(
+        out, shaper, t, bx, lines, origin, seg, text, label, x, y, width, None, compose,
+    )
 }
 
 /// `lines` (absolute) joined with `\n`.
@@ -4105,6 +4140,7 @@ fn code_box_hl(
     y: f32,
     width: f32,
     hl: Option<CodeHl>,
+    compose: Option<&crate::compose::ItemCompose>,
 ) -> f32 {
     let size = t.code_block_size();
     let mut st = Style::base(size, (size * 1.5).round(), color(bx.text));
@@ -4178,6 +4214,9 @@ fn code_box_hl(
             }
         };
         job.source_map = Some(Arc::new(lines_map(chunk, origin)));
+        if let Some(c) = compose {
+            crate::compose::apply(&mut job, c);
+        }
         let g = shaper.shape(&job, wrapped(inner_w));
         let gh = g.size().y;
         blocks.push((h, g));

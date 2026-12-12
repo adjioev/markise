@@ -182,6 +182,34 @@ fn locate(fs: &[Frag<'_>], p: ItemPos) -> Option<(usize, usize)> {
     Some((i, t.min(f.text.text().len())))
 }
 
+/// Caret rectangle (item-local) at byte `cursor` of the preedit shown at item-relative source
+/// offset `anchor` in layout `l`: the fragment whose `Synthetic` piece there shows it.
+pub fn preedit_caret(l: &BlockLayout, anchor: u32, preedit: &str, cursor: usize) -> Option<Rect> {
+    if preedit.is_empty() {
+        return None;
+    }
+    for p in &l.prims {
+        let Prim::Text { pos, text, .. } = p else { continue };
+        let Some(at) = preedit_start(text.as_ref(), anchor, preedit) else {
+            continue;
+        };
+        let r = text.caret_rect(LocalPos::new(at + cursor.min(preedit.len()), Affinity::Upstream));
+        return Some(r.translate(pos.to_vec2()));
+    }
+    None
+}
+
+/// Where fragment `t` shows `preedit` at source offset `anchor`.
+fn preedit_start(t: &dyn TextBlock, anchor: u32, preedit: &str) -> Option<usize> {
+    let map = t.source_map()?;
+    map.pieces.iter().find_map(|pc| {
+        let shows = pc.kind == PieceKind::Synthetic
+            && pc.source == (anchor..anchor)
+            && t.text().get(pc.text.start as usize..pc.text.end as usize) == Some(preedit);
+        shows.then_some(pc.text.start as usize)
+    })
+}
+
 /// Caret rectangle (item-local, zero width) of `p` in layout `l`.
 pub fn caret_rect(l: &BlockLayout, p: ItemPos) -> Option<Rect> {
     if p.virt {
@@ -578,6 +606,7 @@ pub fn focus_for(view: &View, pos: DocPos, reveal: bool) -> Option<(usize, ItemF
         virtual_exit: pos.virt.saturating_sub(1),
         trailing_ws: None,
         trailing_len: 0,
+        compose: None,
     };
     if !reveal || p.virt {
         return Some((i, f));
@@ -679,6 +708,16 @@ impl Geometry<'_> {
         let (i, p) = self.item_pos(pos)?;
         let l = self.layout(i);
         caret_rect(&l, p).map(|r| (i, r))
+    }
+
+    /// The caret inside the shown IME preedit (ADR 0005 §4.4): at byte `cursor` of the preedit
+    /// (item, item-local rect); `None` when no fragment shows it (an empty paragraph or cell).
+    pub fn preedit_caret(&mut self, cursor: usize) -> Option<(usize, Rect)> {
+        let look = self.view.composition()?.clone();
+        let i = self.view.model().item_at_offset(look.anchor);
+        let rel = look.anchor.checked_sub(self.view.model().item_start(i))? as u32;
+        let l = self.layout(i);
+        preedit_caret(&l, rel, &look.preedit, cursor).map(|r| (i, r))
     }
 
     /// The document position at item-local point `pt` of item `i`.

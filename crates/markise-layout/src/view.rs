@@ -90,6 +90,9 @@ pub struct View {
     refs: std::cell::RefCell<std::collections::HashMap<u64, Box<[u64]>>>,
     /// Editing state of the item holding the caret (ADR 0006 §2.4): part of that item's key.
     focus: Option<(usize, ItemFocus, u64)>,
+    /// The IME composition shown (ADR 0005 §4.4) and its hash: part of the keys of the items it
+    /// touches ([`View::set_composition`]).
+    composition: Option<(crate::CompositionLook, u64)>,
     caret_item: Option<usize>,
     /// Where the caret is ([`View::set_caret_source`]).
     caret_source: Option<usize>,
@@ -138,6 +141,7 @@ impl View {
             review: crate::block::ReviewView::All,
             refs: Default::default(),
             focus: None,
+            composition: None,
             caret_item: None,
             caret_source: None,
             paging: Default::default(),
@@ -1018,6 +1022,80 @@ impl View {
         true
     }
 
+    /// Shows an IME composition (ADR 0005 §4.4) or stops showing it: the items it touches get
+    /// new cache keys and estimated heights. Returns `true` when the display changed.
+    pub fn set_composition(&mut self, look: Option<crate::CompositionLook>) -> bool {
+        if self.composition.as_ref().map(|c| &c.0) == look.as_ref() {
+            return false;
+        }
+        // a preedit update re-measures only the anchor's item, not a long replaced selection
+        let same_replaced = self.composition.as_ref().map(|c| &c.0.replaced) == look.as_ref().map(|l| &l.replaced);
+        let changed = |v: &View| match same_replaced {
+            true => v
+                .composition
+                .as_ref()
+                .map(|c| v.model.item_at_offset(c.0.anchor))
+                .map(|i| i..=i),
+            false => v.composition_items(),
+        };
+        let before = changed(self);
+        self.composition = look.map(|l| {
+            let mut h = crate::model::hasher();
+            std::hash::Hash::hash(&l, &mut h);
+            (l, std::hash::Hasher::finish(&h))
+        });
+        let after = changed(self);
+        for i in before.into_iter().flatten().chain(after.into_iter().flatten()) {
+            self.reset_height(i);
+        }
+        true
+    }
+
+    /// The IME composition shown.
+    pub fn composition(&self) -> Option<&crate::CompositionLook> {
+        self.composition.as_ref().map(|c| &c.0)
+    }
+
+    /// The items the composition shows in: the anchor's and those of the replaced selection.
+    fn composition_items(&self) -> Option<std::ops::RangeInclusive<usize>> {
+        let (c, _) = self.composition.as_ref()?;
+        if self.model.items.is_empty() {
+            return None;
+        }
+        let at = |x: usize| self.model.item_at_offset(x);
+        let (lo, hi) = match &c.replaced {
+            Some(r) => (at(r.start.min(c.anchor)), at(r.end.max(c.anchor))),
+            None => (at(c.anchor), at(c.anchor)),
+        };
+        Some(lo..=hi)
+    }
+
+    fn composition_touches(&self, i: usize) -> bool {
+        self.composition_items().is_some_and(|r| r.contains(&i))
+    }
+
+    /// The editing state item `i` is laid out with: the caret's focus and the composition's part.
+    fn item_focus(&self, i: usize) -> Option<ItemFocus> {
+        let mut f = self.focus.as_ref().filter(|f| f.0 == i).map(|f| f.1.clone());
+        if let Some((c, _)) = &self.composition
+            && self.composition_touches(i)
+        {
+            let part = c.for_item(self.model.item_start(i));
+            if !part.is_empty() {
+                f.get_or_insert_with(ItemFocus::default).compose = Some(part);
+            }
+        }
+        f
+    }
+
+    fn reset_height(&mut self, i: usize) {
+        if i < self.exact.len() {
+            let (v, e) = self.initial_height(i);
+            self.heights.set(i, v);
+            self.exact[i] = e;
+        }
+    }
+
     /// The current focus (item, state).
     pub fn focus(&self) -> Option<(usize, &ItemFocus)> {
         self.focus.as_ref().map(|(i, f, _)| (*i, f))
@@ -1137,6 +1215,11 @@ impl View {
             && *fi == i
         {
             extra ^= fh.rotate_left(7) | (1 << 62);
+        }
+        if let Some((_, ch)) = &self.composition
+            && self.composition_touches(i)
+        {
+            extra ^= ch.rotate_left(37) | (1 << 61);
         }
         if it.has_wikilink {
             extra ^= self
@@ -1325,6 +1408,7 @@ impl View {
                         .map(|o| self.practice_hides_heading(o))
                         .collect()
                 });
+                let focus = self.item_focus(i);
                 let laid = self.with_native_params(i, |look| {
                     let params = LayoutParams {
                         theme: &self.theme,
@@ -1339,7 +1423,7 @@ impl View {
                         disclosure_depth: self.disclosures.depth(i),
                         expanded: self.expanded.contains(&i),
                         code_runs: runs.as_deref(),
-                        focus: self.focus.as_ref().filter(|f| f.0 == i).map(|f| &f.1),
+                        focus: focus.as_ref(),
                         diagram: dstate.as_ref(),
                         ppp: self.ppp,
                         links: &*self.links,
