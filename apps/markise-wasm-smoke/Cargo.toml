@@ -1,6 +1,6 @@
 [package]
 name = "markise-wasm-smoke"
-description = "ADR 0005 T6: the parley text path in a headless browser (fonts from bytes, shaping, glyph atlas, IME text agent)"
+description = "ADR 0005 T6: the parley text path in a headless browser (fonts, shaping, atlas, IME agent)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

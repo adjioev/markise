@@ -551,7 +551,8 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     order, a request equal to the last one is not sent again), and the font-generation bump relays the visible items, as on
     the epaint path (ADR 0004 "lazy fallback fonts"). This is the bounded font-miss worker; a
     per-script fallback beyond the epaint chain's faces is not looked up (T5/T6 with the
-    platform gate and the Linux policy).
+    platform gate and the Linux policy). *[T6]* The same request now also loads the per-script
+    fallback families (§4.6).
   - Tests: §4.1 cases still missing after T1 (variable `100 900` + static 700 face; an Arabic
     word in one range stays one run; a face loaded on a worker registers and shapes with its
     file gone) in `markise-text/tests/text.rs`; importer → FontStore → shaper
@@ -613,7 +614,7 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
   - **Script fallback.** The parley path uses the epaint chain's tail for scripts the theme does
     not cover: the platform CJK and symbol faces (loaded by the font-miss worker) and the colour
     emoji face. That is what the platform gate checks; per-script lookup beyond those faces
-    (Thai, Devanagari, …) is T6 with the Linux policy (§4.6).
+    (Thai, Devanagari, …) is T6 with the Linux policy (§4.6). *[T6]* Done: §4.6.
   - **Platform gate (§5).** `markise-ui-egui/tests/it/platform_gate.rs`: with the OS's own fonts,
     the colour emoji face is found and has its platform table kind (macOS sbix, Windows COLR,
     Linux CBDT or COLRv1), a face / ZWJ family / flag / newer emoji shape as one glyph each, every
@@ -834,7 +835,8 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
   and a table cell (suppressed in all three fragments, single edit on commit).
 - **Gate**: those tests plus **manual real-IME tests before M2 acceptance**: macOS Japanese
   (Kotoeri), Simplified Chinese Pinyin, Korean; Windows (MS-IME) and Linux (IBus or Fcitx) before
-  release. The web build's text agent is checked in the wasm smoke (T6).
+  release. The web build's text agent is checked in the wasm smoke (T6). *[T6]* Done with injected
+  browser composition events (§4.6); no real browser IME is driven.
 
 ### 4.5 Accessibility
 
@@ -858,6 +860,50 @@ past the viewport). Tested with VoiceOver; NVDA and Orca before release.
   in a headless browser that loads fonts, shapes, paints through the atlas and exercises egui's
   IME text agent — compiling is not enough.
 
+*[T6, 2026-12-12] Implemented:*
+
+- **Linux / FreeBSD (decided as proposed).** `markise-text` no longer enables fontique's
+  `system` backend there. `FontStore` discovery loads the platform font folders (the
+  `FaceNameIndex` folders: `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts`,
+  `~/.fonts`) with fontique's path loader — each file is memory-mapped when a face of it is
+  first used, as fontique's own platform backends do — and sets what fontconfig used to answer
+  from explicit tables (`markise-text/src/{folder_fonts,script_fallback}.rs`): generic families
+  (`sans-serif`/`system-ui`: DejaVu Sans, Noto Sans, Liberation Sans, Cantarell, Ubuntu;
+  `serif`, `monospace`, `emoji`, `math` likewise) and per-script fallbacks (Arabic, Hebrew,
+  Thai, Lao, Khmer, Myanmar, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu,
+  Kannada, Malayalam, Sinhala, Tibetan, Georgian, Armenian, Ethiopic; Han, kana and Hangul with
+  the Noto CJK faces first). The crate feature `fontconfig` restores fontique's fontconfig
+  backend (dlopen) for users who need their fontconfig rules; it is off by default, so no C
+  library is loaded. Users of this path: PDF/PNG export (`markise-pdf`) and `markise-text`
+  itself; the app's parley path never used fontique discovery (§4.1 "Font misses").
+  Not done: Han unification by locale (documents carry no language yet; Han gets the
+  Simplified Chinese face first), fontconfig's aliases and per-user rules (`fonts.conf`).
+- **Script fallback on the app's parley path, every platform.** The same tables, one per
+  platform (macOS: Thonburi, Kohinoor Devanagari, Geeza Pro, …; Windows: Leelawadee UI, Nirmala
+  UI, Segoe UI, …; Linux: Noto Sans Thai, Noto Sans Devanagari, …): when a document first shows
+  a character no loaded face has, the theme worker loads — with the CJK and symbol faces — the
+  first installed family of each non-CJK row (all its style faces; mapped from the OS-protected
+  folder, so a face costs only the pages drawn) into `ParleyFontPlan::scripts`. Every role's
+  chain tries them after the theme stack and the epaint chain, before the trailing generic
+  family. The epaint path is unchanged (it cannot shape these scripts anyway).
+- **wasm smoke.** `apps/markise-wasm-smoke` (wasm32 only; an empty library elsewhere) runs in a
+  headless browser with `wasm-bindgen-test` (`scripts/wasm-smoke.sh`, CI job `wasm smoke`,
+  `docs/ci.md`). Five tests: egui's bundled faces (bytes in the binary) as the Markise families
+  shape Latin text without `.notdef`; a WOFF 1.0 `@font-face` face from bytes
+  (`FaceSource::Bytes`) is CSS-matched and its GSUB `fi` ligature applied; Thai breaks inside a
+  spaceless run (`complex-scripts`, ICU4X dictionary data); the glyph atlas rasterises a block
+  with vello_cpu and uploads one page, painted as one textured mesh; eframe's web runner
+  (WebGL via glow) with its IME text agent — composition events on the agent's `<input>`
+  (`compositionstart`, `input` with `isComposing`, `compositionend`) reach an egui text field
+  as `Preedit`/`Commit`, and the committed text is shaped with `ParleyShaper` and painted
+  through the atlas in that frame. The atlas, rasteriser and painter are compiled from
+  `markise-ui-egui`'s `text_paint/{atlas,raster,paint}.rs` unchanged (painting moved out of
+  `text_paint/mod.rs` so these three files use no other module of the crate), because
+  `markise-ui-egui` does not build for wasm (file dialogs, file watching, trash, native menus).
+  Not covered: the Markise app and document layout in the browser, theme loading, real browser
+  IMEs (events are injected), pixels on the canvas (the test checks the atlas and the meshes,
+  not the WebGL output), browsers other than Chrome.
+
 ## 5. Migration plan (small mergeable milestones)
 
 Each milestone keeps `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace` green,
@@ -877,6 +923,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T5 | Remaining text on parley (tables, code, TOC, footnotes, front matter), chunk boundaries (§4.2: S5 design or the documented degraded mode), colour emoji incl. COLRv1 path and `monocolorEmoji` | per-kind tests; §4.2 boundary tests; UAX #9 selection-rect tests | **platform gate**: screenshot + fallback checks on macOS (sbix), Windows (Segoe UI Emoji COLR, YaHei) and Linux (Noto Color Emoji, Noto CJK) before parley becomes the default |
 | | *[T5 status 2026-12-12]* | done in the degraded mode of §4.2 (see *[T5]* in §3, §4.1, §4.2): per-kind tests (tables, code, TOC, footnotes, front matter vs epaint), tabs as four spaces, CSS baseline shift for superscript/subscript/footnote references, colour emoji (shared emoji face, COLRv1 via vello_cpu with outline fallback, `monocolorEmoji`), cut positions and block base direction for pieces, §4.2 boundary tests, UAX #9 selection-rect tests (LTR and RTL paragraphs), platform gate test with screenshots in CI | **Platform gate**: macOS run locally (Apple Color Emoji, sbix; Hiragino Sans GB; screenshot `gate-macos.png`); Windows and Linux from the `full-ci` run of PR #278 (artifacts `text-gate-<os>`). Bench, same machine and session, T4 → T5, epaint / parley: open 1 MB 12.8 → 11.7 / 13.1 → 12.5 ms; open 10 MB 74.5 → 72.6 / 73.0 → 74.8 ms; wheel p99 1.42 → 1.34 / 2.12 → 2.28 ms; scrollbar jump p99 4.18 → 4.17 / 9.44 → 9.14 ms (still #274); NFR-10 idle 0 both. `--bench layout -- theme-fonts` cold first screen 1.22 / 1.52 ms (bundled / theme faces) on both T4 and T5 today (the T4 row's 1.21 / 1.38 ms were a quieter machine). New `remaining-text` benches: cut positions of a 200 KiB line 1.13 ms (spaced) / 0.29 ms (no spaces, forced cuts); base direction of a 64 KiB neutral block 1.14 ms (only when its first strong character is that far in); 64 code lines with tabs 227 µs vs 191 µs with spaces. Default stays epaint until the jump p99 (#274) and the Windows/Linux gate are accepted |
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
+| | *[T6 status 2026-12-12]* | done (see *[T6]* in §4.6): `apps/markise-wasm-smoke` with five `wasm-bindgen-test` browser tests (bundled faces from bytes, WOFF `@font-face` from bytes with GSUB ligature, Thai dictionary breaks, atlas raster + upload + one mesh per page, eframe web runner + IME text agent into a text field painted on the parley path); Linux/FreeBSD discovery from the font folders with explicit generic and per-script fallback tables, fontconfig as the opt-in `fontconfig` feature; per-script fallback families on the app's parley path on every OS; tests `script_fallback_tables_are_well_formed_t6`, `linux_folder_index_serves_generics_and_script_fallbacks_t6` (Linux CI), `script_fallback_families_reach_the_parley_chain_t6` | **Gate**: the five browser tests pass in headless Chrome on the Linux CI runner (SwiftShader WebGL; job `wasm smoke`, PR #279) and locally in a Chromium-based browser (`NO_HEADLESS=1`). CI cost: 3.5 min first run (runner install 67 s), 2 min 17 s with the cached runner and no Cargo cache (build 72 s, browser 7 s). Debug test wasm 85 MB (not a product build). No hot path changed: script families join a chain only after a missing glyph asked for the fallback, so the T5 bench numbers stand (not re-run). Not measured: Linux discovery time on a real desktop. Deferred (issue #274): Han unification by locale, fontconfig rules without the feature, canvas pixels, real browser IMEs, the app itself on wasm. Default stays epaint |
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |

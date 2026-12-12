@@ -1,6 +1,7 @@
 //! `markise-text` (L2): GUI-free text shaping and paragraph layout for Markise (ADR 0005).
 //!
-//! - [`FontStore`]: fontique collection (system fonts discovered on a worker thread), theme
+//! - [`FontStore`]: fontique collection (system fonts discovered on a worker thread: CoreText,
+//!   DirectWrite, on Linux/FreeBSD the font folders with the tables of [`script_fallback`]), theme
 //!   `@font-face` faces ([`FaceRule`]) loaded from files (confined, size-capped, WOFF/WOFF2
 //!   unwrapped), `local()` via the adapter-owned [`FaceNameIndex`], font generation.
 //! - CSS Fonts 4 face matching: face-set selection on descriptors ([`matching`]) and per-grapheme
