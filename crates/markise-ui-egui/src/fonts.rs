@@ -17,9 +17,11 @@
 //! font folders and reading each face's name table; ~100 ms, so callers run it off the UI
 //! thread) and takes up to three installed families per stack, in stack order, as fallbacks in
 //! front of egui's defaults. Generic families (`serif`, `monospace`, …) map to per-platform
-//! lists; `sans-serif` / `system-ui` mean the default body font. `@font-face` rules contribute
-//! their `local("…")` names; their font **files are not loaded yet** (C3, the next milestone
-//! with custom shaping), so such families fall back to the next installed name in the stack.
+//! lists; `sans-serif` / `system-ui` mean the default body font. For epaint, `@font-face` rules
+//! contribute their `local("…")` names; their font files are not loaded, so such families fall
+//! back to the next installed name in the stack. For the parley path (ADR 0005 T4,
+//! [`FontRequest::parley`]) the worker also loads the `@font-face` faces and the installed
+//! families' faces into a [`ParleyFontPlan`] (CSS face matching happens in `markise-text`).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};

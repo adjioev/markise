@@ -3,7 +3,8 @@
 Status: **proposed** (2026-10-26; revised after two review passes the same day; **T0 spikes
 S1–S5 and T1 done 2026-10-27**, results in §7 and recommended changes marked *[T0]*; **T2
 seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implemented 2026-12-12**, see
-*[T3]* notes in §3.1, §4.1 and §5). Supersedes
+*[T3]* notes in §3.1, §4.1 and §5; **T4 implemented 2026-12-12**, see *[T4]* notes in §4.1 and
+§5). Supersedes
 the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
@@ -490,10 +491,70 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     measured 0.98–1.03).
   - Known differences kept: a row that mixes fonts (inline code in a paragraph) is up to a
     point taller on parley, whose line box follows CSS; headings sit a pixel lower at 2×.
+    *(T4 decided the row height, below: such rows are no longer taller.)*
   - Still open, tracked in issue #274: scrollbar-jump p99 (below), `valign`, `FontTweak`s,
     the mixed-font row height decision, colour emoji (T5), theme fonts instead of egui's font
     definitions (T4), quad batching, page growth, hinting of synthetic bold, glyphs above
     512 px (one atlas page; they were clipped at 341 px before T3 and are now skipped).
+
+- *[T4, 2026-12-12] Implemented* (`markise-text/src/{face,store,names}.rs`,
+  `markise-layout/src/text/{theme_fonts,parley_backend}.rs`, `markise-ui-egui/src/fonts.rs`,
+  `themes.rs`):
+  - **Importer → FontStore.** Each imported `@font-face` rule (`markise_theme::FontFace`, which
+    now records its theme folder as `root`) maps to a `FaceRule` (`local()` and file sources in
+    order; remote and `data:` sources are never loaded), weight range, italic, `unicode-range`.
+    The theme worker loads the rules (`LoadedFace::load`: file confined to the theme folder,
+    size cap, WOFF/WOFF2 unwrapped, validated, a collection face copied out) and the UI thread
+    only registers them (`FontStore::add_loaded`, no I/O; 24 µs for a plan of four faces). Load
+    failures go to the theme report.
+  - **CSS stacks per role.** The worker turns the theme's body, heading and mono stacks into a
+    `ParleyFontPlan` in CSS order: a family with a loaded `@font-face` face is matched by
+    `markise-text` per §4.1 (descriptors, reverse declaration order, `unicode-range`, cluster
+    support, synthesis only when the matched set lacks the style); an installed family is
+    resolved with ADR 0004's index and registered with up to four of its faces (nearest regular,
+    bold, italic, bold italic) so fontique matches weight and style; a generic family uses ADR
+    0004's platform lists and `sans-serif` ends the stack. Bold roles ask for weight 700.
+    The epaint chains follow as the fallback tail, each epaint face registered (without a copy)
+    once at weight 400 for regular roles and once at 700 for bold roles, so the tail never
+    emboldens a face the epaint path draws as is (the default theme uses the same faces as in T3).
+    This replaces T2/T3's bootstrap from egui's font definitions as the source of theme fonts;
+    the plan is built only when the parley path is selected (`ThemeManager::set_parley_fonts`).
+  - **One font index.** ADR 0004's scan of the platform font folders also fills the `local()`
+    index (`FaceNameIndex::insert`; full, PostScript and "family subfamily" names), so the
+    folders are read once. The scanner stays in `markise-ui-egui` (ttf-parser), feeding
+    `markise-text`'s index type, rather than moving down.
+  - **Row height (decision).** Themes give `line-height` as a number (the theme model stores a
+    factor), and CSS inherits a number as a number: inline code gets the paragraph's factor times
+    its own, smaller size, its line box is centred on its own glyphs and fits the paragraph's
+    row. The parley path does exactly that (a monospace run inside a paragraph takes the
+    paragraph's factor; an all-monospace text keeps its own), so a row with inline code is as
+    tall as a plain row — the same as in a browser and in the HTML export, and the same as the
+    epaint row (test `inline_code_does_not_grow_the_row_t4`, 1× and 2×; T3's absolute line
+    height made it 27 px against 26 px). Rows still follow the CSS line box, so inline content
+    that really overflows the strut grows its row as in CSS. Headings sitting a pixel lower at
+    2× (baseline rounding inside the snapped row) is kept.
+  - **Font misses.** Shaping on the parley path never touches files: theme faces and installed
+    families arrive as bytes from the theme worker, the epaint faces are already loaded or
+    mapped, and fontique's own system discovery is not used (no lazy family lookups). A
+    character no registered face covers is a miss: the layout reports it (`lacks_glyphs`), the
+    app asks the same theme worker for the fallback fonts (CJK, symbols; one worker thread, jobs in
+    order, a request equal to the last one is not sent again), and the font-generation bump relays the visible items, as on
+    the epaint path (ADR 0004 "lazy fallback fonts"). This is the bounded font-miss worker; a
+    per-script fallback beyond the epaint chain's faces is not looked up (T5/T6 with the
+    platform gate and the Linux policy).
+  - Tests: §4.1 cases still missing after T1 (variable `100 900` + static 700 face; an Arabic
+    word in one range stays one run; a face loaded on a worker registers and shapes with its
+    file gone) in `markise-text/tests/text.rs`; importer → FontStore → shaper
+    (`markise-layout/tests/it/theme_fonts.rs`: regular/bold/mono faces, no synthesis for a real
+    bold, synthesis for a missing one, missing and escaping files reported and falling back);
+    the gate — every built-in theme, light and dark, renders with its `@font-face` files when
+    they are present (synthetic files written at test time; drake: JetBrains Mono, lapis:
+    Cantarell / SourceHanSerifCN / JetBrainsMono, phycat: LXGW WenKai / CascadiaCode); the plan
+    keeps CSS order and the index scan fills the `local()` names (`markise-ui-egui` `fonts`).
+  - Not done here: the built-in themes still ship without their font files (OFL-1.1; the CJK
+    faces are tens of MB each) — they render with them when a user supplies the files or has
+    the `local()` fonts installed; `data:` sources; `@font-face` files on the epaint path;
+    epaint `FontTweak`s; colour emoji (T5).
 
 **Font misses.** A fallback face that is not mapped yet, or a family not yet indexed, must not
 block the UI thread (async collection construction alone does not prevent later lazy lookups,
@@ -701,6 +762,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T3 | Glyph atlas + `ParleyShaper` behind a runtime switch (default epaint): paragraphs, headings, lists, quotes | glyph-run snapshots; atlas eviction/regeneration; kittest screenshots per shaper | NFR-3/5 benches pass on the parley path; RSS delta ≤ 10 MB (§3.1) |
 | | *[T3 status 2026-12-12]* | done (see *[T3]* in §4.1): bounded atlas with eviction/regeneration, faithful synthesis, egui's coverage curve and hinting, pixel-snapped rows; glyph-run snapshots, atlas tests, per-shaper kittest screenshots | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×), epaint / parley, before → after T3: open 1 MB 12.3 → 11.9 / 12.3 → 12.1 ms; open 10 MB 73.9 → 73.4 / 72.8 → 72.8 ms (NFR-2/3 OK); wheel p99 1.45 → 1.40 / 2.17 → 2.15 ms (NFR-5 OK at 120 fps); scrollbar jump p99 4.33 → 4.03 / 9.12 → 9.32 ms (60 fps OK, over S4's 8 ms: issue #274); NFR-10 idle 0 repaints both. Window start (warm, 1 MB): first frame 174–195 / 173–194 ms, document frame 200–221 / 200–220 ms. RSS Δ in a window +2–3 MB (§3.1). Default stays epaint |
 | T4 | Theme fonts on the parley path (§4.1), C3/TH-1/TH-2; ADR 0004 index reused (coordinate with the themes owner) | §4.1 matching tests; importer → FontStore integration | built-in themes render with their `@font-face` files when present |
+| | *[T4 status 2026-12-12]* | done (see *[T4]* in §4.1): `@font-face` faces loaded on the theme worker and CSS-matched, stacks in CSS order with installed families' real faces, epaint faces as the tail, one font-folder scan, row height decided (inline code takes the paragraph's line-height factor); §4.1 tests, importer → FontStore tests, built-in theme gate test, `theme_shots` with `MARKISE_SHOT_FONTS` | `cargo bench -p markise-ui-egui --bench viewer` (default theme, headless, Apple M1 Max, 1×), epaint / parley, T3 → T4: open 1 MB 11.9 → 11.9 / 12.1 → 12.3 ms; open 10 MB 73.4 → 73.0 / 72.8 → 72.0 ms; wheel p99 1.40 → 1.39 / 2.15 → 2.25 ms; scrollbar jump p99 4.03 → 4.15 / 9.32 → 9.22 ms (still #274); NFR-10 idle 0 both. `cargo bench -p markise-layout --bench layout -- theme-fonts`: installing a 4-face plan 24 µs; cold first screen of the 1 MB corpus at 2× 1.21 ms with bundled faces, 1.38 ms with theme faces (per-cluster CSS matching). Default stays epaint |
 | T5 | Remaining text on parley (tables, code, TOC, footnotes, front matter), chunk boundaries (§4.2: S5 design or the documented degraded mode), colour emoji incl. COLRv1 path and `monocolorEmoji` | per-kind tests; §4.2 boundary tests; UAX #9 selection-rect tests | **platform gate**: screenshot + fallback checks on macOS (sbix), Windows (Segoe UI Emoji COLR, YaHei) and Linux (Noto Color Emoji, Noto CJK) before parley becomes the default |
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
@@ -769,7 +831,8 @@ defects. **Recommended ADR changes ([T0] marks above):** vello_cpu as the only r
 swash); 512² initial atlas page; theme-face loading on a worker; S5 design per §4.2 (option b +
 off-thread analysis, upstream context API later); adopt ADR 0006 Q10 (`DocPos.virt`,
 item-relative `FragmentId`); keep `complex-scripts` as a feature (owner decision on +3.1 MB);
-move ADR 0004's font index into `markise-text` (T4).
+move ADR 0004's font index into `markise-text` (T4; *[T4]* done as one scan in ADR 0004's index
+that also fills `markise-text`'s `local()` index, see §4.1).
 
 ### 7.2 First round (2026-10-26)
 
