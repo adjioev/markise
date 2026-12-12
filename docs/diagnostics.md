@@ -57,6 +57,23 @@ Hinting rounds horizontal strokes up to 3 px and takes 2 px off the height of a 
 (29 rows against 31 in every other renderer); vertical strokes are not fitted. Stroke-rich scripts
 such as Cyrillic show it most.
 
+## Text backend (ADR 0005)
+
+Document text is shaped and drawn by epaint by default. `MARKISE_TEXT=parley` switches the
+document panes to the parley path (`crates/markise-layout/src/text/parley_backend.rs`) and its
+glyph atlas (`crates/markise-ui-egui/src/text_paint/`); window chrome keeps egui's text. The
+switch is for development and comparison until the parley path becomes the default.
+
+| Variable | Effect |
+|---|---|
+| `MARKISE_TEXT=parley` | parley shaping and the glyph atlas for document text (anything else: epaint) |
+
+The parley path uses the same faces as epaint and follows the same hinting and coverage curve,
+so `MARKISE_TEXT_GAMMA` and `MARKISE_TEXT_HINTING` above apply to it too. Its atlas holds at most
+four monochrome and two colour pages of 512² pixels; when full, the least recently used page is
+cleared and reused. `cargo bench -p markise-ui-egui --bench viewer` honours the switch and then
+also prints the atlas counters (pages, glyphs, rasterisations, evictions, bytes uploaded).
+
 ## Scrolling (issue #86)
 
 The document panes (rendered view, source editor, both panes of Side by Side) scroll as follows

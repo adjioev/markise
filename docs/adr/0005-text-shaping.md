@@ -2,7 +2,8 @@
 
 Status: **proposed** (2026-10-26; revised after two review passes the same day; **T0 spikes
 S1–S5 and T1 done 2026-10-27**, results in §7 and recommended changes marked *[T0]*; **T2
-seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5). Supersedes
+seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implemented 2026-12-12**, see
+*[T3]* notes in §3.1, §4.1 and §5). Supersedes
 the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
@@ -267,8 +268,8 @@ delta against the epaint path on the same document and window (T3 gate). Planned
 
 | Item | Budget | Notes |
 |---|---|---|
-| Monochrome glyph atlas | 1024² RGBA = 4 MiB GPU + ≤ 4 MiB CPU staging. *[T0]* **start at 512²** (1 + 1 MiB), grow 512² → 1024² → 2048² on demand | egui textures are RGBA; LRU eviction by page first, growth to 2048² (16 + 16 MiB) only if eviction thrashes, and only within the §3.1 delta; CPU staging limited to dirty regions. S1 measured the 1024² page alone at ≈ 7–11 MB RSS (fails the budget with discovery: Δ +13.6…17.4 MB); with 512² Δ = +6.0…7.5 MB. S4: the whole 10 MB corpus used 6.3 % of a 1024² page at 1× (26 % at 2×) |
-| Colour emoji atlas | 512² RGBA = 1 MiB GPU + 1 MiB staging, max 1024² | emoji capped at 2× the text size in px |
+| Monochrome glyph atlas | 1024² RGBA = 4 MiB GPU + ≤ 4 MiB CPU staging. *[T0]* **start at 512²** (1 + 1 MiB), grow 512² → 1024² → 2048² on demand. *[T3]* **up to 4 pages of 512²**, each 1 MiB GPU + 256 KiB CPU (alpha only; RGBA only for the uploaded region); a full atlas reuses its least recently used page instead of growing | egui textures are RGBA; LRU eviction by page first, growth to 2048² (16 + 16 MiB) only if eviction thrashes, and only within the §3.1 delta; CPU staging limited to dirty regions. S1 measured the 1024² page alone at ≈ 7–11 MB RSS (fails the budget with discovery: Δ +13.6…17.4 MB); with 512² Δ = +6.0…7.5 MB. S4: the whole 10 MB corpus used 6.3 % of a 1024² page at 1× (26 % at 2×) |
+| Colour emoji atlas | 512² RGBA = 1 MiB GPU + 1 MiB staging, max 1024² | emoji capped at 2× the text size in px. *[T3]* up to 2 pages of 512² (1 + 1 MiB each) |
 | Font data | mapped, not owned | only touched pages count; fallback faces mapped on demand |
 | Shaped layouts (`TextBlock`s) | inside the existing 16 MB layout-cache bound | parley layouts may cost more per char than galleys: measure in T1, adjust the bound |
 | epaint's own font atlas | shrinks | document text leaves it; chrome text stays |
@@ -278,6 +279,13 @@ estimates. *[T0] S1 attribution (eframe window, one paragraph, macOS):* atlas pa
 MB, system discovery (fontique collection + face-name index scan) ≈ 2–4 MB, parley/fontique/ICU
 code and data + three decoded WOFF2 faces ≈ 3.5 MB. If the budget cannot be met, the atlas shrinks first (smaller pages, more eviction),
 then the layout cache.
+
+*[T3, 2026-12-12] Measured* (Apple M1 Max, macOS 26, release): the real app in a window with the 1 MB
+corpus, peak RSS over a 3 s idle run, three runs each: epaint 119–120 MB, parley 122 MB — **Δ ≈ +2–3
+MB** (gate ≤ 10 MB). Headless viewer bench (no GPU textures counted) after scrolling 60k pt: 1 MB
+corpus epaint 90 MB, parley 76 MB; 10 MB corpus 108 vs 97 MB. After 600 wheel frames and 200
+scrollbar jumps over the 10 MB corpus at 1× the atlas held **one** mono page (916 glyphs, 951
+rasterised, 0 evictions, 1.9 MiB uploaded in total, 256 KiB CPU, 1 MiB GPU).
 
 ## 4. Decision (proposed)
 
@@ -451,6 +459,40 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
   (+4.9 MB; no epaint-only build has been asked for and T3 needs it). The atlas has no eviction
   or growth bound yet: **eviction and the §3.1 RSS gate are T3 acceptance criteria** before the
   parley path can be promoted beyond the developer switch.
+
+- *[T3, 2026-12-12] Implemented* (`markise-ui-egui/src/text_paint/{atlas,raster,mod}.rs`,
+  `markise-layout/src/text/parley_backend.rs`):
+  - **Bounded atlas** (§3.1): 512² pages, at most 4 mono + 2 colour; when a glyph does not fit,
+    the least recently used page that the current egui pass has not drawn from is cleared and
+    reused, and its glyphs are rasterised again on demand (regeneration). Only when every page
+    was drawn from in the pass does the atlas add a page past the limit; a surplus page that the
+    previous pass did not use is dropped at the next pass (a working set above the limit keeps
+    its pages instead of thrashing). Counters: pages, glyphs, rasterisations, evictions, bytes
+    uploaded, CPU/GPU bytes (`MarkiseApp::glyph_atlas_stats`, printed by the viewer bench).
+  - **Painted glyphs match the shaped geometry**: the raster takes the run's font blob and
+    collection index, size in pixels (layout scale), normalised variation coordinates and
+    synthesis. Fixed: synthetic oblique leaned left (skew sign; it now leans right like a real
+    italic) and synthetic bold was keyed but not drawn (now glifo's `FontEmbolden`, em/48 per
+    side, in font units because glifo expands unhinted outlines at units-per-em; emboldened and
+    skewed glyphs are not hinted).
+  - **Same look as epaint**: hinting and the coverage-to-alpha curve come from egui's
+    `TextOptions` of the theme (`text_look.rs`, issue #172), so `MARKISE_TEXT_GAMMA` and
+    `MARKISE_TEXT_HINTING` apply to both paths; a change of look empties the atlas.
+  - **Rows snapped to device pixels** as epaint does (row height rounded, rows stacked on whole
+    pixels, baseline on a whole pixel inside the row); lines, carets, selection, hits and the
+    painted glyphs all use the snapped rows.
+  - Tests: glyph-run snapshot of headings, a wrapped paragraph with emphasis, nested and ordered
+    lists and a quote (`markise-layout/tests/it/glyph_runs.rs`, egui's bundled fonts at 2×);
+    raster geometry (baseline, outline size, oblique, bold, coverage curve) and atlas eviction,
+    regeneration, trimming and uploads (`text_paint/tests.rs`); kittest screenshots of the real
+    app per shaper, rasterised in software and compared line by line
+    (`markise-ui-egui/tests/it/text_shots.rs`: same lines, line pitch within a point, ink ratio
+    measured 0.98–1.03).
+  - Known differences kept: a row that mixes fonts (inline code in a paragraph) is up to a
+    point taller on parley, whose line box follows CSS; headings sit a pixel lower at 2×.
+  - Still open, tracked in issue #274: scrollbar-jump p99 (below), `valign`, `FontTweak`s,
+    the mixed-font row height decision, colour emoji (T5), theme fonts instead of egui's font
+    definitions (T4), quad batching, page growth, hinting of synthetic bold.
 
 **Font misses.** A fallback face that is not mapped yet, or a family not yet indexed, must not
 block the UI thread (async collection construction alone does not prevent later lazy lookups,
@@ -656,6 +698,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T2 | Seam refactor in `markise-layout` (`TextShaper`/`TextBlock`/`FragmentId`); `EpaintShaper` only; no visible change | existing tests unchanged; link hits via `TextBlock` | kittest screenshots identical to main; viewer bench ±10 % |
 | | *[T2 status 2026-10-27]* | done: seam + `EpaintShaper`, plus an interim `ParleyShaper` and atlas painter behind `MARKISE_TEXT=parley` (above). Existing tests unchanged except how they reach the galley (`Prim::Text { text, .. }` + `text.galley()`); new seam tests run the same caret/hit/selection/wrap contract on both backends (`crates/markise-layout/tests/it/seam.rs`) | `theme_shots` (all 104 shots, every built-in theme light/dark) byte-identical to `main` on repeat runs (a cold first run once showed ≤ 1-level deltas in ~100 px of 6 shots that did not reproduce; harness nondeterminism, not seen on `main` reruns); viewer bench within noise on a loaded machine; warm-process probe of the 1 MB open: doc frame 4.8 → 5.0 ms (+3 %); app binary +4.9 MB (parley, fontique, ICU4X data, glifo) |
 | T3 | Glyph atlas + `ParleyShaper` behind a runtime switch (default epaint): paragraphs, headings, lists, quotes | glyph-run snapshots; atlas eviction/regeneration; kittest screenshots per shaper | NFR-3/5 benches pass on the parley path; RSS delta ≤ 10 MB (§3.1) |
+| | *[T3 status 2026-12-12]* | done (see *[T3]* in §4.1): bounded atlas with eviction/regeneration, faithful synthesis, egui's coverage curve and hinting, pixel-snapped rows; glyph-run snapshots, atlas tests, per-shaper kittest screenshots | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×), epaint / parley, before → after T3: open 1 MB 12.3 → 11.9 / 12.3 → 12.1 ms; open 10 MB 73.9 → 73.4 / 72.8 → 72.8 ms (NFR-2/3 OK); wheel p99 1.45 → 1.40 / 2.17 → 2.15 ms (NFR-5 OK at 120 fps); scrollbar jump p99 4.33 → 4.03 / 9.12 → 9.32 ms (60 fps OK, over S4's 8 ms: issue #274); NFR-10 idle 0 repaints both. Window start (warm, 1 MB): first frame 174–195 / 173–194 ms, document frame 200–221 / 200–220 ms. RSS Δ in a window +2–3 MB (§3.1). Default stays epaint |
 | T4 | Theme fonts on the parley path (§4.1), C3/TH-1/TH-2; ADR 0004 index reused (coordinate with the themes owner) | §4.1 matching tests; importer → FontStore integration | built-in themes render with their `@font-face` files when present |
 | T5 | Remaining text on parley (tables, code, TOC, footnotes, front matter), chunk boundaries (§4.2: S5 design or the documented degraded mode), colour emoji incl. COLRv1 path and `monocolorEmoji` | per-kind tests; §4.2 boundary tests; UAX #9 selection-rect tests | **platform gate**: screenshot + fallback checks on macOS (sbix), Windows (Segoe UI Emoji COLR, YaHei) and Linux (Noto Color Emoji, Noto CJK) before parley becomes the default |
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
@@ -710,7 +753,7 @@ Raw output, commands and caveats: `spikes/adr-0005/README.md` ("T0 spikes").
 |---|---|---|---|
 | S0 throughput | parley ≤ 3× epaint per shaped KiB | epaint 0.37 77.8 µs/KiB; parley fast path 1.59×; parley with CSS theme-face matching 2.33× | GO |
 | S0 first screen | 10 MB corpus cold < 10 ms | 1.32 ms (layout of the paragraphs filling 800 px at 2×) | GO |
-| S1 start | first interactive frame < 250 ms, store loading | warm 206–229 ms (epaint 188–216); cold first run 307 ms | GO warm; repeat cold in T3 |
+| S1 start | first interactive frame < 250 ms, store loading | warm 206–229 ms (epaint 188–216); cold first run 307 ms. *[T3]* real app, warm: 173–194 ms (epaint 174–195); cold not repeated (needs purged caches) | GO warm |
 | S1 paint | paragraph < 300 ms | warm 210–233 ms; cold first run 310 ms | GO warm |
 | S1 memory | RSS Δ ≤ 10 MB vs epaint | 1024² page +13.6…17.4 MB; **512² page +6.0…7.5 MB** | GO with a 512² initial page |
 | S1 faces | correct face per weight/range | regular 79 / digits 14 / bold 10 glyphs (expected), screenshots 1×/2× light/dark | GO |

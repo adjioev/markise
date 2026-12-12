@@ -51,6 +51,22 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() as f64 - 1.0) * p).round() as usize]
 }
 
+/// The parley path's glyph atlas after the scrolling runs (pages, glyphs, raster and upload work).
+fn print_atlas(s: &markise_ui_egui::text_paint::AtlasStats) {
+    println!(
+        "  glyph atlas: {} mono + {} colour pages, {} glyphs, {} rasterised, {} pages evicted, \
+         {} KiB uploaded, {} KiB CPU, {} KiB GPU",
+        s.mono_pages,
+        s.color_pages,
+        s.glyphs,
+        s.rasterised,
+        s.evicted_pages,
+        s.uploaded_bytes >> 10,
+        s.cpu_bytes >> 10,
+        s.gpu_bytes >> 10
+    );
+}
+
 /// App options of every run: the text backend comes from `MARKISE_TEXT` (`parley` or epaint),
 /// so both shapers are measured by the same bench (ADR 0005 T3 gate).
 fn bench_options() -> AppOptions {
@@ -218,6 +234,9 @@ fn main() {
         cache.len(),
         cache.bytes() >> 20
     );
+    if let Some(atlas) = app.glyph_atlas_stats() {
+        print_atlas(&atlas);
+    }
 
     // ---- idle
     frame(&ctx, &mut app, vec![Event::PointerGone]);
