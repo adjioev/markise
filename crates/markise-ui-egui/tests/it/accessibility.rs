@@ -247,7 +247,7 @@ fn t8_words_and_lines() {
 }
 
 #[test]
-fn t8_ime_preedit_is_exposed_and_the_caret_stays_at_its_anchor() {
+fn t8_ime_preedit_is_exposed_with_the_ime_caret() {
     for b in BACKENDS {
         let mut h = open("ime", "Hello\n", b);
         key(&mut h, Key::End);
@@ -258,7 +258,11 @@ fn t8_ime_preedit_is_exposed_and_the_caret_stays_at_its_anchor() {
         h.step();
         h.step();
         assert!(text(&h).starts_with("Helloか\n"), "{b:?}: {:?}", text(&h));
-        assert_eq!(selection(&h), (5, 5), "{b:?}: the caret at the composition's anchor");
+        assert_eq!(
+            selection(&h),
+            (6, 6),
+            "{b:?}: the caret at the IME caret, after the preedit"
+        );
         h.event(Event::Ime(egui::ImeEvent::Preedit {
             text: String::new(),
             active_range_chars: None,
@@ -286,5 +290,124 @@ fn t8_large_document_exposes_only_the_laid_out_items() {
             !t.contains("Paragraph number 2999 "),
             "{b:?}: far items are not exposed"
         );
+    }
+}
+
+// ---- Codex review of #281, round 1
+
+fn request(h: &mut H, target: egui::accesskit::NodeId, action: Action) {
+    h.event(Event::AccessKitActionRequest(ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: target,
+        data: None,
+    }));
+    h.step();
+    h.step();
+}
+
+fn scroll_y(h: &mut H) -> f64 {
+    h.state_mut().viewer().unwrap().ed.view.scroll_y()
+}
+
+fn preedit(h: &mut H, s: &str) {
+    h.event(Event::Ime(egui::ImeEvent::Preedit {
+        text: s.into(),
+        active_range_chars: None,
+    }));
+    h.step();
+    h.step();
+}
+
+/// P2: the advertised ScrollDown / ScrollUp reach the document (egui's own scroll handling of
+/// the surface widget must not take them first).
+#[test]
+fn t8_r1_scroll_actions_page_the_document() {
+    let src: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    for b in BACKENDS {
+        let mut h = open("scroll", &src, b);
+        let target = doc(&h).locate().0;
+        request(&mut h, target, Action::ScrollDown);
+        let y = scroll_y(&mut h);
+        assert!(y > 100.0, "{b:?}: ScrollDown paged ({y})");
+        request(&mut h, target, Action::ScrollUp);
+        assert!(scroll_y(&mut h) < y, "{b:?}: ScrollUp");
+    }
+}
+
+/// P2: text runs and block nodes advertise ScrollIntoView, and it scrolls an exposed item that
+/// is outside the viewport into view.
+#[test]
+fn t8_r1_text_nodes_offer_scroll_into_view() {
+    let src: String = (0..400).map(|i| format!("Paragraph {i}.\n\n")).collect();
+    for b in BACKENDS {
+        let mut h = open("into-view", &src, b);
+        let runs: Vec<_> = h.query_all_by_role(Role::TextRun).map(|n| n.accesskit_node()).collect();
+        assert!(!runs.is_empty(), "{b:?}");
+        for n in &runs {
+            assert!(
+                n.data().supports_action(Action::ScrollIntoView),
+                "{b:?}: run {:?}",
+                n.value()
+            );
+        }
+        let paragraph = h.get_all_by_role(Role::Paragraph).next().unwrap().accesskit_node();
+        assert!(paragraph.data().supports_action(Action::ScrollIntoView), "{b:?}");
+        // the caret's item stays exposed when the document scrolls away from it
+        let first = runs[0].locate().0;
+        let target = doc(&h).locate().0;
+        for _ in 0..4 {
+            request(&mut h, target, Action::ScrollDown);
+        }
+        let away = scroll_y(&mut h);
+        assert!(away > 500.0, "{b:?}: {away}");
+        assert!(
+            text(&h).starts_with("Paragraph 0.\n"),
+            "{b:?}: the caret's item is still exposed"
+        );
+        request(&mut h, first, Action::ScrollIntoView);
+        assert!(scroll_y(&mut h) < away, "{b:?}: scrolled back to it");
+    }
+}
+
+/// P2: a selection an assistive technology sets during a composition ends the composition
+/// first; a commit the IME sends afterwards goes to the new place, not the old anchor.
+#[test]
+fn t8_r1_selection_from_an_assistive_technology_ends_a_composition() {
+    for b in BACKENDS {
+        let mut h = open("ime-at", "Hello world\n", b);
+        key(&mut h, Key::End);
+        preedit(&mut h, "か");
+        set_selection(&mut h, 0, 0);
+        assert!(
+            h.state_mut().viewer().unwrap().ed.session.composition().is_none(),
+            "{b:?}"
+        );
+        h.event(Event::Ime(egui::ImeEvent::Commit("家".into())));
+        h.step();
+        h.step();
+        assert_eq!(h.state().document_text().unwrap(), "家Hello world\n", "{b:?}");
+    }
+}
+
+/// P2: a preedit that replaces a whole plain paragraph (its fragment maps only the preedit)
+/// and a preedit in an empty paragraph (drawn as an overlay) are exposed, with the caret.
+#[test]
+fn t8_r1_preedit_over_a_whole_paragraph_and_in_an_empty_one_is_exposed() {
+    for b in BACKENDS {
+        let mut h = open("ime-whole", "Hello\n\nSecond\n", b);
+        key(&mut h, Key::End);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Home);
+        h.step();
+        preedit(&mut h, "かな");
+        assert!(text(&h).starts_with("かな\n"), "{b:?}: {:?}", text(&h));
+        assert_eq!(selection(&h), (2, 2), "{b:?}: the caret after the preedit");
+
+        let mut h = open("ime-empty", "Hello\n", b);
+        key(&mut h, Key::End);
+        key(&mut h, Key::Enter);
+        preedit(&mut h, "かな");
+        assert!(text(&h).starts_with("Hello\nかな\n"), "{b:?}: {:?}", text(&h));
+        assert_eq!(selection(&h), (8, 8), "{b:?}: the caret after the overlay's preedit");
     }
 }

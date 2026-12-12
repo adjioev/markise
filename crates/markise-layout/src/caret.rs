@@ -202,8 +202,8 @@ pub fn preedit_caret(l: &BlockLayout, anchor: u32, preedit: &str, cursor: usize)
     None
 }
 
-/// Where fragment `t` shows `preedit` at source offset `anchor`.
-fn preedit_start(t: &dyn TextBlock, anchor: u32, preedit: &str) -> Option<usize> {
+/// Where fragment `t` shows `preedit` at item-relative source offset `anchor` (its first byte).
+pub fn preedit_start(t: &dyn TextBlock, anchor: u32, preedit: &str) -> Option<usize> {
     let map = t.source_map()?;
     map.pieces.iter().find_map(|pc| {
         let shows = pc.kind == PieceKind::Synthetic

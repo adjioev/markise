@@ -17,7 +17,7 @@ use std::sync::Arc;
 use egui::accesskit::{self, Action, ActionData, ActionRequest, Role, TextDirection, TextPosition, TextSelection};
 use egui::{Event, Id, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use markise_doc::{DocPos, Selection};
-use markise_layout::access::{AccessRun, ItemAccess};
+use markise_layout::access::{AccessRun, ItemAccess, Preedit};
 use markise_layout::block::BlockLayout;
 use markise_layout::model::{Container, ItemKind};
 use markise_layout::text::FragmentKind;
@@ -33,6 +33,9 @@ pub(super) struct Exposed {
     /// Top relative to the surface (points).
     y: f32,
     layout: Arc<BlockLayout>,
+    /// The layout's description (reused while the layout is unchanged) and what is exposed:
+    /// the same, or with the preedit overlay drawn this frame.
+    base: Arc<ItemAccess>,
     access: Arc<ItemAccess>,
     node: Id,
     runs: Vec<Id>,
@@ -42,6 +45,29 @@ pub(super) struct Exposed {
 #[derive(Default)]
 pub(super) struct AccessState {
     exposed: Vec<Exposed>,
+    /// The preedit drawn as an overlay this frame (an empty paragraph or cell, the virtual
+    /// paragraph) and its top-left on screen.
+    pub(super) overlay: Option<(Arc<dyn markise_layout::TextBlock>, Pos2)>,
+}
+
+/// The IME composition shown this frame (ADR 0005 §4.4), located.
+struct Shown {
+    idx: usize,
+    /// Item-relative anchor.
+    anchor: u32,
+    virt: bool,
+    preedit: String,
+    /// The IME caret's byte in the preedit.
+    cursor: usize,
+}
+
+impl Shown {
+    fn preedit(&self) -> Preedit<'_> {
+        Preedit {
+            anchor: self.anchor,
+            text: &self.preedit,
+        }
+    }
 }
 
 /// The frame facts the tree is built from.
@@ -167,7 +193,7 @@ impl DocViewer {
             return;
         }
         let items = with_shaper(&ctx, parley, |sh| self.exposed_items(f, sh, images));
-        self.access.exposed = self.describe(f.id, items);
+        self.access.exposed = self.describe(f, items);
         if let Some(sel) = self.access_selection() {
             ctx.accesskit_node_builder(f.id, |n| n.set_text_selection(sel));
         }
@@ -221,28 +247,60 @@ impl DocViewer {
     }
 
     /// Accessible descriptions of `items`, reusing the last frame's for unchanged layouts.
-    fn describe(&self, id: Id, items: Vec<(usize, f32, Arc<BlockLayout>)>) -> Vec<Exposed> {
+    fn describe(&self, f: &AccessFrame<'_>, items: Vec<(usize, f32, Arc<BlockLayout>)>) -> Vec<Exposed> {
+        let shown = self.shown_composition();
         let mut out = Vec::with_capacity(items.len());
         for (idx, y, layout) in items {
-            let access = self
-                .access
-                .exposed
-                .iter()
-                .find(|e| Arc::ptr_eq(&e.layout, &layout))
-                .map(|e| e.access.clone())
-                .unwrap_or_else(|| Arc::new(ItemAccess::describe(&layout, self.ends_block(idx))));
-            let node = id.with(("a11y-item", self.item_key(idx)));
+            let here = shown.as_ref().filter(|c| c.idx == idx);
+            let base = self.base_access(idx, &layout, here);
+            let origin = pos2(f.left, f.rect.top() + y);
+            let access = match (&self.access.overlay, here) {
+                (Some((block, at)), Some(c)) => {
+                    let mut a = (*base).clone();
+                    a.show_overlay(block.as_ref(), *at - origin.to_vec2(), c.virt);
+                    Arc::new(a)
+                }
+                _ => base.clone(),
+            };
+            let node = f.id.with(("a11y-item", self.item_key(idx)));
             let runs = access.runs.iter().map(|r| run_id(node, r)).collect();
             out.push(Exposed {
                 idx,
                 y,
                 layout,
+                base,
                 access,
                 node,
                 runs,
             });
         }
         out
+    }
+
+    /// The description of `layout` (item `idx`): the last frame's when the layout is the same.
+    fn base_access(&self, idx: usize, layout: &Arc<BlockLayout>, shown: Option<&Shown>) -> Arc<ItemAccess> {
+        let reused = self.access.exposed.iter().find(|e| Arc::ptr_eq(&e.layout, layout));
+        if let Some(e) = reused {
+            return e.base.clone();
+        }
+        let preedit = shown.filter(|c| !c.virt).map(Shown::preedit);
+        Arc::new(ItemAccess::describe(layout, self.ends_block(idx), preedit))
+    }
+
+    /// The composition shown this frame, if its preedit is not empty.
+    fn shown_composition(&self) -> Option<Shown> {
+        let c = self.ed.session.composition()?;
+        if c.preedit.is_empty() {
+            return None;
+        }
+        let (idx, ip) = markise_layout::caret::item_pos(&self.ed.view, c.anchor)?;
+        Some(Shown {
+            idx,
+            anchor: ip.rel,
+            virt: ip.virt,
+            preedit: c.preedit.clone(),
+            cursor: c.caret(),
+        })
     }
 
     /// Item `idx` ends its paragraph: not a segment followed by more of the same paragraph.
@@ -257,10 +315,29 @@ impl DocViewer {
     /// The session's selection as exposed text positions (the focus alone when the anchor's
     /// item is not exposed).
     fn access_selection(&self) -> Option<TextSelection> {
+        if let Some(caret) = self.shown_composition().and_then(|c| self.preedit_caret(&c)) {
+            return Some(TextSelection {
+                anchor: caret,
+                focus: caret,
+            });
+        }
         let sel = self.ed.session.selection().primary();
         let focus = self.access_position(sel.focus)?;
         let anchor = self.access_position(sel.anchor).unwrap_or(focus);
         Some(TextSelection { anchor, focus })
+    }
+
+    /// The IME caret inside the shown preedit (in its fragment, or in the overlay).
+    fn preedit_caret(&self, c: &Shown) -> Option<TextPosition> {
+        let e = self.access.exposed.iter().find(|e| e.idx == c.idx)?;
+        let (run, k) = e
+            .access
+            .preedit_position(&e.layout, c.preedit(), c.cursor)
+            .or_else(|| e.access.overlay_position(c.virt, c.cursor))?;
+        Some(TextPosition {
+            node: e.runs[run].accesskit_id(),
+            character_index: k,
+        })
     }
 
     fn access_position(&self, pos: DocPos) -> Option<TextPosition> {

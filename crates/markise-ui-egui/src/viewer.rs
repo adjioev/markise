@@ -1234,6 +1234,7 @@ impl DocViewer {
                 painter.rect_filled(r, 0.0, fill);
             }
         }
+        self.access.overlay = None;
         if focused {
             let since = now - self.blink_from;
             let on = since >= BLINK_FOR || ((since / BLINK_HALF) as u64).is_multiple_of(2);
@@ -1250,7 +1251,10 @@ impl DocViewer {
                 let r = Rect::from_min_size(pos2(left + c.min.x - 0.75, y), vec2(1.5, c.height().max(4.0)));
                 // a preedit no fragment shows (an empty paragraph or cell) is drawn at the caret
                 let r = match &preedit {
-                    Some(block) => self.paint_preedit_overlay(&painter, ui, block, r, theme, parley.as_deref_mut()),
+                    Some(block) => {
+                        self.access.overlay = Some((block.clone(), pos2(r.center().x, r.top())));
+                        self.paint_preedit_overlay(&painter, ui, block, r, theme, parley.as_deref_mut())
+                    }
                     None => r,
                 };
                 self.caret_screen = Some(r);

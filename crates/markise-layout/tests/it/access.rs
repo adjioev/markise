@@ -40,7 +40,7 @@ fn runs_are_well_formed_and_spell_the_rendered_text_t8() {
         let vis = frame(DOC, sh, 320.0);
         let texts: Vec<String> = vis
             .iter()
-            .map(|v| text_of(&ItemAccess::describe(&v.layout, true)))
+            .map(|v| text_of(&ItemAccess::describe(&v.layout, true, None)))
             .collect();
         assert_eq!(texts[0], "Title\n", "{what}");
         assert_eq!(texts[1], "See the docs and bold code.\n", "{what}");
@@ -50,7 +50,7 @@ fn runs_are_well_formed_and_spell_the_rendered_text_t8() {
             "{what}: code lines end with a break"
         );
         for v in &vis {
-            for r in &ItemAccess::describe(&v.layout, true).runs {
+            for r in &ItemAccess::describe(&v.layout, true, None).runs {
                 let n = r.char_lens.len();
                 assert_eq!(
                     r.char_lens.iter().map(|&l| l as usize).sum::<usize>(),
@@ -70,7 +70,7 @@ fn runs_are_well_formed_and_spell_the_rendered_text_t8() {
 fn links_are_their_own_runs_on_the_line_t8() {
     both(|sh, what| {
         let vis = frame(DOC, sh, 600.0);
-        let a = ItemAccess::describe(&vis[1].layout, true);
+        let a = ItemAccess::describe(&vis[1].layout, true, None);
         let link: Vec<_> = a.runs.iter().filter(|r| r.link.is_some()).collect();
         assert_eq!(link.len(), 1, "{what}");
         assert_eq!(link[0].value, "the docs", "{what}");
@@ -88,7 +88,7 @@ fn caret_positions_round_trip_and_wrap_by_affinity_t8() {
     both(|sh, what| {
         let vis = frame(DOC, sh, 320.0);
         let l = &vis.last().unwrap().layout;
-        let a = ItemAccess::describe(l, true);
+        let a = ItemAccess::describe(l, true, None);
         let lines = a.runs.iter().filter(|r| !r.next_on_line).count();
         assert!(lines >= 3, "{what}: the paragraph wraps ({lines} lines)");
         for (i, r) in a.runs.iter().enumerate() {
@@ -109,7 +109,7 @@ fn character_boxes_match_the_caret_geometry_t8() {
     both(|sh, what| {
         let vis = frame("Hello world, and more words\n", sh, 600.0);
         let l = &vis[0].layout;
-        let a = ItemAccess::describe(l, true);
+        let a = ItemAccess::describe(l, true, None);
         let Some(Prim::Text { pos, text, .. }) = l.prims.iter().find(|p| matches!(p, Prim::Text { .. })) else {
             panic!("{what}: no text")
         };
@@ -129,7 +129,7 @@ fn long_lines_are_cut_into_linked_runs_t8() {
     both(|sh, what| {
         let src = format!("{}\n", "x".repeat(700));
         let vis = frame(&src, sh, 100_000.0);
-        let a = ItemAccess::describe(&vis[0].layout, true);
+        let a = ItemAccess::describe(&vis[0].layout, true, None);
         let parts: Vec<_> = a.runs.iter().filter(|r| r.line == 0).collect();
         assert!(parts.len() >= 3, "{what}: {} runs", parts.len());
         assert!(parts[..parts.len() - 1].iter().all(|r| r.next_on_line), "{what}");
@@ -141,7 +141,7 @@ fn long_lines_are_cut_into_linked_runs_t8() {
 fn empty_paragraphs_and_segments_t8() {
     both(|sh, what| {
         let vis = frame("Some text\n", sh, 600.0);
-        let a = ItemAccess::describe(&vis[0].layout, false);
+        let a = ItemAccess::describe(&vis[0].layout, false, None);
         assert_eq!(
             text_of(&a),
             "Some text",
@@ -153,7 +153,7 @@ fn empty_paragraphs_and_segments_t8() {
             epaint::Rect::from_min_size(epaint::pos2(0.0, 0.0), epaint::vec2(0.0, 20.0)),
             0,
         ));
-        let a = ItemAccess::describe(&l, true);
+        let a = ItemAccess::describe(&l, true, None);
         assert_eq!(a.runs.len(), 1, "{what}");
         assert_eq!(a.runs[0].source, RunSource::Empty, "{what}");
         let p = a.item_pos(&l, 0, 0).unwrap();
@@ -168,7 +168,7 @@ fn long_clusters_are_cut_at_char_boundaries_t8_r1() {
     both(|sh, what| {
         let src = format!("x e{} y\n", "\u{20d0}".repeat(150));
         let vis = frame(&src, sh, 100_000.0);
-        let a = ItemAccess::describe(&vis[0].layout, true);
+        let a = ItemAccess::describe(&vis[0].layout, true, None);
         for r in &a.runs {
             let mut at = 0;
             for &n in &r.char_lens {

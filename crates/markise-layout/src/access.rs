@@ -20,7 +20,7 @@ use markise_text::Affinity;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::block::{BlockLayout, Prim};
-use crate::caret::{ItemPos, rendered_pos, text_pos};
+use crate::caret::{ItemPos, preedit_start, rendered_pos, text_pos};
 use crate::text::{Cluster, FragmentId, LineInfo, TextBlock};
 
 /// Most characters in one run (AccessKit stores word starts as `u8`).
@@ -99,6 +99,13 @@ pub struct ItemAccess {
     pub runs: Vec<AccessRun>,
 }
 
+/// An IME preedit shown in an item (ADR 0005 §4.4): its item-relative anchor and text.
+#[derive(Clone, Copy, Debug)]
+pub struct Preedit<'a> {
+    pub anchor: u32,
+    pub text: &'a str,
+}
+
 /// One character on a line before it is cut into runs (item-local, logical order).
 #[derive(Clone, Copy, Debug)]
 struct Char {
@@ -127,9 +134,11 @@ struct Line<'a> {
 impl ItemAccess {
     /// The accessible runs of layout `l`. `ends_block`: the item ends its block (not a segment
     /// of a larger paragraph followed by more of it), so its text ends with a paragraph end.
-    pub fn describe(l: &BlockLayout, ends_block: bool) -> Self {
+    /// `preedit`: the composition shown in the item, whose fragment is exposed even when it
+    /// maps no other source (the preedit replaces all of its text).
+    pub fn describe(l: &BlockLayout, ends_block: bool, preedit: Option<Preedit<'_>>) -> Self {
         let mut runs = Vec::new();
-        let frags = text_frags(l);
+        let frags = text_frags(l, preedit);
         for (k, &(prim, frag, pos, text)) in frags.iter().enumerate() {
             // the rows of a justified paragraph are shaped one by one: one paragraph end
             let continued = frags
@@ -164,6 +173,41 @@ impl ItemAccess {
         };
         let run = self.run_at(prim, byte, p.affinity)?;
         Some((run, self.runs[run].char_index(byte)))
+    }
+
+    /// The run and character of byte `cursor` of the preedit `p` shown in layout `l`.
+    pub fn preedit_position(&self, l: &BlockLayout, p: Preedit<'_>, cursor: usize) -> Option<(usize, usize)> {
+        let (prim, at) = l.prims.iter().enumerate().find_map(|(i, prim)| match prim {
+            Prim::Text { text, .. } => preedit_start(text.as_ref(), p.anchor, p.text).map(|at| (i, at)),
+            _ => None,
+        })?;
+        let byte = at + cursor.min(p.text.len());
+        let run = self.run_at(prim, byte, Affinity::Upstream)?;
+        Some((run, self.runs[run].char_index(byte)))
+    }
+
+    /// Shows a preedit no fragment shows (an empty paragraph or cell, the virtual paragraph,
+    /// drawn as an overlay by the view): the runs of `t` placed at item-local `at` replace the
+    /// caret anchor run (`virt`: the virtual paragraph's), or are added.
+    pub fn show_overlay(&mut self, t: &dyn TextBlock, at: Pos2, virt: bool) {
+        let source = if virt { RunSource::Virtual } else { RunSource::Empty };
+        let mut runs = Vec::new();
+        for line in lines(usize::MAX, FragmentId::default(), at, t, true) {
+            push_line(&mut runs, &line, &BlockLayout::default());
+        }
+        for r in &mut runs {
+            r.source = source;
+        }
+        let slot = self.runs.iter().position(|r| r.source == source);
+        let i = slot.unwrap_or(self.runs.len());
+        self.runs.splice(i..i + usize::from(slot.is_some()), runs);
+    }
+
+    /// The run and character of byte `cursor` of an overlay shown with [`Self::show_overlay`].
+    pub fn overlay_position(&self, virt: bool, cursor: usize) -> Option<(usize, usize)> {
+        let source = if virt { RunSource::Virtual } else { RunSource::Empty };
+        let run = self.runs.iter().position(|r| r.source == source)?;
+        Some((run, self.runs[run].char_index(cursor)))
     }
 
     fn anchor_position(&self, source: RunSource) -> Option<(usize, usize)> {
@@ -216,12 +260,17 @@ impl ItemAccess {
     }
 }
 
-/// The text fragments of `l` that map to source: (prim index, fragment, anchor, text).
-fn text_frags(l: &BlockLayout) -> Vec<(usize, FragmentId, Pos2, &dyn TextBlock)> {
+/// The text fragments of `l` that map to source or show `preedit`: (prim index, fragment,
+/// anchor, text).
+fn text_frags<'a>(
+    l: &'a BlockLayout,
+    preedit: Option<Preedit<'_>>,
+) -> Vec<(usize, FragmentId, Pos2, &'a dyn TextBlock)> {
+    let shows = |t: &dyn TextBlock| preedit.is_some_and(|p| preedit_start(t, p.anchor, p.text).is_some());
     let mut out = Vec::new();
     for (prim, p) in l.prims.iter().enumerate() {
         if let Prim::Text { pos, frag, text } = p
-            && maps_source(text.as_ref())
+            && (maps_source(text.as_ref()) || shows(text.as_ref()))
         {
             out.push((prim, *frag, *pos, text.as_ref()));
         }
