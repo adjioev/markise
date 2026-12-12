@@ -717,3 +717,74 @@ pub fn woff2(sfnt_bytes: &[u8], brotli: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
     out.extend(body);
     out
 }
+
+fn push16(v: &mut Vec<u8>, x: u16) {
+    v.extend(x.to_be_bytes());
+}
+
+fn push32(v: &mut Vec<u8>, x: u32) {
+    v.extend(x.to_be_bytes());
+}
+
+/// A COLR version 1 table with one base glyph `gid` painted as PaintGlyph(`gid`) filled with a
+/// PaintLinearGradient from palette entry 0 (left) to entry 1 (right), across 1000 font units
+/// (ADR 0005 spike S4). With `broken`, the gradient's colour line offset points past the end of
+/// the table: a malformed paint graph no rasteriser can draw.
+pub fn colr_v1_gradient(gid: u16, broken: bool) -> Vec<u8> {
+    let mut t = Vec::new();
+    push16(&mut t, 1); // version
+    push16(&mut t, 0); // numBaseGlyphRecords
+    push32(&mut t, 0); // baseGlyphRecordsOffset
+    push32(&mut t, 0); // layerRecordsOffset
+    push16(&mut t, 0); // numLayerRecords
+    push32(&mut t, 34); // baseGlyphListOffset
+    for _ in 0..4 {
+        push32(&mut t, 0); // layerList, clipList, varIndexMap, itemVariationStore
+    }
+    // BaseGlyphList: one record → paint at offset 10 from the list
+    push32(&mut t, 1);
+    push16(&mut t, gid);
+    push32(&mut t, 10);
+    // PaintGlyph (format 10): Offset24 to its child paint, then the glyph id
+    t.push(10);
+    t.extend([0, 0, 6]);
+    push16(&mut t, gid);
+    // PaintLinearGradient (format 4): Offset24 to the ColorLine, then x0 y0 x1 y1 x2 y2
+    t.push(4);
+    t.extend(if broken { [0, 0x40, 0] } else { [0, 0, 16] });
+    for v in [0u16, 0, 1000, 0, 0, 1000] {
+        push16(&mut t, v);
+    }
+    // ColorLine: extend pad, two stops (offset F2Dot14, palette index, alpha F2Dot14)
+    t.push(0);
+    push16(&mut t, 2);
+    for (offset, index) in [(0u16, 0u16), (0x4000, 1)] {
+        push16(&mut t, offset);
+        push16(&mut t, index);
+        push16(&mut t, 0x4000);
+    }
+    t
+}
+
+/// A CPAL table with one palette of two colours: red (entry 0) and blue (entry 1).
+pub fn cpal_red_blue() -> Vec<u8> {
+    let mut c = Vec::new();
+    for v in [0u16, 2, 1, 2] {
+        push16(&mut c, v); // version, entries per palette, palettes, colour records
+    }
+    push32(&mut c, 14); // colour records offset
+    push16(&mut c, 0); // first colour record of palette 0
+    c.extend([0, 0, 255, 255]); // BGRA red
+    c.extend([255, 0, 0, 255]); // BGRA blue
+    c
+}
+
+impl TestFont {
+    /// Paints `c` with a COLRv1 red → blue gradient over its (rectangular) outline; see
+    /// [`colr_v1_gradient`]. `c` must already be mapped.
+    pub fn with_colr_v1(self, c: char, broken: bool) -> Self {
+        let gid = self.glyph_of(c) as u16;
+        self.with_table(b"COLR", colr_v1_gradient(gid, broken))
+            .with_table(b"CPAL", cpal_red_blue())
+    }
+}

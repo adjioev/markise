@@ -419,6 +419,28 @@ impl FontStore {
         true
     }
 
+    /// Like [`FontStore::register_shared_aliases`] for a file whose faces are interchangeable
+    /// (a colour emoji collection such as Apple Color Emoji, whose faces share one glyph set):
+    /// the whole file is registered under each alias **without a copy**, every face with the
+    /// alias's descriptors, so the first face of the file is matched first and the others only
+    /// as further candidates. A face of such a collection can be some 190 MB, which a copy would
+    /// make resident (ADR 0005 T5). Returns false when the bytes are not a font or collection.
+    pub fn register_interchangeable_faces(
+        &mut self,
+        aliases: &[(&str, f32)],
+        bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        stretch: f32,
+    ) -> bool {
+        if skrifa::raw::FileRef::new((*bytes).as_ref()).is_err() {
+            return false;
+        }
+        let blob = Blob::new(bytes);
+        for (family, weight) in aliases {
+            self.register_blob(family, blob.clone(), Some(stretch), Some(*weight));
+        }
+        true
+    }
+
     /// Registers face `index` of shared font bytes as a member of an installed family whose
     /// stretch, style and weight are read from the font itself (so fontique matches weight and
     /// style among the family's faces, as for a discovered system family).

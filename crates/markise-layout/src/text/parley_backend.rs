@@ -48,6 +48,12 @@ impl Default for RoleFamilies {
     }
 }
 
+/// Font-data name of the platform's colour emoji face in the epaint font definitions (Apple
+/// Color Emoji, Segoe UI Emoji, Noto Color Emoji). Its faces are registered without a copy
+/// ([`FontStore::register_interchangeable_faces`]): a face of Apple Color Emoji's collection is
+/// some 190 MB.
+pub const EMOJI_FACE: &str = "sys-emoji";
+
 /// Family alias of an epaint face for a regular (`false`) or bold (`true`) role.
 fn egui_alias(face: &str, bold: bool) -> String {
     if bold {
@@ -109,7 +115,12 @@ fn register_egui_faces(defs: &FontDefinitions, store: &mut FontStore) -> ahash::
     for (name, data) in &defs.font_data {
         let (regular, bold) = (egui_alias(name, false), egui_alias(name, true));
         let aliases = [(regular.as_str(), 400.0), (bold.as_str(), 700.0)];
-        if store.register_shared_aliases(&aliases, data.font.clone(), data.index, 100.0) {
+        let ok = if name == EMOJI_FACE {
+            store.register_interchangeable_faces(&aliases, data.font.clone(), 100.0)
+        } else {
+            store.register_shared_aliases(&aliases, data.font.clone(), data.index, 100.0)
+        };
+        if ok {
             registered.insert(name.clone());
         }
     }

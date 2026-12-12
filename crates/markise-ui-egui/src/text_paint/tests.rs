@@ -6,7 +6,7 @@ use markise_text::testing::TestFont;
 use markise_text::{Family, FontStore, GlyphRun, Slope, StyledText, TextEngine, TextStyle};
 
 use super::atlas::{AtlasLimits, GlyphAtlas, PAGE_SIZE};
-use super::raster::{GlyphBitmap, RasterLook, Rasterizer};
+use super::raster::{GlyphBitmap, RasterLook, Rasterizer, is_color_face, is_color_glyph};
 
 /// Rectangle glyphs: x from 50 to advance − 50 font units, y from 0 to 700 (em 1000).
 fn rect_font() -> TestFont {
@@ -47,6 +47,7 @@ fn plain_look() -> RasterLook {
     RasterLook {
         hinting: false,
         transfer: Transfer::Off,
+        monochrome_color: false,
     }
 }
 
@@ -114,6 +115,7 @@ fn coverage_curve_follows_the_text_options_t3() {
         RasterLook {
             hinting: false,
             transfer: Transfer::TwoCoverageMinusCoverageSq,
+            monochrome_color: false,
         },
     );
     let ink = |b: &GlyphBitmap| b.pixels.iter().map(|a| *a as u32).sum::<u32>();
@@ -194,6 +196,7 @@ fn a_new_look_empties_the_atlas_t3() {
     let dark = RasterLook {
         hinting: false,
         transfer: Transfer::TwoCoverageMinusCoverageSq,
+        monochrome_color: false,
     };
     atlas.begin(2, dark);
     let s = atlas.stats();
@@ -242,4 +245,92 @@ fn large_glyphs_are_not_clipped_t3() {
     // outline 50..950 × 0..700 units at 400 px
     assert!((b.width as f32 - 360.0).abs() <= 1.0, "width {}", b.width);
     assert!((b.height as f32 - 280.0).abs() <= 1.0, "height {}", b.height);
+}
+
+/// Glyph runs of 😀 in a synthetic face whose glyph is a rectangle painted by a COLRv1
+/// red → blue gradient (`broken`: a malformed paint graph), at 64 px.
+fn colr_runs(broken: bool) -> Vec<GlyphRun> {
+    let font = TestFont::new("Colr One")
+        .with_chars("\u{1F600}", 1000)
+        .with_colr_v1('\u{1F600}', broken);
+    let mut store = FontStore::new();
+    store.register_system_family(&font.family, font.build(), 100.0, 400.0);
+    let style = TextStyle {
+        families: vec![Family::named(&font.family)],
+        size: 64.0,
+        ..TextStyle::default()
+    };
+    TextEngine::new(store)
+        .layout(&StyledText::plain("\u{1F600}", style), None, 1.0)
+        .glyph_runs()
+}
+
+/// Sums of red and blue over the left and right quarters of a colour bitmap.
+fn quarter_red_blue(b: &GlyphBitmap) -> ([u32; 2], [u32; 2]) {
+    let (mut left, mut right) = ([0u32; 2], [0u32; 2]);
+    for y in 0..b.height {
+        for x in 0..b.width {
+            let px = &b.pixels[4 * (y * b.width + x)..][..4];
+            let side = if x < b.width / 4 {
+                &mut left
+            } else if x >= 3 * b.width / 4 {
+                &mut right
+            } else {
+                continue;
+            };
+            side[0] += px[0] as u32;
+            side[1] += px[2] as u32;
+        }
+    }
+    (left, right)
+}
+
+fn alpha_ink(b: &GlyphBitmap) -> u32 {
+    b.pixels.iter().map(|a| *a as u32).sum()
+}
+
+/// R11 / ADR 0005 T5: a COLRv1 paint graph is drawn in colour through vello_cpu.
+#[test]
+fn a_colrv1_glyph_is_drawn_in_colour_t5() {
+    let runs = colr_runs(false);
+    let (run, gid) = (&runs[0], runs[0].glyphs[0].id);
+    assert!(is_color_face(run) && is_color_glyph(run, gid));
+    let b = Rasterizer::default()
+        .rasterize(run, gid, 0, true, plain_look())
+        .expect("ink");
+    assert!(b.color);
+    let (left, right) = quarter_red_blue(&b);
+    assert!(
+        left[0] > left[1] && right[1] > right[0],
+        "red → blue: {left:?} {right:?}"
+    );
+}
+
+/// `monocolorEmoji`: a colour glyph with an outline is drawn as that outline, in coverage.
+#[test]
+fn monocolor_emoji_draws_the_plain_outline_t5() {
+    let runs = colr_runs(false);
+    let (run, gid) = (&runs[0], runs[0].glyphs[0].id);
+    let look = RasterLook {
+        monochrome_color: true,
+        ..plain_look()
+    };
+    let mono = Rasterizer::default().rasterize(run, gid, 0, true, look).expect("ink");
+    let colour = Rasterizer::default()
+        .rasterize(run, gid, 0, true, plain_look())
+        .expect("ink");
+    assert!(!mono.color && alpha_ink(&mono) > 0);
+    assert!(mono.width.abs_diff(colour.width) <= 1 && mono.height.abs_diff(colour.height) <= 1);
+}
+
+/// A paint graph vello_cpu cannot draw falls back to the glyph's plain outline (§3).
+#[test]
+fn an_undrawable_colour_glyph_falls_back_to_its_outline_t5() {
+    let runs = colr_runs(true);
+    let (run, gid) = (&runs[0], runs[0].glyphs[0].id);
+    assert!(is_color_glyph(run, gid));
+    let b = Rasterizer::default()
+        .rasterize(run, gid, 0, true, plain_look())
+        .expect("the outline");
+    assert!(!b.color && alpha_ink(&b) > 0);
 }

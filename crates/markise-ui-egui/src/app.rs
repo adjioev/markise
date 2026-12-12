@@ -2334,9 +2334,10 @@ impl MarkiseApp {
         plan: &markise_layout::text::ParleyFontPlan,
     ) {
         if self.text_backend == crate::text_paint::TextBackend::Parley {
+            let mono = self.themes.monocolor_emoji();
             match &mut self.parley {
-                Some(p) => p.set_fonts(&defs, plan),
-                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs, plan)),
+                Some(p) => p.set_fonts(&defs, plan, mono),
+                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs, plan, mono)),
             }
         }
         ctx.set_fonts(defs);

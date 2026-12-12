@@ -33,6 +33,7 @@ mod menus;
 mod open_latency;
 mod package_language;
 mod package_text;
+mod platform_gate;
 mod practice;
 mod preferences;
 mod progressive_open;

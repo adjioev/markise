@@ -587,3 +587,40 @@ fn collection_face_index_is_kept_parley_t2() {
         );
     }
 }
+
+/// ADR 0005 T5: the colour emoji face is registered without a copy — a face of Apple Color
+/// Emoji's collection is some 190 MB — and its first face is the one matched.
+#[test]
+fn the_emoji_collection_is_shared_not_copied_t5() {
+    use epaint::text::{FontData, FontDefinitions};
+    let a = TestFont::new("Seam Emoji A").with_chars("ab", 500).build();
+    let b = TestFont::new("Seam Emoji B").with_chars("ab", 900).build();
+    let file: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = std::sync::Arc::new(ttc(&[a, b]));
+    let name = markise_layout::text::EMOJI_FACE;
+    let mut defs = FontDefinitions::empty();
+    defs.font_data
+        .insert(name.into(), std::sync::Arc::new(FontData::from_blob(file.clone(), 0)));
+    defs.families
+        .insert(FontFamily::Name(markise_layout::FAMILY_BODY.into()), vec![name.into()]);
+    let mut p = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let s = TextStyle::new(10.0, 12.0, FontRole::Body, Color32::BLACK);
+    let blk = p.shape(&StyledText::single("ab", s), None);
+    let runs = blk
+        .as_any()
+        .downcast_ref::<ParleyBlock>()
+        .unwrap()
+        .glyph_runs()
+        .to_vec();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].font.data().len(),
+        (*file).as_ref().len(),
+        "the whole file, shared"
+    );
+    assert_eq!(runs[0].font.index(), 0);
+    assert!(
+        runs[0].glyphs.iter().all(|g| (g.advance - 5.0).abs() < 0.01),
+        "{:?}",
+        runs[0].glyphs
+    );
+}

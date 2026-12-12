@@ -151,6 +151,26 @@ jobs:
         run: cargo test --workspace --locked --no-run
       - name: Test (warm)
         run: cargo test --workspace --locked
+      # ADR 0005 T5 platform gate for the parley text path: colour emoji and CJK fallback with
+      # the platform's own fonts (macOS: Apple Color Emoji + Hiragino; Windows: Segoe UI Emoji +
+      # Microsoft YaHei; Linux: Noto Color Emoji + Noto Sans CJK, installed here only, after the
+      # workspace tests, so they keep the runner's stock fonts). Screenshots are uploaded.
+      - name: Text platform gate (parley)
+        env:
+          MARKISE_GATE_OUT: ${{ github.workspace }}/gate-shots
+          MARKISE_GATE_REQUIRE: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y --no-install-recommends fonts-noto-color-emoji fonts-noto-cjk
+          fi
+          cargo test --locked -p markise-ui-egui --test it platform_gate:: -- --nocapture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: text-gate-${{ matrix.name }}
+          path: gate-shots/*.png
+          retention-days: 7
+          if-no-files-found: warn
       # Release binaries, packages and artifacts: full matrix only. Release-profile stress
       # property coverage runs on the separate heavy path.
       - name: Build release binaries

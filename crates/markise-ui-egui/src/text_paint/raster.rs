@@ -6,13 +6,19 @@
 //! skew). How coverage becomes alpha, and whether outlines are hinted, follows egui's
 //! [`TextOptions`] of the current theme, so both text paths render with the same look
 //! (`text_look.rs`, issue #172).
+//!
+//! Colour glyphs (COLRv0/v1, sbix, CBDT; ADR 0005 §3 and T5) are drawn by vello_cpu in colour.
+//! When that draws nothing (a paint graph vello_cpu cannot draw, a malformed table) the glyph's
+//! plain outline is drawn instead, if it has one. With `monocolorEmoji`
+//! ([`RasterLook::monochrome_color`]) colour glyphs become monochrome: the plain outline when
+//! the glyph has one, else the coverage of its colour image, both tinted in the text colour.
 
 use egui::epaint::FontColorTransferFunction as Transfer;
 use egui::epaint::text::TextOptions;
 use markise_text::GlyphRun;
 use skrifa::MetadataProvider;
 use skrifa::raw::TableProvider;
-use vello_cpu::kurbo::{Affine, Diagonal2};
+use vello_cpu::kurbo::{Affine, BezPath, Diagonal2};
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
 /// Horizontal subpixel positions a glyph is rasterised at.
@@ -31,6 +37,8 @@ pub const MAX_GLYPH_PX: f32 = super::atlas::PAGE_SIZE as f32;
 pub struct RasterLook {
     pub hinting: bool,
     pub transfer: Transfer,
+    /// Draw colour glyphs as monochrome glyphs in the text colour (setting `monocolorEmoji`).
+    pub monochrome_color: bool,
 }
 
 impl RasterLook {
@@ -38,6 +46,7 @@ impl RasterLook {
         RasterLook {
             hinting: options.font_hinting,
             transfer: options.color_transfer_function,
+            monochrome_color: false,
         }
     }
 }
@@ -184,9 +193,74 @@ fn crop(rgba: &[u8], side: usize, bounds: (usize, usize, usize, usize), color: b
     out
 }
 
+/// The plain outline of glyph `gid` of the run's face on `canvas` (y down, origin at the
+/// canvas origin), unhinted at the run's size and variation; `None` when the glyph has none.
+fn plain_outline(run: &GlyphRun, gid: u32, canvas: &Canvas) -> Option<BezPath> {
+    let font = skrifa::FontRef::from_index(run.font.data(), run.font.index()).ok()?;
+    let glyph = font.outline_glyphs().get(skrifa::GlyphId::new(gid))?;
+    let coords: Vec<skrifa::instance::NormalizedCoord> = run
+        .coords
+        .iter()
+        .map(|c| skrifa::instance::NormalizedCoord::from_bits(*c))
+        .collect();
+    let size = skrifa::instance::Size::new(run.size.max(1.0));
+    let settings = skrifa::outline::DrawSettings::unhinted(size, coords.as_slice());
+    let mut pen = CanvasPen {
+        path: BezPath::new(),
+        x: canvas.origin_x as f64,
+        y: canvas.origin_y as f64,
+    };
+    glyph.draw(settings, &mut pen).ok()?;
+    (!pen.path.elements().is_empty()).then_some(pen.path)
+}
+
+/// Collects a skrifa outline as a kurbo path on a canvas: font y up becomes canvas y down.
+struct CanvasPen {
+    path: BezPath,
+    x: f64,
+    y: f64,
+}
+
+impl CanvasPen {
+    fn at(&self, x: f32, y: f32) -> (f64, f64) {
+        (self.x + x as f64, self.y - y as f64)
+    }
+}
+
+impl skrifa::outline::OutlinePen for CanvasPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.path.move_to(self.at(x, y));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.path.line_to(self.at(x, y));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.path.quad_to(self.at(cx0, cy0), self.at(x, y));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.path.curve_to(self.at(cx0, cy0), self.at(cx1, cy1), self.at(x, y));
+    }
+
+    fn close(&mut self) {
+        self.path.close_path();
+    }
+}
+
+/// How a glyph is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Draw {
+    /// vello_cpu's glyph run: outline, or the colour image of a colour glyph.
+    Glyph,
+    /// The plain outline only, even for a colour glyph.
+    Outline,
+}
+
 impl Rasterizer {
-    /// Rasterises glyph `gid` of `run` at subpixel bin `bin`; `None` for a glyph without ink or
-    /// one larger than [`MAX_GLYPH_PX`].
+    /// Rasterises glyph `gid` of `run` at subpixel bin `bin`; `color` says the glyph has a
+    /// colour image. `None` for a glyph without ink or one larger than [`MAX_GLYPH_PX`].
     pub fn rasterize(
         &mut self,
         run: &GlyphRun,
@@ -198,8 +272,35 @@ impl Rasterizer {
         if run.size > MAX_GLYPH_PX {
             return None;
         }
+        if !color {
+            return self.render(run, gid, bin, Draw::Glyph, false, look);
+        }
+        if look.monochrome_color {
+            // monocolorEmoji: the plain outline, else the colour image's coverage
+            return self
+                .render(run, gid, bin, Draw::Outline, false, look)
+                .or_else(|| self.render(run, gid, bin, Draw::Glyph, false, look));
+        }
+        // colour; the plain outline when vello_cpu draws nothing (unsupported or malformed paint)
+        self.render(run, gid, bin, Draw::Glyph, true, look)
+            .or_else(|| self.render(run, gid, bin, Draw::Outline, false, look))
+    }
+
+    /// Draws the glyph one way and crops it: RGBA when `keep_color`, else coverage.
+    fn render(
+        &mut self,
+        run: &GlyphRun,
+        gid: u32,
+        bin: u8,
+        how: Draw,
+        keep_color: bool,
+        look: RasterLook,
+    ) -> Option<GlyphBitmap> {
         let canvas = Canvas::for_run(run, bin);
-        self.draw(run, gid, &canvas, look);
+        match how {
+            Draw::Glyph => self.draw(run, gid, &canvas, look),
+            Draw::Outline => self.draw_outline(run, gid, &canvas)?,
+        }
         let side = canvas.side as usize;
         let mut pixmap = Pixmap::new(canvas.side, canvas.side);
         self.ctx.render(&mut pixmap, &mut self.res);
@@ -211,9 +312,19 @@ impl Rasterizer {
             height: y1 - y0,
             left: x0 as f32 - canvas.origin_x + bin as f32 / SUBPIXEL_BINS as f32,
             top: y0 as f32 - canvas.origin_y,
-            color,
-            pixels: crop(rgba, side, bounds, color, look),
+            color: keep_color,
+            pixels: crop(rgba, side, bounds, keep_color, look),
         })
+    }
+
+    /// Records the glyph's plain outline on the render context (white); `None` when it has none.
+    fn draw_outline(&mut self, run: &GlyphRun, gid: u32, canvas: &Canvas) -> Option<()> {
+        let path = plain_outline(run, gid, canvas)?;
+        self.ctx.reset_and_resize(canvas.side, canvas.side);
+        self.ctx
+            .set_paint(vello_cpu::color::OpaqueColor::<vello_cpu::color::Srgb>::WHITE);
+        self.ctx.fill_path(&path);
+        Some(())
     }
 
     /// Records the glyph's fill on the render context (white; colour glyphs keep their paint).

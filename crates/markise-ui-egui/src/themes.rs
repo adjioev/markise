@@ -884,6 +884,11 @@ impl ThemeManager {
         self.settings.show_toolbar
     }
 
+    /// Advanced setting `monocolorEmoji` (read from the settings file only).
+    pub fn monocolor_emoji(&self) -> bool {
+        self.settings.monocolor_emoji()
+    }
+
     /// View → Toolbar; persisted like the other settings.
     pub fn set_show_toolbar(&mut self, on: bool) {
         self.chose_toolbar = true;

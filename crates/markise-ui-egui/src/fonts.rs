@@ -340,19 +340,40 @@ fn load_into(store: &Mutex<Store>, budget: usize, path: &Path, index: u32) -> Re
 }
 
 /// Font-data name of the platform's colour emoji font.
-pub const EMOJI_FONT: &str = "sys-emoji";
+pub const EMOJI_FONT: &str = markise_layout::text::EMOJI_FACE;
 
-/// The definitions the parley backend registers: all but the colour emoji face. Parley's font store
-/// copies a face of a collection into a standalone font, and Apple Color Emoji's is some 190 MB: on
-/// the UI thread, outside [`FONT_BUDGET`], and again on every reinstall. Until it can register a mapped
-/// face without a copy, the developer backend (`MARKISE_TEXT=parley`) goes without colour emoji.
-pub fn for_parley(defs: &FontDefinitions) -> FontDefinitions {
+/// egui's monochrome emoji faces (bundled), in front of which the colour emoji face moves on the
+/// parley path.
+const MONO_EMOJI_FONTS: [&str; 2] = ["NotoEmoji-Regular", "emoji-icon-font"];
+
+/// The definitions the parley backend registers (ADR 0005 T5). The colour emoji face is
+/// registered without a copy (it is mapped, and a face of Apple Color Emoji's collection is some
+/// 190 MB). With colour emoji it moves in front of egui's monochrome emoji faces in every chain,
+/// so an emoji either has is drawn in colour; with `monocolorEmoji` it stays last, the
+/// monochrome faces come first and the painter draws colour glyphs in the text colour.
+pub fn for_parley(defs: &FontDefinitions, monocolor_emoji: bool) -> FontDefinitions {
     let mut out = defs.clone();
-    out.font_data.remove(EMOJI_FONT);
+    if monocolor_emoji || !out.font_data.contains_key(EMOJI_FONT) {
+        return out;
+    }
     for list in out.families.values_mut() {
-        list.retain(|n| n != EMOJI_FONT);
+        colour_emoji_first(list);
     }
     out
+}
+
+/// Moves the colour emoji face in front of the first monochrome emoji face of `list`.
+fn colour_emoji_first(list: &mut Vec<String>) {
+    let Some(from) = list.iter().position(|n| n == EMOJI_FONT) else {
+        return;
+    };
+    let Some(to) = list.iter().position(|n| MONO_EMOJI_FONTS.contains(&n.as_str())) else {
+        return;
+    };
+    if to < from {
+        let name = list.remove(from);
+        list.insert(to, name);
+    }
 }
 
 /// Like [`first`], but only a face mapped from the OS-protected folder: one read into memory would
@@ -1349,24 +1370,29 @@ mod tests {
         assert_eq!(missing(&mut bundled, &FontFamily::Proportional, "🧪"), "🧪");
     }
 
-    /// The parley backend registers every face but the emoji one, which it would copy whole.
+    /// The parley backend keeps the colour emoji face (ADR 0005 T5): in front of egui's
+    /// monochrome emoji faces with colour emoji, last of every chain with `monocolorEmoji`.
     #[test]
-    fn the_parley_backend_goes_without_the_emoji_face() {
+    fn the_parley_backend_puts_colour_emoji_first_unless_monocolor_t5() {
         let face = Arc::new(FontData::from_static(markise_text::keys::FONT));
         let defaults = DefaultFaces {
             emoji: Some((EMOJI_FONT.to_string(), face)),
             ..DefaultFaces::default()
         };
         let defs = definitions_with(&defaults, &FontSet::default());
-        let parley = for_parley(&defs);
-        assert!(!parley.font_data.contains_key(EMOJI_FONT));
-        assert!(parley.families.values().all(|l| !l.iter().any(|n| n == EMOJI_FONT)));
-        assert_eq!(
-            parley.font_data.len() + 1,
-            defs.font_data.len(),
-            "everything else stays"
-        );
-        assert_eq!(parley.families.len(), defs.families.len());
+        let pos = |l: &Vec<String>, n: &str| l.iter().position(|x| x == n);
+        let colour = for_parley(&defs, false);
+        assert_eq!(colour.font_data.len(), defs.font_data.len(), "every face stays");
+        for (fam, list) in &colour.families {
+            let (Some(emoji), Some(mono)) = (pos(list, EMOJI_FONT), pos(list, "NotoEmoji-Regular")) else {
+                continue;
+            };
+            assert!(emoji < mono, "{fam:?}: {list:?}");
+        }
+        let proportional = &colour.families[&FontFamily::Proportional];
+        assert!(pos(proportional, EMOJI_FONT) < pos(proportional, "NotoEmoji-Regular"));
+        let mono = for_parley(&defs, true);
+        assert_eq!(mono.families, defs.families, "monocolorEmoji keeps the epaint order");
     }
 
     #[test]

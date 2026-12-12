@@ -25,6 +25,13 @@ glow after a fallback — and quit by itself; Linux under Xvfb). The packaged bi
 uploaded as artifacts (`markise-<os>`, kept 3 days) **only from pushes to `main`**; `full-ci` PR
 runs and manual runs build and package but upload nothing.
 
+Every test job also runs the **text platform gate** of the parley path (ADR 0005 T5,
+`markise-ui-egui` `platform_gate`): colour emoji and CJK fallback with the OS's own fonts
+(Linux installs `fonts-noto-color-emoji` and `fonts-noto-cjk` for this step only, after the
+workspace tests). Its screenshots, a few hundred KB, are uploaded on every run as
+`text-gate-<os>` (kept 7 days), so the macOS and Windows evidence of a `full-ci` run can be
+looked at without those machines.
+
 The docs-only filter is deliberately narrow: only prose is ignored. Everything else triggers CI,
 including the website (`site/`) and the user guide (`docs/user/`, rendered and link-checked by
 `cargo xtask site`), `AGENTS.md` (its crate table is checked by

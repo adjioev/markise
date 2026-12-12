@@ -16,7 +16,7 @@ use markise_ui_egui::{AppOptions, MarkiseApp, TextBackend};
 use crate::common;
 
 #[path = "../../examples/support/raster.rs"]
-mod raster;
+pub(crate) mod raster;
 use raster::{Raster, Tex, apply_all, rasterize, save_png};
 
 const DOC: &str = "\
@@ -52,13 +52,22 @@ impl TestRenderer for SoftRenderer {
     }
 }
 
-/// The app with `DOC` open, drawn by `backend`, settled (the folder holds the document).
-fn app(backend: TextBackend, textures: &Textures, dir: &tempfile::TempDir) -> Harness<'static, MarkiseApp> {
+/// How a screenshot is taken: text backend and whether the app may use system fonts (off:
+/// egui's bundled fonts only, the same on every platform).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShotSetup {
+    pub backend: TextBackend,
+    pub system_fonts: bool,
+}
+
+/// The app with `doc` open, drawn as `setup` says, settled (the folder holds the document).
+fn app(setup: ShotSetup, doc: &str, textures: &Textures, dir: &tempfile::TempDir) -> Harness<'static, MarkiseApp> {
     let path = dir.path().join("shots.md");
-    std::fs::write(&path, DOC).unwrap();
+    std::fs::write(&path, doc).unwrap();
     let app = MarkiseApp::new(AppOptions {
         open: vec![path],
-        text_backend: backend,
+        text_backend: setup.backend,
+        system_fonts: setup.system_fonts,
         ..common::no_watch()
     });
     let mut h = Harness::builder()
@@ -84,7 +93,7 @@ fn shot(h: &Harness<'static, MarkiseApp>, textures: &Textures) -> Raster {
 
 /// The document column in device pixels (x0, y0, x1, y1): right of the sidebar, below the
 /// floating toolbar, above the status bar.
-fn document_area(r: &Raster) -> (usize, usize, usize, usize) {
+pub(crate) fn document_area(r: &Raster) -> (usize, usize, usize, usize) {
     let (w, h) = r.size();
     (w / 2, 170, w - 40, h - 70)
 }
@@ -141,18 +150,27 @@ fn bands(ink: &[f32]) -> Vec<Band> {
     out
 }
 
-fn out_dir() -> PathBuf {
+pub(crate) fn out_dir() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("text_shots");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn render(backend: TextBackend) -> (Raster, Harness<'static, MarkiseApp>) {
+    let setup = ShotSetup {
+        backend,
+        system_fonts: false,
+    };
+    render_doc(setup, DOC, &format!("{backend:?}.png").to_lowercase())
+}
+
+/// `doc` drawn as `setup` says, saved as `name` in [`out_dir`].
+pub(crate) fn render_doc(setup: ShotSetup, doc: &str, name: &str) -> (Raster, Harness<'static, MarkiseApp>) {
     let textures = Textures::default();
     let dir = tempfile::tempdir().unwrap();
-    let h = app(backend, &textures, &dir);
+    let h = app(setup, doc, &textures, &dir);
     let r = shot(&h, &textures);
-    save_png(&r, &out_dir().join(format!("{backend:?}.png").to_lowercase()));
+    save_png(&r, &out_dir().join(name));
     (r, h)
 }
 
