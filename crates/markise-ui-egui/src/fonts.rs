@@ -491,6 +491,8 @@ pub struct SysFace {
     pub family: String,
     pub weight: u16,
     pub italic: bool,
+    /// Width in percent of normal (OS/2 `usWidthClass`, as CSS `font-stretch` keywords).
+    pub stretch: f32,
 }
 
 /// Index of the installed fonts by lowercase family, full and PostScript name. The same scan
@@ -628,6 +630,7 @@ impl SystemFonts {
                     family: family.clone(),
                     weight: face.weight().to_number(),
                     italic: face.is_italic() || face.is_oblique(),
+                    stretch: stretch_percent(face.width()),
                 });
                 names.push(family.to_lowercase());
                 names.sort();
@@ -1006,22 +1009,65 @@ fn installed_family(name: &str, idx: &SystemFonts, plan: &mut ParleyFontPlan) ->
     Some(plan.installed.len() - 1)
 }
 
-/// The faces of a family closest to regular, bold, italic and bold italic (each at most once).
+/// The faces of a family that CSS face matching (CSS Fonts 4 §5.2: stretch, then style, then
+/// weight) picks for normal-width regular, bold, italic and bold italic requests, each face at
+/// most once. Registered alone, they let fontique make the same choices as over the whole family.
 fn style_faces<'a>(faces: &[&'a SysFace]) -> Vec<&'a SysFace> {
+    use markise_text::Slope;
+    let descriptors: Vec<markise_text::FaceDescriptors> = faces.iter().map(|f| descriptors(f)).collect();
     let mut out: Vec<&SysFace> = Vec::new();
-    for (weight, italic) in [(400, false), (700, false), (400, true), (700, true)] {
-        let best = faces
-            .iter()
-            .copied()
-            .filter(|f| f.italic == italic)
-            .min_by_key(|f| (i32::from(f.weight) - weight).abs());
-        if let Some(f) = best
-            && !out.iter().any(|o| o.path == f.path && o.index == f.index)
-        {
-            out.push(f);
+    for (weight, slope) in [
+        (400.0, Slope::Normal),
+        (700.0, Slope::Normal),
+        (400.0, Slope::Italic),
+        (700.0, Slope::Italic),
+    ] {
+        let req = markise_text::matching::Request {
+            weight,
+            slope,
+            stretch: 100.0,
+        };
+        let Some(sel) = markise_text::matching::select(&descriptors, req) else {
+            continue;
+        };
+        for f in sel.faces.iter().map(|&i| faces[i]) {
+            if !out.iter().any(|o| o.path == f.path && o.index == f.index) {
+                out.push(f);
+            }
         }
     }
     out
+}
+
+/// CSS descriptors of an installed face.
+fn descriptors(f: &SysFace) -> markise_text::FaceDescriptors {
+    let slope = if f.italic {
+        markise_text::FaceSlope::Italic
+    } else {
+        markise_text::FaceSlope::Normal
+    };
+    let w = f32::from(f.weight);
+    markise_text::FaceDescriptors {
+        weight: (w, w),
+        slope,
+        stretch: (f.stretch, f.stretch),
+    }
+}
+
+/// `font-stretch` percentage of an OS/2 width class.
+fn stretch_percent(w: ttf_parser::Width) -> f32 {
+    use ttf_parser::Width::*;
+    match w {
+        UltraCondensed => 50.0,
+        ExtraCondensed => 62.5,
+        Condensed => 75.0,
+        SemiCondensed => 87.5,
+        Normal => 100.0,
+        SemiExpanded => 112.5,
+        Expanded => 125.0,
+        ExtraExpanded => 150.0,
+        UltraExpanded => 200.0,
+    }
 }
 
 /// [`resolve_with`] against the global system index (blocking on the first call).
@@ -1425,5 +1471,53 @@ mod tests {
         // without the parley flag no theme face is read
         req.parley = false;
         assert!(resolve_with(&req, &idx).parley.is_empty());
+    }
+
+    fn sys_face(name: &str, weight: u16, italic: bool, stretch: f32) -> SysFace {
+        SysFace {
+            path: PathBuf::from(name),
+            index: 0,
+            family: "F".into(),
+            weight,
+            italic,
+            stretch,
+        }
+    }
+
+    fn picked(faces: &[SysFace]) -> Vec<String> {
+        let refs: Vec<&SysFace> = faces.iter().collect();
+        style_faces(&refs)
+            .iter()
+            .map(|f| f.path.display().to_string())
+            .collect()
+    }
+
+    /// Codex P2 on #276: candidates follow CSS Fonts 4 matching, not absolute weight distance.
+    /// Weights 350/500/700: a 400 request matches 500 (400 looks at 400–500 first), not 350.
+    #[test]
+    fn installed_faces_follow_css_weight_rules_t4() {
+        let faces = [
+            sys_face("w350", 350, false, 100.0),
+            sys_face("w500", 500, false, 100.0),
+            sys_face("w700", 700, false, 100.0),
+        ];
+        let p = picked(&faces);
+        assert!(p.contains(&"w500".into()), "{p:?}");
+        assert!(p.contains(&"w700".into()), "{p:?}");
+        assert!(!p.contains(&"w350".into()), "{p:?}");
+    }
+
+    /// Stretch is matched first: a condensed face never displaces the normal-width one.
+    #[test]
+    fn installed_faces_prefer_normal_width_t4() {
+        let faces = [
+            sys_face("condensed", 400, false, 75.0),
+            sys_face("condensed-bold", 700, false, 75.0),
+            sys_face("normal", 400, false, 100.0),
+            sys_face("normal-bold", 700, false, 100.0),
+            sys_face("italic", 400, true, 100.0),
+        ];
+        let p = picked(&faces);
+        assert_eq!(p, vec!["normal", "normal-bold", "italic"], "{p:?}");
     }
 }
