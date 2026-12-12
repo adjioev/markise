@@ -2106,10 +2106,19 @@ impl MarkiseApp {
         self.apply_review_read_only();
     }
 
+    /// A mode switch ends an IME composition in the document view without an edit (ADR 0005
+    /// §4.4).
+    fn cancel_composition(&mut self) {
+        if let Some(doc) = self.doc.as_mut() {
+            doc.viewer.ed.session.ime_cancel();
+        }
+    }
+
     fn toggle_source_now(&mut self) {
         if !self.card_edit_saved() {
             return;
         }
+        self.cancel_composition();
         if self.side_by_side {
             // ⌘/ from Side by Side → Source, full width (spec 04 §3.3)
             self.set_view_mode(ViewMode::Source);
@@ -2207,6 +2216,7 @@ impl MarkiseApp {
         if !self.card_edit_saved() {
             return;
         }
+        self.cancel_composition();
         match m {
             ViewMode::SideBySide => {
                 if !self.side_by_side {
