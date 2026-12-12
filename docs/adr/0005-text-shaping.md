@@ -4,7 +4,7 @@ Status: **proposed** (2026-10-26; revised after two review passes the same day; 
 S1–S5 and T1 done 2026-10-27**, results in §7 and recommended changes marked *[T0]*; **T2
 seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implemented 2026-12-12**, see
 *[T3]* notes in §3.1, §4.1 and §5; **T4 implemented 2026-12-12**, see *[T4]* notes in §4.1 and
-§5). Supersedes
+§5; **T5 implemented 2026-12-12**, see *[T5]* notes in §3, §4.1, §4.2 and §5). Supersedes
 the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
@@ -244,6 +244,16 @@ synthesis) once into an egui texture, draw textured quads** — epaint's own app
   outline when the font has one, else take the next fallback face with sbix/CBDT/outline glyphs.
   With `monocolorEmoji`, the fallback chain prefers a monochrome emoji face and colour glyphs are
   drawn as plain outlines in the text colour.
+  *[T5] Implemented* (`markise-ui-egui/src/text_paint/raster.rs`): a colour glyph (COLRv0/v1,
+  sbix, CBDT) is drawn by vello_cpu in colour; when that leaves no ink (a paint graph it cannot
+  draw, a malformed table) the glyph's plain outline (skrifa, unhinted) is drawn in the text
+  colour instead. Taking the next fallback face per glyph after shaping is not done (the run is
+  already shaped with this face); a glyph with neither colour ink nor an outline stays blank.
+  `monocolorEmoji` (advanced setting, spec B2, read from `settings.json`, no UI) keeps the
+  colour face last in every chain (egui's monochrome emoji faces first) and draws a colour glyph
+  as its plain outline, or, for bitmap-only faces (sbix, CBDT), as the coverage of its colour
+  image, both in the text colour. Tests: a synthetic COLRv1 gradient glyph drawn red → blue, a
+  malformed one falling back to its outline, the outline under `monocolorEmoji`.
 - Quality: 4 horizontal subpixel bins, vertical pixel snapping, sizes in physical pixels (ppp is a
   cache-key input already), grayscale AA (egui composites premultiplied RGBA). Hinting off on
   macOS/HiDPI; light hinting optional at 1×.
@@ -566,6 +576,51 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     the `local()` fonts installed; `data:` sources; `@font-face` files on the epaint path;
     epaint `FontTweak`s; colour emoji (T5).
 
+- *[T5, 2026-12-12] Implemented* (`markise-layout/src/{block,model/pieces}.rs`,
+  `markise-layout/src/text/{mod,parley_backend}.rs`, `markise-text/src/{layout,store}.rs`,
+  `markise-ui-egui/src/{fonts,text_paint/*}.rs`):
+  - **Remaining text kinds.** Tables, code blocks, the table of contents, footnotes and front
+    matter already went through the seam since T2; T5 checks them per kind against the epaint
+    path (`markise-layout/tests/it/remaining_text.rs`, 1× and 2×: same text primitives and row
+    counts, item heights within 3 pt, no `.notdef`). It found one gap: a **tab** in a code block
+    was `.notdef` on parley. A tab is now shaped as a space and widened to four spaces of its own
+    font by letter spacing on the tab alone (epaint's `FontTweak::tab_size`; one cluster, the
+    caret after it is after its whole width); a second shaping pass runs only for text with tabs.
+  - **Baseline shift instead of `valign`.** epaint's `valign` has no effect with an explicit
+    line height (it centres a smaller run in its row instead), so parity here means a visible
+    raise, as in CSS and the HTML export: the layout's `TextStyle` gains `baseline_shift`
+    (points, up): superscript and footnote references a third of the parent size up, subscript
+    a fifth down (`vertical-align: super` / `sub` in browsers). The parley painter applies it,
+    rounded to whole pixels (`ParleyBlock::run_dy_px`); rows, carets and selection keep the row
+    geometry (as epaint's rows do). Test: raise/drop within a pixel at 1× and 2×.
+  - **Colour emoji.** The platform's colour emoji face (`EMOJI_FACE`) is registered **without a
+    copy**: the whole file under the role aliases, every face with the alias's descriptors, so
+    its first face is matched first (`FontStore::register_interchangeable_faces`; only for files
+    whose faces share one glyph set). With colour emoji it moves in front of egui's monochrome
+    emoji faces in every parley chain (`fonts::for_parley`), so an emoji either face has is drawn
+    in colour; text-presentation symbols the text faces cover stay with them. Per-character
+    emoji presentation (Emoji_Presentation, VS15/VS16) is decided by the chain order, not by a
+    property lookup, outside `@font-face` stacks (which have the T1 VS15/VS16 bias). COLRv1 and
+    `monocolorEmoji`: §3 *[T5]*.
+  - **epaint `FontTweak` parity.** Only `tab_size` is matched. egui's bundled emoji faces carry
+    a size scale (0.81–0.88) and y offset that parley cannot apply per face (it scales per style
+    run): an emoji from egui's monochrome face is drawn about a fifth larger than on epaint.
+    Markise sets no tweak on document faces; with colour emoji the platform face (no tweak)
+    draws most emoji anyway. `thin_space_width` (U+2009/U+202F at half a space) is not matched.
+  - **Script fallback.** The parley path uses the epaint chain's tail for scripts the theme does
+    not cover: the platform CJK and symbol faces (loaded by the font-miss worker) and the colour
+    emoji face. That is what the platform gate checks; per-script lookup beyond those faces
+    (Thai, Devanagari, …) is T6 with the Linux policy (§4.6).
+  - **Platform gate (§5).** `markise-ui-egui/tests/it/platform_gate.rs`: with the OS's own fonts,
+    the colour emoji face is found and has its platform table kind (macOS sbix, Windows COLR,
+    Linux CBDT or COLRv1), a face / ZWJ family / flag / newer emoji shape as one glyph each, every
+    one is drawn in colour and in the text colour under `monocolorEmoji`, CJK text comes from
+    the platform CJK face, and the real app on the parley path paints colour emoji and CJK
+    (screenshot `gate-<os>.png`, colour atlas page used, colour pixels counted). CI runs it on
+    every OS of the matrix (Linux installs Noto Color Emoji and Noto CJK for that step) and
+    uploads the screenshots (`docs/ci.md`); a missing platform font is reported and skipped,
+    except on Linux, where the job requires them.
+
 **Font misses.** A fallback face that is not mapped yet, or a family not yet indexed, must not
 block the UI thread (async collection construction alone does not prevent later lazy lookups,
 mmaps and page faults). The shaper consults only faces already available; a miss enqueues the
@@ -650,6 +705,31 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
   fall in different pieces (UAX #9 N0); an RTL block whose later pieces start with neutrals or
   digits; an edit that flips the first strong character; inline markup spanning a cut (existing
   approximation, ADR 0002).
+- *[T5, 2026-12-12] Shipped in the documented degraded mode* (`markise-layout/src/model/pieces.rs`):
+  each piece is analysed alone with the **block's base direction**; option (b) (encoding the
+  whole line's levels with directional controls per piece) is not implemented, so levels,
+  bracket pairing and joining stop at a cut. What T5 does to keep that rare:
+  - **Cut positions** as above: a grapheme-cluster boundary right after a space, outside
+    explicit embeddings and isolates and outside matched bracket pairs (BD16 pairing of the
+    ASCII brackets, any matched pair, not only those holding strong characters — conservative).
+    Refinement: the piece ends at the last such cut within 4–8 KiB, else at the **first** one up
+    to 64 KiB (a smaller piece than a forced cut at 64 KiB), else at the forced cut (grapheme
+    boundary at or before 64 KiB). Inline-markup spans are not considered (ADR 0002
+    approximation). Lines up to 4 KiB are never cut, as before.
+  - **Base direction**: the block's first strong character (UAX #9 P2–P3, isolates skipped,
+    looked for within the first 64 KiB; none: LTR) is stored in each segment
+    (`Segment::Lines { rtl }`, part of the item hash) and passed to the shaper
+    (`StyledText::base_dir`); an unsegmented block keeps `Auto` (one layout finds it itself).
+    An edit that changes it rebuilds the leaf, re-keying every segment (bounded invalidation
+    (a)); other single-line edits keep the existing per-segment fast path.
+  - **Tests** (`markise-layout/tests/it/chunk_boundaries.rs`): a combining sequence, a ZWJ
+    family, regional-indicator flags, an Arabic word, nested isolates and a bracket pair
+    straddling 4 KiB are never split; at the 64 KiB forced cut graphemes stay whole and an
+    Arabic joining word **is** split (documents the loss); the later pieces of an RTL block that
+    start with digits are laid out RTL; an edit flipping the first strong character re-keys
+    every segment and equals a full rebuild; markup spanning a cut lays out on both backends.
+  - Deferred: option (b) levels per piece (S5 showed it feasible) and pre/post shaping context
+    at forced cuts (option a/c); the off-UI-thread whole-line analysis (TS-1) is moot until (b).
 
 ### 4.3 Document caret model (M2)
 
@@ -774,6 +854,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T4 | Theme fonts on the parley path (§4.1), C3/TH-1/TH-2; ADR 0004 index reused (coordinate with the themes owner) | §4.1 matching tests; importer → FontStore integration | built-in themes render with their `@font-face` files when present |
 | | *[T4 status 2026-12-12]* | done (see *[T4]* in §4.1): `@font-face` faces loaded on the theme worker and CSS-matched, stacks in CSS order with installed families' real faces, epaint faces as the tail, one font-folder scan, row height decided (inline code takes the paragraph's line-height factor); §4.1 tests, importer → FontStore tests, built-in theme gate test, `theme_shots` with `MARKISE_SHOT_FONTS` | `cargo bench -p markise-ui-egui --bench viewer` (default theme, headless, Apple M1 Max, 1×), epaint / parley, T3 → T4: open 1 MB 11.9 → 11.9 / 12.1 → 12.3 ms; open 10 MB 73.4 → 73.0 / 72.8 → 72.0 ms; wheel p99 1.40 → 1.39 / 2.15 → 2.25 ms; scrollbar jump p99 4.03 → 4.15 / 9.32 → 9.22 ms (still #274); NFR-10 idle 0 both. `cargo bench -p markise-layout --bench layout -- theme-fonts`: installing a 4-face plan 24 µs; cold first screen of the 1 MB corpus at 2× 1.21 ms with bundled faces, 1.38 ms with theme faces (per-cluster CSS matching). Default stays epaint |
 | T5 | Remaining text on parley (tables, code, TOC, footnotes, front matter), chunk boundaries (§4.2: S5 design or the documented degraded mode), colour emoji incl. COLRv1 path and `monocolorEmoji` | per-kind tests; §4.2 boundary tests; UAX #9 selection-rect tests | **platform gate**: screenshot + fallback checks on macOS (sbix), Windows (Segoe UI Emoji COLR, YaHei) and Linux (Noto Color Emoji, Noto CJK) before parley becomes the default |
+| | *[T5 status 2026-12-12]* | done in the degraded mode of §4.2 (see *[T5]* in §3, §4.1, §4.2): per-kind tests (tables, code, TOC, footnotes, front matter vs epaint), tabs as four spaces, CSS baseline shift for superscript/subscript/footnote references, colour emoji (shared emoji face, COLRv1 via vello_cpu with outline fallback, `monocolorEmoji`), cut positions and block base direction for pieces, §4.2 boundary tests, UAX #9 selection-rect tests (LTR and RTL paragraphs), platform gate test with screenshots in CI | **Platform gate**: macOS run locally (Apple Color Emoji, sbix; Hiragino Sans GB; screenshot `gate-macos.png`); Windows and Linux from the `full-ci` run of PR #277 (artifacts `text-gate-<os>`). Bench, same machine and session, T4 → T5, epaint / parley: open 1 MB 12.8 → 11.7 / 13.1 → 12.5 ms; open 10 MB 74.5 → 72.6 / 73.0 → 74.8 ms; wheel p99 1.42 → 1.34 / 2.12 → 2.28 ms; scrollbar jump p99 4.18 → 4.17 / 9.44 → 9.14 ms (still #274); NFR-10 idle 0 both. `--bench layout -- theme-fonts` cold first screen 1.22 / 1.52 ms (bundled / theme faces) on both T4 and T5 today (the T4 row's 1.21 / 1.38 ms were a quieter machine). New `remaining-text` benches: cut positions of a 200 KiB line 1.13 ms (spaced) / 0.29 ms (no spaces, forced cuts); base direction of a 64 KiB neutral block 1.14 ms (only when its first strong character is that far in); 64 code lines with tabs 227 µs vs 191 µs with spaces. Default stays epaint until the jump p99 (#274) and the Windows/Linux gate are accepted |
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |

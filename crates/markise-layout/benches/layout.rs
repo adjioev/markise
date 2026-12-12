@@ -338,5 +338,42 @@ fn theme_plan() -> markise_layout::text::ParleyFontPlan {
     }
 }
 
-criterion_group!(benches, sections, bench, theme_fonts);
+/// ADR 0005 T5: what the remaining-text work costs. Cut positions of a 200 KiB line (with
+/// spaces: normal cuts; without: forced cuts), the block's base direction, and shaping a code
+/// block with tabs (one space probe per style) against the same block indented with spaces.
+fn remaining_text(c: &mut Criterion) {
+    use epaint::Color32;
+    use markise_doc::Span;
+    use markise_layout::TextShaper;
+    use markise_layout::model::pieces::{first_strong_rtl, line_pieces};
+    use markise_layout::text::{FontRole, StyledText, TextStyle};
+    let mut g = c.benchmark_group("remaining-text");
+    g.sample_size(20);
+    let spaced = "مرحبا world 123 (a b) ".repeat(200 * 1024 / 26);
+    let solid = "ب".repeat(100 * 1024);
+    for (name, line) in [("spaced", &spaced), ("solid", &solid)] {
+        g.bench_function(format!("cut-200kib-line-{name}"), |b| {
+            b.iter(|| {
+                let mut out = Vec::new();
+                line_pieces(line, Span::new(0, line.len()), &mut out);
+                out.len()
+            })
+        });
+    }
+    let neutral = "123 456 ".repeat(8 * 1024);
+    g.bench_function("base-direction-64kib-neutral", |b| {
+        b.iter(|| first_strong_rtl([neutral.as_str()]))
+    });
+    let style = TextStyle::new(14.0, 20.0, FontRole::Mono, Color32::BLACK);
+    for (name, indent) in [("tabs", "\t\t"), ("spaces", "        ")] {
+        let code: String = (0..64).map(|i| format!("{indent}let x{i} = {i};\n")).collect();
+        let text = StyledText::single(code, style.clone());
+        g.bench_function(format!("parley-shape-code-64-lines-{name}"), |b| {
+            let mut p = testing::parley();
+            b.iter(|| p.shape(&text, None).line_count())
+        });
+    }
+}
+
+criterion_group!(benches, sections, bench, theme_fonts, remaining_text);
 criterion_main!(benches);

@@ -237,22 +237,6 @@ struct TabWidening {
     extra: f32,
 }
 
-/// How much each tab of `text` (shaped as a space in `probe`) must grow to advance
-/// [`TAB_SPACES`] spaces of its own font. The growth is letter spacing on the tab alone, so
-/// the tab stays one cluster and the caret after it is after its whole width.
-fn tab_widenings(probe: &TextLayout, text: &str) -> Vec<TabWidening> {
-    let scale = probe.scale();
-    probe
-        .clusters()
-        .into_iter()
-        .filter(|c| text[c.text_range.clone()].starts_with('\t'))
-        .map(|c| TabWidening {
-            byte: c.text_range.start,
-            extra: (TAB_SPACES - 1.0) * c.advance / scale,
-        })
-        .collect()
-}
-
 impl TextEngine {
     pub fn new(fonts: FontStore) -> Self {
         TextEngine {
@@ -279,11 +263,41 @@ impl TextEngine {
         if !text.text.contains('\t') {
             return self.build(text, &text.text, &[], max_width, scale);
         }
-        // tabs: shaped as spaces, widened to TAB_SPACES spaces of their own font (second pass)
+        // tabs: shaped as spaces, widened to TAB_SPACES spaces of their style's font
         let spaced = text.text.replace('\t', " ");
-        let probe = self.build(text, &spaced, &[], None, scale);
-        let tabs = tab_widenings(&probe, &text.text);
+        let tabs = self.tab_widenings(text, scale);
         self.build(text, &spaced, &tabs, max_width, scale)
+    }
+
+    /// How much each tab of `text` must grow to advance [`TAB_SPACES`] spaces: the advance of a
+    /// space in the tab's style, measured once per style. The growth is letter spacing on the
+    /// tab alone, so the tab stays one cluster and the caret after it is after its whole width.
+    fn tab_widenings(&mut self, text: &StyledText, scale: f32) -> Vec<TabWidening> {
+        let mut space = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for (byte, _) in text.text.match_indices('\t') {
+            let id = text.style_id_at(byte);
+            let advance = match space.get(&id) {
+                Some(a) => *a,
+                None => {
+                    let a = self.space_advance(&text.styles[id], scale);
+                    space.insert(id, a);
+                    a
+                }
+            };
+            let extra = (TAB_SPACES - 1.0) * advance;
+            out.push(TabWidening { byte, extra });
+        }
+        out
+    }
+
+    /// The advance of one space in `style` (layout units), without letter or word spacing.
+    fn space_advance(&mut self, style: &TextStyle, scale: f32) -> f32 {
+        let mut plain = style.clone();
+        plain.letter_spacing = 0.0;
+        plain.word_spacing = 0.0;
+        let probe = self.build(&StyledText::plain(" ", plain), " ", &[], None, scale);
+        probe.clusters().first().map_or(0.0, |c| c.advance / scale)
     }
 
     /// One parley layout of `text` with `shaped` (same length and boundaries) as the shaping
