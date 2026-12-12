@@ -413,7 +413,7 @@ impl ParleyShaper {
                 text: text.text.clone(),
                 styles,
                 runs,
-                base_dir: markise_text::BaseDir::Auto,
+                base_dir: text.base_dir,
                 inline_objects: boxes,
             },
             paints,

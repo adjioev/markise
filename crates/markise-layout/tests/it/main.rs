@@ -4,6 +4,7 @@
 //! links its own executable.
 
 mod callouts;
+mod chunk_boundaries;
 mod common_html;
 mod diagram;
 mod font_fallback;

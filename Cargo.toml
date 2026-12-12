@@ -96,6 +96,8 @@ markise-text = { path = "crates/markise-text" }
 parley = { version = "0.12.0", default-features = false, features = ["std"] }
 fontique = { version = "0.12.0", default-features = false, features = ["std"] }
 unicode-segmentation = "1.12"
+# bidi classes for the base direction of chunked blocks (ADR 0005 §4.2; already in the tree)
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-normalization = "0.1.24"
 wuff = "0.2.9"
 brotli = "8"

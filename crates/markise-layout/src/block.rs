@@ -680,6 +680,17 @@ impl Style {
     }
 }
 
+/// The base direction of a chunked block's pieces (ADR 0005 §4.2 degraded mode: each piece is
+/// analysed alone, with the whole block's direction); `Auto` for an unchunked block, whose one
+/// layout finds the block's first strong character itself.
+fn segment_base_dir(seg: Option<&BlockSegment>) -> crate::text::BaseDir {
+    match seg {
+        Some(BlockSegment::Lines { rtl: true, .. }) => crate::text::BaseDir::Rtl,
+        Some(BlockSegment::Lines { rtl: false, .. }) => crate::text::BaseDir::Ltr,
+        _ => crate::text::BaseDir::Auto,
+    }
+}
+
 /// Baseline raise of a superscript (and footnote reference) in a run of `parent` points:
 /// a third of the parent's size, as browsers place `vertical-align: super`.
 fn superscript_shift(parent: f32) -> f32 {
@@ -2456,6 +2467,7 @@ pub fn layout_item(
                             if job.text.trim().is_empty() {
                                 continue;
                             }
+                            job.base_dir = segment_base_dir(item.segment.as_ref());
                             let frag = FragmentId::new(if multi {
                                 FragmentKind::Run(si as u32)
                             } else {

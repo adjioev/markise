@@ -624,3 +624,55 @@ fn the_emoji_collection_is_shared_not_copied_t5() {
         runs[0].glyphs
     );
 }
+
+/// Grapheme boundaries of `s`, including both ends.
+fn boundaries(s: &str) -> Vec<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut v: Vec<usize> = s.grapheme_indices(true).map(|(i, _)| i).collect();
+    v.push(s.len());
+    v
+}
+
+/// UAX #9 selection rectangles (ADR 0005 §6 S3, T5): for every range of a mixed-direction line,
+/// in an LTR and an RTL paragraph, the rectangles do not overlap and cover exactly the selected
+/// clusters; the whole line selects as one gap-free span.
+#[test]
+fn bidi_selection_rects_are_disjoint_and_exact_t5() {
+    use markise_layout::text::BaseDir;
+    let font = bidi_font().with_range('0', '9', 550);
+    let mut p = synthetic(&font);
+    let text = "hello אבג דהו 123 world";
+    for dir in [BaseDir::Ltr, BaseDir::Rtl] {
+        let mut st = StyledText::single(text, style());
+        st.base_dir = dir;
+        let b = p.shape(&st, None);
+        let cs = b.clusters();
+        let x_of = |byte: usize| cs.iter().find(|c| c.byte == byte).map(|c| c.x).unwrap();
+        let hello_first = x_of(0) < x_of(text.find("world").unwrap());
+        assert_eq!(hello_first, dir == BaseDir::Ltr, "{dir:?}: run order");
+        let line_w = b.lines()[0].size.x;
+        let bs = boundaries(text);
+        for (i, &a) in bs.iter().enumerate() {
+            for &e in &bs[i + 1..] {
+                let mut rects = b.selection_rects(LocalPos::down(a), LocalPos::down(e));
+                rects.sort_by(|r, q| r.min.x.total_cmp(&q.min.x));
+                for w in rects.windows(2) {
+                    assert!(w[1].min.x >= w[0].max.x - 0.5, "{dir:?} {a}..{e}: overlap {rects:?}");
+                }
+                let covered: f32 = rects.iter().map(|r| r.width()).sum();
+                let expect: f32 = cs.iter().filter(|c| c.byte >= a && c.byte < e).map(|c| c.advance).sum();
+                assert!(
+                    (covered - expect).abs() <= 1.0,
+                    "{dir:?} {a}..{e}: {covered} vs {expect}"
+                );
+            }
+        }
+        let all = b.selection_rects(LocalPos::down(0), LocalPos::down(text.len()));
+        let (x0, x1) = all.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), r| {
+            (lo.min(r.min.x), hi.max(r.max.x))
+        });
+        let covered: f32 = all.iter().map(|r| r.width()).sum();
+        assert!((x1 - x0 - covered).abs() <= 1.0, "{dir:?}: gaps in {all:?}");
+        assert!((covered - line_w).abs() <= 1.0, "{dir:?}: {covered} vs line {line_w}");
+    }
+}

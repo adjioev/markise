@@ -2908,6 +2908,7 @@ dependencies = [
  "memchr",
  "proptest",
  "tempfile",
+ "unicode-bidi",
  "unicode-segmentation",
 ]
 

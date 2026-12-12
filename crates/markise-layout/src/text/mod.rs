@@ -30,7 +30,7 @@ use std::sync::Arc;
 use epaint::emath::Align;
 use epaint::{Color32, Pos2, Rect, Vec2};
 pub use markise_doc::{MapPiece, PieceKind, SourceMap};
-pub use markise_text::{Affinity, LocalPos};
+pub use markise_text::{Affinity, BaseDir, LocalPos};
 
 pub mod epaint_backend;
 pub mod fallback;
@@ -173,6 +173,9 @@ pub struct StyledText {
     pub halign: Align,
     /// `\n` starts a new row (true everywhere except rebuilt justified rows).
     pub break_on_newline: bool,
+    /// Base direction (UAX #9): `Auto` takes the text's first strong character; the pieces of
+    /// a chunked block pass the whole block's (ADR 0005 §4.2). epaint has no bidi and ignores it.
+    pub base_dir: BaseDir,
     /// Item-relative source map of `text` (ADR 0006 §2.3); shapers hand it to the
     /// [`TextBlock`] they build ([`TextBlock::source_map`]). Not a shaping input.
     pub source_map: Option<Arc<SourceMap>>,
@@ -185,6 +188,7 @@ impl Default for StyledText {
             runs: Vec::new(),
             halign: Align::Min,
             break_on_newline: true,
+            base_dir: BaseDir::Auto,
             source_map: None,
         }
     }
