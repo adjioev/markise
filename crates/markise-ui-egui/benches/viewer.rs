@@ -362,9 +362,24 @@ fn main() {
     // focused caret blinks)
     type_10mb(&ctx, &mut app, "");
 
-    // ---- the same with an accessibility client (ADR 0005 T8)
+    drop(app);
+
+    // ---- ADR 0005 T8: typing with and without an accessibility client, each on a freshly
+    // opened document (a pair measured the same way), then wheel scrolling with one
+    for a11y in [false, true] {
+        let (ctx, mut app, _) = open(&ten);
+        if a11y {
+            ctx.enable_accesskit();
+        }
+        let label = if a11y {
+            " (fresh, accessibility client)"
+        } else {
+            " (fresh, no accessibility client)"
+        };
+        type_10mb(&ctx, &mut app, label);
+    }
+    let (ctx, mut app, _) = open(&ten);
     ctx.enable_accesskit();
-    type_10mb(&ctx, &mut app, " with an accessibility client");
     wheel_with_accesskit(&ctx, &mut app);
 }
 
@@ -386,7 +401,7 @@ fn wheel_with_accesskit(ctx: &Context, app: &mut MarkiseApp) {
     let (p50, p99, max) = (pct(&mut times, 0.5), pct(&mut times, 0.99), pct(&mut times, 1.0));
     let nodes = TREE_NODES.load(std::sync::atomic::Ordering::Relaxed);
     println!(
-        "wheel scroll 10 MB with an accessibility client, 600 frames: p50 {p50:.2} ms, p99 {p99:.2} ms, \
+        "wheel scroll 10 MB with an accessibility client (fresh), 600 frames: p50 {p50:.2} ms, p99 {p99:.2} ms, \
          max {max:.2} ms ({nodes} AccessKit nodes in the last frame)"
     );
 }

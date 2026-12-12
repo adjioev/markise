@@ -929,6 +929,56 @@ ids derived from `FragmentId` (stable across frames and relayout), virtualised n
 (off-screen blocks represented by placeholder nodes or exposed on demand when the reader moves
 past the viewport). Tested with VoiceOver; NVDA and Orca before release.
 
+*[T8, 2026-12-12] Implemented — shaper-independent, so it serves **both** the epaint and the
+parley path:*
+
+- **Before T8** the document surface was one focusable egui widget without role, value or text:
+  a screen reader found an unnamed element and no text, caret or selection, on either shaper
+  (egui publishes text only for its own text widgets, from epaint galleys).
+- **Run model (`markise-layout/src/access.rs`, GUI-free).** `ItemAccess::describe` turns a
+  `BlockLayout` into text runs from `TextBlock::lines` and `TextBlock::clusters`, which both
+  shapers answer: one run per visual line of each source-mapped fragment, cut at links and every
+  255 characters (AccessKit stores word starts as `u8`; the parts are linked with
+  `next_on_line`), each with its value, character lengths, positions and widths in the line's
+  direction, word starts from the Unicode word boundaries the caret's word steps use, and
+  item-local bounds. A *character* is the shaper's cluster (epaint: a `char`; parley: a grapheme
+  cluster), i.e. the caret's step. The last line of a fragment and every hard break end with a
+  zero-width `\n` character (paragraph ends for the reader); the rows of a justified paragraph
+  and the segments of a large paragraph (§4.2) end one paragraph, not one per row or segment.
+  Empty paragraphs and the virtual paragraph get a `\n` run at their caret. Generated text
+  without source (list markers, labels, TOC entries) is not exposed as text.
+- **Caret and selection** map both ways through the fragment source maps
+  (`caret::text_pos` / `caret::rendered_pos`, the paths the caret model uses): `DocPos` → item
+  → fragment byte → (run, character), with the wrap affinity of §4.3 (Upstream stays at the end
+  of a wrapped line), and back. During an IME composition the preedit is part of the run text
+  (it is in the shaping input, §4.4) and the caret stays at the composition's anchor.
+- **Tree (`markise-ui-egui/src/viewer/access.rs`).** Built only while an accessibility client
+  is active (egui creates AccessKit nodes only then), in the frame after painting. The surface
+  node is a multi-line text input labelled *Document* (a read-only *document* when not editable:
+  Side by Side's rendered pane, review previews) with the selection as its text selection and
+  its scroll range. Under it, one node per exposed item — heading (with level), paragraph, list
+  item, block quote, code, math, table (rows; header cells as column headers, cells with column
+  indices) — link nodes (name = link text, URL = target) and the text runs, all with screen
+  bounds. Exposed items are the ones laid out this frame (the viewport and half a screen around
+  it, §4.5 "virtualised") plus the items of the selection ends, so the caret and selection are
+  always in the tree. Descriptions are reused while an item's layout is unchanged. Node ids
+  derive from the surface id, the item's source position and the run's `FragmentId`, line and
+  part.
+- **Actions.** `SetTextSelection` on the surface sets the editor's selection (normalised to
+  caret stops); `ScrollUp` / `ScrollDown` page; `ScrollIntoView` on an item or run scrolls it
+  into view when it is outside. Focus is egui's.
+- Tests: `markise-layout/tests/it/access.rs` (both shapers: runs well formed and spelling the
+  rendered text, links as runs, caret round trip with wrap affinity, character boxes against
+  the caret geometry, long lines, empty anchors and segments);
+  `markise-ui-egui/tests/it/accessibility.rs` (kittest, the real app, both shapers, read back
+  with AccessKit's consumer library — what the platform adapters use: text and block roles,
+  caret and selection following editing, `SetTextSelection`, character bounds against the
+  painted caret, words and lines, IME preedit, a 3000-paragraph document exposing only the
+  laid-out items). kittest turns AccessKit on, so every UI test now also builds this tree and
+  passes egui's accessibility check (named links).
+- **VoiceOver gate: pending** (owner, manual checklist in the PR of T8). NVDA and Orca before
+  release.
+
 ### 4.6 Platform policy
 
 - **macOS / Windows**: fontique system backends (CoreText / DirectWrite — OS APIs, like winit's).
