@@ -28,7 +28,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::{FontData, FontDefinitions, FontFamily};
 use markise_layout::block::{FontSet, RoleFaces, register_families};
-use markise_theme::{FontSource, Theme};
+use markise_layout::text::{InstalledFamily, ParleyFontPlan, PlanEntry};
+use markise_theme::{FontFace, FontSource, Theme};
 
 /// Candidate system font files of one platform.
 struct Candidates {
@@ -490,11 +491,57 @@ pub struct SysFace {
     pub italic: bool,
 }
 
-/// Index of the installed fonts by lowercase family, full and PostScript name.
+/// Index of the installed fonts by lowercase family, full and PostScript name. The same scan
+/// fills the parley path's `local()` index ([`SystemFonts::face_names`], ADR 0005 T4), so the
+/// platform folders are read once.
 #[derive(Debug, Default)]
 pub struct SystemFonts {
     pub faces: Vec<SysFace>,
     by_name: HashMap<String, Vec<usize>>,
+    names: markise_text::FaceNameIndex,
+}
+
+/// The names of one face that CSS `local()` matches: full name (name ID 4), PostScript name
+/// (ID 6), and "family subfamily" (typographic IDs 16/17, else legacy IDs 1/2).
+#[derive(Default)]
+struct LocalNames {
+    full: Option<String>,
+    postscript: Option<String>,
+    family: Option<String>,
+    subfamily: Option<String>,
+    typo_family: Option<String>,
+    typo_subfamily: Option<String>,
+}
+
+impl LocalNames {
+    /// Records the first name of each kind.
+    fn note(&mut self, id: u16, s: &str) {
+        let slot = match id {
+            1 => &mut self.family,
+            2 => &mut self.subfamily,
+            4 => &mut self.full,
+            6 => &mut self.postscript,
+            16 => &mut self.typo_family,
+            17 => &mut self.typo_subfamily,
+            _ => return,
+        };
+        slot.get_or_insert_with(|| s.to_owned());
+    }
+
+    fn index_into(self, idx: &mut markise_text::FaceNameIndex, path: &Path, index: u32) {
+        let loc = markise_text::FaceLocation {
+            path: path.to_path_buf(),
+            index,
+        };
+        for name in self.full.iter().chain(&self.postscript) {
+            idx.insert(name, loc.clone());
+        }
+        let family = self.typo_family.or(self.family);
+        let subfamily = self.typo_subfamily.or(self.subfamily);
+        if let (Some(f), Some(s)) = (family, subfamily) {
+            idx.insert(&format!("{f} {s}"), loc);
+        }
+    }
 }
 
 /// Platform font folders.
@@ -540,6 +587,7 @@ impl SystemFonts {
         for p in files {
             // owned, bounded read (see `read_font`), dropped after the name scan
             let Some(map) = read_font(&p) else { continue };
+            idx.names.count_file();
             let n = ttf_parser::fonts_in_collection(&map).unwrap_or(1).min(64);
             for i in 0..n {
                 let Ok(face) = ttf_parser::Face::parse(&map, i) else {
@@ -548,8 +596,9 @@ impl SystemFonts {
                 let mut family = None;
                 let mut typo = None;
                 let mut names = Vec::new();
+                let mut local = LocalNames::default();
                 for name in face.names() {
-                    if !matches!(name.name_id, 1 | 4 | 6 | 16) {
+                    if !matches!(name.name_id, 1 | 2 | 4 | 6 | 16 | 17) {
                         continue;
                     }
                     let Some(s) = name
@@ -559,13 +608,16 @@ impl SystemFonts {
                     else {
                         continue;
                     };
+                    local.note(name.name_id, &s);
                     match name.name_id {
                         1 if family.is_none() => family = Some(s.clone()),
                         16 if typo.is_none() => typo = Some(s.clone()),
+                        2 | 17 => continue,
                         _ => {}
                     }
                     names.push(s.to_lowercase());
                 }
+                local.index_into(&mut idx.names, &p, i);
                 let Some(family) = typo.or(family) else { continue };
                 let fi = idx.faces.len();
                 idx.faces.push(SysFace {
@@ -590,6 +642,12 @@ impl SystemFonts {
     pub fn global() -> &'static SystemFonts {
         static INDEX: OnceLock<SystemFonts> = OnceLock::new();
         INDEX.get_or_init(|| SystemFonts::scan(&font_dirs()))
+    }
+
+    /// The `local()` name index built by the same scan (full, PostScript and "family subfamily"
+    /// names → face location).
+    pub fn face_names(&self) -> &markise_text::FaceNameIndex {
+        &self.names
     }
 
     /// Faces whose family, full or PostScript name is `name` (case-insensitive), expanded to
@@ -665,6 +723,10 @@ pub struct FontRequest {
     pub sidebar: Vec<String>,
     pub locals: Vec<(String, String)>,
     pub scripts: std::collections::BTreeMap<String, String>,
+    /// The theme's `@font-face` rules (loaded only for the parley path).
+    pub faces: Vec<FontFace>,
+    /// Also build the parley path's font plan ([`ResolvedFonts::parley`], ADR 0005 T4).
+    pub parley: bool,
 }
 
 impl FontRequest {
@@ -686,6 +748,8 @@ impl FontRequest {
             sidebar: theme.sidebar.fonts.clone(),
             locals,
             scripts: Default::default(),
+            faces: theme.fonts.faces.clone(),
+            parley: false,
         }
     }
 
@@ -714,6 +778,8 @@ pub struct ResolvedFonts {
     pub chosen: Vec<(&'static str, Vec<String>)>,
     /// Stack names that are not installed (or are `@font-face` files, not loaded yet).
     pub missing: Vec<String>,
+    /// Theme fonts of the parley path (empty unless [`FontRequest::parley`]).
+    pub parley: ParleyFontPlan,
 }
 
 /// Families a generic CSS family name maps to on this platform; `None` = the default body
@@ -861,6 +927,98 @@ pub fn resolve_with(req: &FontRequest, idx: &SystemFonts) -> ResolvedFonts {
         mono: mono.unwrap_or_default(),
         sidebar,
     };
+    if req.parley {
+        out.parley = parley_plan(req, idx, &mut out.missing);
+    }
+    out
+}
+
+// ---------------------------------------------------------------- parley path (ADR 0005 T4)
+
+/// The parley path's theme fonts: the `@font-face` rules loaded (files confined to the theme
+/// folder, `local()` names through [`SystemFonts::face_names`]) and the CSS stacks with their
+/// installed families. File reads: call on the theme worker. Load failures go to `missing`.
+fn parley_plan(req: &FontRequest, idx: &SystemFonts, missing: &mut Vec<String>) -> ParleyFontPlan {
+    let (faces, errors) = markise_layout::text::theme_fonts::load_theme_faces(&req.faces, Some(idx.face_names()));
+    missing.extend(errors);
+    let mut plan = ParleyFontPlan {
+        faces,
+        ..ParleyFontPlan::default()
+    };
+    plan.body = plan_stack(&req.body, idx, &mut plan);
+    if !req.heading.is_empty() {
+        plan.heading = Some(plan_stack(&req.heading, idx, &mut plan));
+    }
+    plan.mono = plan_stack(&req.mono, idx, &mut plan);
+    plan
+}
+
+/// One CSS stack in order: loaded `@font-face` families by name, installed families (generic
+/// names through the platform lists of [`generic`]) up to [`MAX_FALLBACKS`]; a sans-serif
+/// generic ends the stack (the epaint chain that follows starts with the default body font).
+fn plan_stack(stack: &[String], idx: &SystemFonts, plan: &mut ParleyFontPlan) -> Vec<PlanEntry> {
+    let mut out = Vec::new();
+    let mut installed = 0;
+    for name in stack {
+        if plan.has_theme_family(name) {
+            out.push(PlanEntry::Theme(name.trim().to_owned()));
+            continue;
+        }
+        let lower = name.trim().to_lowercase();
+        let candidates: Vec<String> = match generic(&lower) {
+            Some(None) => break,
+            Some(Some(list)) => list.iter().map(|s| s.to_string()).collect(),
+            None => vec![name.clone()],
+        };
+        for c in candidates {
+            if installed >= MAX_FALLBACKS {
+                return out;
+            }
+            let Some(i) = installed_family(&c, idx, plan) else {
+                continue;
+            };
+            if !out.contains(&PlanEntry::Installed(i)) {
+                out.push(PlanEntry::Installed(i));
+                installed += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Index of the installed family `name` in `plan`, loading its faces on first use.
+fn installed_family(name: &str, idx: &SystemFonts, plan: &mut ParleyFontPlan) -> Option<usize> {
+    let fam = idx.family_faces(name);
+    let family = fam.first()?.family.clone();
+    if let Some(i) = plan.installed.iter().position(|f| f.name.eq_ignore_ascii_case(&family)) {
+        return Some(i);
+    }
+    let faces: Vec<Arc<FontData>> = style_faces(&fam)
+        .into_iter()
+        .filter_map(|f| load_face(&f.path, f.index).ok())
+        .collect();
+    if faces.is_empty() {
+        return None;
+    }
+    plan.installed.push(InstalledFamily { name: family, faces });
+    Some(plan.installed.len() - 1)
+}
+
+/// The faces of a family closest to regular, bold, italic and bold italic (each at most once).
+fn style_faces<'a>(faces: &[&'a SysFace]) -> Vec<&'a SysFace> {
+    let mut out: Vec<&SysFace> = Vec::new();
+    for (weight, italic) in [(400, false), (700, false), (400, true), (700, true)] {
+        let best = faces
+            .iter()
+            .copied()
+            .filter(|f| f.italic == italic)
+            .min_by_key(|f| (i32::from(f.weight) - weight).abs());
+        if let Some(f) = best
+            && !out.iter().any(|o| o.path == f.path && o.index == f.index)
+        {
+            out.push(f);
+        }
+    }
     out
 }
 
@@ -1193,6 +1351,7 @@ mod tests {
             italic: false,
             unicode_range: vec![],
             display: None,
+            root: None,
         });
         let r = FontRequest::of(&t);
         assert_eq!(r.locals, vec![("jb".to_string(), "JetBrains Mono".to_string())]);

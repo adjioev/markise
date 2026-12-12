@@ -8,9 +8,10 @@
 //! - `valign` (superscript/subscript raise), run backgrounds, backend underline/strikethrough are
 //!   ignored (the layout draws its own decorations from [`TextBlock::ink_spans`]);
 //! - epaint `FontTweak`s (scale, y offset) of the egui fonts are not applied;
-//! - theme fonts come from the same faces as the epaint families (one family per face, in
-//!   epaint's fallback order; a face of a collection file is copied out on registration), not
-//!   yet from CSS face matching (T4).
+//! - fonts (T4): the theme's CSS stacks ([`ParleyFontPlan`]: `@font-face` faces matched per CSS
+//!   Fonts 4, installed families with all their faces) come first; the faces of the epaint
+//!   families follow as the fallback tail, in epaint's order (a face of a collection file is
+//!   copied out on registration).
 
 use std::any::Any;
 use std::ops::Range;
@@ -24,6 +25,7 @@ use markise_text::{
     TextStyle as MtStyle,
 };
 
+use super::theme_fonts::{ParleyFontPlan, PlanEntry};
 use super::{Cluster, FontRole, InkSpan, LineInfo, LocalPos, StyledText, TextBlock, TextShaper, TextStyle};
 
 /// Font families per [`FontRole`] (index = [`FontRole::index`]), in fallback order.
@@ -43,33 +45,120 @@ impl Default for RoleFamilies {
     }
 }
 
+/// Family alias of an epaint face for a regular (`false`) or bold (`true`) role.
+fn egui_alias(face: &str, bold: bool) -> String {
+    if bold {
+        format!("mk-egui-b-{face}")
+    } else {
+        format!("mk-egui-{face}")
+    }
+}
+
+/// Family alias of an installed family of a [`ParleyFontPlan`].
+fn installed_alias(index: usize) -> String {
+    format!("mk-sys-{index}")
+}
+
+/// Weight a role asks for: bold roles 700, others 400 (CSS `bold` / `normal`).
+fn role_weight(role: FontRole) -> f32 {
+    if role.is_bold() { 700.0 } else { 400.0 }
+}
+
 impl RoleFamilies {
-    /// Registers every face of the `markise-*` epaint families of `defs` in `store` (one family
-    /// per face, no copy of the font bytes) and returns the roles in epaint's fallback order, so
-    /// both backends use the same fonts.
+    /// Registers every face of `defs` in `store` twice without copying the font bytes — as a
+    /// regular (weight 400) and as a bold (weight 700) family of its own — and returns the roles
+    /// in epaint's fallback order, so both backends use the same fonts. A face in a bold role's
+    /// chain is registered at 700 so a bold request never emboldens it again (epaint parity).
     pub fn from_font_definitions(defs: &FontDefinitions, store: &mut FontStore) -> Self {
-        let mut registered: ahash::AHashMap<String, Family> = Default::default();
-        // Includes script override faces, which need not occur in a base role's chain.
-        for (name, data) in &defs.font_data {
-            let alias = format!("mk-egui-{name}");
-            if store.register_system_family_shared(&alias, data.font.clone(), data.index, 100.0, 400.0) {
-                registered.insert(name.clone(), Family::named(&alias));
-            }
-        }
+        let registered = register_egui_faces(defs, store);
         let mut roles: [Vec<Family>; 6] = Default::default();
         for role in FontRole::ALL {
-            if let Some(names) = defs.families.get(&FontFamily::Name(role.family_name().into())) {
-                roles[role.index()].extend(names.iter().filter_map(|name| registered.get(name).cloned()));
-            }
-            let generic = if matches!(role, FontRole::Mono | FontRole::MonoBold) {
-                Generic::Monospace
-            } else {
-                Generic::SansSerif
-            };
-            roles[role.index()].push(Family::Generic(generic));
+            roles[role.index()] = egui_chain(defs, &registered, role);
         }
         RoleFamilies { roles }
     }
+
+    /// The theme's CSS stacks of `plan` (ADR 0005 T4) in front of the epaint chains of
+    /// [`RoleFamilies::from_font_definitions`]: `@font-face` families by their CSS names
+    /// (matched per CSS Fonts 4 in `markise-text`), installed families with all their loaded
+    /// faces (weight and style matched by fontique). Registers the plan's faces in `store`.
+    pub fn with_plan(defs: &FontDefinitions, plan: &ParleyFontPlan, store: &mut FontStore) -> Self {
+        let mut this = Self::from_font_definitions(defs, store);
+        register_installed(plan, store);
+        for face in &plan.faces {
+            store.add_loaded(face.clone());
+        }
+        for role in FontRole::ALL {
+            let stack = plan_stack(plan, role);
+            let mut families = plan_families(stack, store);
+            families.append(&mut this.roles[role.index()]);
+            this.roles[role.index()] = families;
+        }
+        this
+    }
+}
+
+/// Registers the faces of `defs` (see [`RoleFamilies::from_font_definitions`]); returns the
+/// names that were registered.
+fn register_egui_faces(defs: &FontDefinitions, store: &mut FontStore) -> ahash::AHashSet<String> {
+    let mut registered = ahash::AHashSet::default();
+    // includes script override faces, which need not occur in a base role's chain
+    for (name, data) in &defs.font_data {
+        let (regular, bold) = (egui_alias(name, false), egui_alias(name, true));
+        let aliases = [(regular.as_str(), 400.0), (bold.as_str(), 700.0)];
+        if store.register_shared_aliases(&aliases, data.font.clone(), data.index, 100.0) {
+            registered.insert(name.clone());
+        }
+    }
+    registered
+}
+
+/// A role's epaint chain as parley families, ending with a generic family.
+fn egui_chain(defs: &FontDefinitions, registered: &ahash::AHashSet<String>, role: FontRole) -> Vec<Family> {
+    let mut v: Vec<Family> = defs
+        .families
+        .get(&FontFamily::Name(role.family_name().into()))
+        .into_iter()
+        .flatten()
+        .filter(|name| registered.contains(*name))
+        .map(|name| Family::named(&egui_alias(name, role.is_bold())))
+        .collect();
+    let generic = match role {
+        FontRole::Mono | FontRole::MonoBold => Generic::Monospace,
+        _ => Generic::SansSerif,
+    };
+    v.push(Family::Generic(generic));
+    v
+}
+
+/// Registers the installed families of `plan`, each under its own alias.
+fn register_installed(plan: &ParleyFontPlan, store: &mut FontStore) {
+    for (i, family) in plan.installed.iter().enumerate() {
+        let alias = installed_alias(i);
+        for face in &family.faces {
+            store.register_family_face(&alias, face.font.clone(), face.index);
+        }
+    }
+}
+
+/// The CSS stack of `plan` that serves `role`.
+fn plan_stack(plan: &ParleyFontPlan, role: FontRole) -> &[PlanEntry] {
+    match role {
+        FontRole::Body | FontRole::Bold => &plan.body,
+        FontRole::Heading | FontRole::HeadingBold => plan.heading.as_deref().unwrap_or(&plan.body),
+        FontRole::Mono | FontRole::MonoBold => &plan.mono,
+    }
+}
+
+/// Parley families of a stack; `@font-face` families without a registered face are skipped.
+fn plan_families(stack: &[PlanEntry], store: &FontStore) -> Vec<Family> {
+    stack
+        .iter()
+        .filter_map(|entry| match entry {
+            PlanEntry::Theme(name) => store.has_theme_family(name).then(|| Family::named(name)),
+            PlanEntry::Installed(i) => Some(Family::named(&installed_alias(*i))),
+        })
+        .collect()
 }
 
 /// Generation salt: parley layouts never share cache keys with epaint ones.
@@ -100,20 +189,30 @@ impl ParleyShaper {
     /// A shaper over the faces of epaint font definitions (see
     /// [`RoleFamilies::from_font_definitions`]); no system font discovery.
     pub fn from_font_definitions(defs: &FontDefinitions) -> Self {
+        Self::with_fonts(defs, &ParleyFontPlan::default())
+    }
+
+    /// A shaper over a theme's fonts (`plan`, see [`RoleFamilies::with_plan`]) in front of the
+    /// faces of epaint font definitions. No file I/O.
+    pub fn with_fonts(defs: &FontDefinitions, plan: &ParleyFontPlan) -> Self {
         let mut store = FontStore::new();
-        let roles = RoleFamilies::from_font_definitions(defs, &mut store);
+        let roles = RoleFamilies::with_plan(defs, plan, &mut store);
         let mut this = Self::new(TextEngine::new(store), roles);
         this.font_defs = Some(defs.clone());
         this
     }
 
-    /// Replaces the fonts (theme change): a new store, so the generation changes.
+    /// Replaces the fonts (theme change) with the epaint definitions only.
     pub fn set_font_definitions(&mut self, defs: &FontDefinitions) {
+        self.set_fonts(defs, &ParleyFontPlan::default());
+    }
+
+    /// Replaces the fonts (theme change): a new store, so the generation changes. No file I/O.
+    pub fn set_fonts(&mut self, defs: &FontDefinitions, plan: &ParleyFontPlan) {
         let mut store = FontStore::new();
-        let roles = RoleFamilies::from_font_definitions(defs, &mut store);
+        self.roles = RoleFamilies::with_plan(defs, plan, &mut store);
         self.engine = TextEngine::new(store);
         self.epoch += 1;
-        self.roles = roles;
         self.font_defs = Some(defs.clone());
     }
 
@@ -137,7 +236,7 @@ impl ParleyShaper {
         MtStyle {
             families: self.roles.roles[s.role.index()].clone(),
             size: s.size,
-            weight: 400.0,
+            weight: role_weight(s.role),
             slope: if s.italic { Slope::Italic } else { Slope::Normal },
             color: u32::from_be_bytes(c),
             underline: s.underline,
@@ -173,7 +272,8 @@ impl ParleyShaper {
                     && let Some(defs) = &self.font_defs
                 {
                     if let Some(names) = defs.families.get(&FontFamily::Name(choice.family.into())) {
-                        style.families = names.iter().map(|n| Family::named(&format!("mk-egui-{n}"))).collect();
+                        let bold = r.style.role.is_bold();
+                        style.families = names.iter().map(|n| Family::named(&egui_alias(n, bold))).collect();
                     }
                     style.size *= choice.scale;
                     style.line_height = (style.size > 0.0).then(|| r.style.line_height / style.size);

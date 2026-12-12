@@ -24,7 +24,7 @@ pub mod styled;
 #[doc(hidden)]
 pub mod testing;
 
-pub use face::{FaceError, FaceRule, FaceSource, LoadPolicy, SourceError};
+pub use face::{FaceError, FaceRule, FaceSource, LoadPolicy, LoadedFace, SourceError};
 pub use layout::{
     Affinity, ClusterInfo, FontHandle, Glyph, GlyphRun, LineInfo, LocalPos, Rect, StyleBrush, TextEngine, TextLayout,
 };

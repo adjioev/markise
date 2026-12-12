@@ -121,6 +121,20 @@ impl FaceNameIndex {
         }
     }
 
+    /// Adds one name of a face found by another scan: ADR 0004's system font index feeds this
+    /// index, so the platform folders are scanned once. The first location of a name wins.
+    pub fn insert(&mut self, name: &str, loc: FaceLocation) {
+        if !name.trim().is_empty() {
+            self.map.entry(key(name)).or_insert(loc);
+        }
+    }
+
+    /// Counts one indexed file (see [`FaceNameIndex::files`]) for a scan that uses
+    /// [`FaceNameIndex::insert`].
+    pub fn count_file(&mut self) {
+        self.files += 1;
+    }
+
     /// Looks up a `local()` name.
     pub fn find(&self, name: &str) -> Option<&FaceLocation> {
         self.map.get(&key(name))

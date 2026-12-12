@@ -638,6 +638,7 @@ impl MarkiseApp {
         let web_helpers = opts.web_helpers.clone();
         let mut themes = ThemeManager::new(opts.config, opts.system_fonts);
         themes.set_watch(opts.watch);
+        themes.set_parley_fonts(opts.text_backend == crate::text_paint::TextBackend::Parley);
         let diagrams = themes.diagrams();
         let mut vault = vault::VaultState::new(opts.parse.wikilinks);
         vault.highlight_allowed = opts.parse.highlight;
@@ -2309,7 +2310,7 @@ impl MarkiseApp {
     fn theme_event(&mut self, ctx: &Context, e: ThemeEvent) {
         match e {
             ThemeEvent::Fonts(f) => {
-                self.install_fonts(ctx, crate::fonts::definitions_with(&f.defaults, &f.set));
+                self.install_fonts(ctx, crate::fonts::definitions_with(&f.defaults, &f.set), &f.parley);
                 self.fonts_pending = true;
                 ctx.request_repaint();
             }
@@ -2324,12 +2325,18 @@ impl MarkiseApp {
         }
     }
 
-    /// Hands font definitions to egui (and to the parley backend when it is selected).
-    fn install_fonts(&mut self, ctx: &Context, defs: egui::FontDefinitions) {
+    /// Hands font definitions to egui (and, with the theme's fonts, to the parley backend when it
+    /// is selected).
+    fn install_fonts(
+        &mut self,
+        ctx: &Context,
+        defs: egui::FontDefinitions,
+        plan: &markise_layout::text::ParleyFontPlan,
+    ) {
         if self.text_backend == crate::text_paint::TextBackend::Parley {
             match &mut self.parley {
-                Some(p) => p.set_fonts(&defs),
-                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs)),
+                Some(p) => p.set_fonts(&defs, plan),
+                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs, plan)),
             }
         }
         ctx.set_fonts(defs);
@@ -2458,11 +2465,9 @@ impl MarkiseApp {
         if !crate::fonts::installed(ctx) {
             // faces were loaded by the theme worker (no font file access on the UI thread);
             // until they arrive egui's bundled fonts are used
-            let defs = match &self.themes.last_fonts {
-                Some(f) => crate::fonts::definitions_with(&f.defaults, &f.set),
-                None => crate::fonts::definitions_with(&Default::default(), &Default::default()),
-            };
-            self.install_fonts(ctx, defs);
+            let fonts = self.themes.last_fonts.clone().unwrap_or_default();
+            let defs = crate::fonts::definitions_with(&fonts.defaults, &fonts.set);
+            self.install_fonts(ctx, defs, &fonts.parley);
             self.font_gen += 1;
             ctx.request_repaint();
             return; // fonts apply at the next pass

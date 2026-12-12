@@ -4,7 +4,8 @@
 //!
 //! Only used behind the developer switch (`MARKISE_TEXT=parley`, [`TextBackend::Parley`]); the
 //! default epaint path never touches this module. Still open (ADR 0005 §5): quad batching
-//! across blocks, theme fonts (T4), colour emoji policy (T5).
+//! across blocks, colour emoji policy (T5). Theme fonts (T4) arrive as a
+//! [`ParleyFontPlan`] built on the theme worker.
 
 pub mod atlas;
 pub mod raster;
@@ -13,7 +14,7 @@ mod tests;
 
 use egui::{Color32, Mesh, Pos2, Rect, Shape, TextureId, pos2};
 use markise_layout::ParleyShaper;
-use markise_layout::text::ParleyBlock;
+use markise_layout::text::{ParleyBlock, ParleyFontPlan};
 
 pub use atlas::{AtlasLimits, AtlasStats, Entry, GlyphAtlas, PAGE_SIZE};
 pub use raster::RasterLook;
@@ -127,17 +128,18 @@ pub struct ParleyText {
 }
 
 impl ParleyText {
-    pub fn new(defs: &egui::FontDefinitions) -> Self {
+    /// The theme's fonts (`plan`) in front of the faces of `defs`.
+    pub fn new(defs: &egui::FontDefinitions, plan: &ParleyFontPlan) -> Self {
         ParleyText {
-            shaper: ParleyShaper::from_font_definitions(&crate::fonts::for_parley(defs)),
+            shaper: ParleyShaper::with_fonts(&crate::fonts::for_parley(defs), plan),
             atlas: GlyphAtlas::default(),
         }
     }
 
     /// Fonts changed (theme): new font store; old atlas entries are keyed by blob ids that will
     /// no longer occur, so the atlas is emptied too.
-    pub fn set_fonts(&mut self, defs: &egui::FontDefinitions) {
-        self.shaper.set_font_definitions(&crate::fonts::for_parley(defs));
+    pub fn set_fonts(&mut self, defs: &egui::FontDefinitions, plan: &ParleyFontPlan) {
+        self.shaper.set_fonts(&crate::fonts::for_parley(defs), plan);
         self.atlas.reset();
     }
 

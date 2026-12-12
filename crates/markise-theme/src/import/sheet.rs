@@ -977,6 +977,7 @@ fn parse_font_face(input: &mut Parser, base_dir: Option<&Path>, l: &mut Loader, 
         italic,
         unicode_range,
         display: get("font-display").map(str::to_string),
+        root: l.root_dir.clone(),
     })
 }
 

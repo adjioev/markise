@@ -35,9 +35,11 @@ pub use markise_text::{Affinity, LocalPos};
 pub mod epaint_backend;
 pub mod fallback;
 pub mod parley_backend;
+pub mod theme_fonts;
 
 pub use epaint_backend::{EpaintBlock, EpaintShaper};
 pub use parley_backend::{ParleyBlock, ParleyShaper, RoleFamilies};
+pub use theme_fonts::{InstalledFamily, ParleyFontPlan, PlanEntry};
 
 /// The font role of a run: which of the Markise font families it uses (body/heading/mono,
 /// regular/bold). Backends map roles to concrete faces (epaint: the `markise-*` families of

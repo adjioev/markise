@@ -385,6 +385,8 @@ pub struct ThemeManager {
     /// Font request key of the fonts installed (or being resolved).
     font_key: Option<u64>,
     system_fonts: bool,
+    /// Font jobs also build the parley path's plan (`FontRequest::parley`, ADR 0005 T4).
+    parley_fonts: bool,
     discover_pending: bool,
     /// The family to select once a pending install's discovery arrives.
     select_after_install: Option<PathBuf>,
@@ -464,6 +466,7 @@ impl ThemeManager {
             generation: 0,
             font_key: None,
             system_fonts,
+            parley_fonts: false,
             discover_pending: false,
             select_after_install: None,
             last_fonts: None,
@@ -1147,6 +1150,12 @@ impl ThemeManager {
         }
     }
 
+    /// Font jobs also load the theme's `@font-face` faces and installed families for the parley
+    /// text path (`MARKISE_TEXT=parley`); off by default (the epaint path needs neither).
+    pub fn set_parley_fonts(&mut self, on: bool) {
+        self.parley_fonts = on;
+    }
+
     /// The document needs glyphs the loaded fonts lack: load the fallback fonts (CJK) on the
     /// worker; they arrive as [`ThemeEvent::Fonts`]. Asked once per session.
     pub fn request_fallback(&mut self) {
@@ -1574,6 +1583,7 @@ impl ThemeManager {
         // fonts of the active theme
         if self.system_fonts {
             let mut req = FontRequest::of(&self.current);
+            req.parley = self.parley_fonts;
             for (script, font) in [
                 ("cyrillic", &self.overrides.cyrillic_font),
                 ("greek", &self.overrides.greek_font),

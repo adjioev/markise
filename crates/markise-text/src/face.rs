@@ -448,6 +448,76 @@ pub(crate) fn open_file(path: &Path, max_bytes: usize) -> Result<FontBytes, Sour
     Ok(FontBytes::Owned(v))
 }
 
+/// An `@font-face` rule whose source is loaded — read, WOFF/WOFF2-unwrapped, validated and, for a
+/// face of a collection, copied out into a standalone font — so that registering it
+/// ([`crate::FontStore::add_loaded`]) does no I/O. Load on a worker thread: reading and decoding
+/// take milliseconds per face (ADR 0005 S1: three WOFF2 decodes took 9.2 ms).
+#[derive(Clone)]
+pub struct LoadedFace {
+    pub(crate) rule: FaceRule,
+    pub(crate) blob: parley::fontique::Blob<u8>,
+    pub(crate) index: u32,
+    /// Variation axes of the face (`wght`, `wdth`, `slnt`, …).
+    pub(crate) axes: Vec<[u8; 4]>,
+}
+
+impl fmt::Debug for LoadedFace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadedFace")
+            .field("family", &self.rule.family)
+            .field("bytes", &self.byte_len())
+            .field("index", &self.index)
+            .finish()
+    }
+}
+
+impl LoadedFace {
+    /// Loads `rule` (sources in order, the first that loads wins) under `policy`; `local()`
+    /// names are looked up in `names`.
+    pub fn load(rule: &FaceRule, policy: &LoadPolicy, names: Option<&FaceNameIndex>) -> Result<Self, FaceError> {
+        let rule = rule.normalized();
+        let loaded = load_rule(&rule, policy, names)?;
+        let (bytes, index) = standalone(loaded);
+        let axes = variation_axes(bytes.as_ref(), index);
+        Ok(LoadedFace {
+            rule,
+            blob: parley::fontique::Blob::new(Arc::new(bytes)),
+            index,
+            axes,
+        })
+    }
+
+    /// The (normalised) rule this face was loaded for.
+    pub fn rule(&self) -> &FaceRule {
+        &self.rule
+    }
+
+    /// Size of the font data held.
+    pub fn byte_len(&self) -> usize {
+        self.blob.data().len()
+    }
+}
+
+/// A face of a collection copied into a standalone font (fontique registers every face of a
+/// blob under the override name); a single font passes through.
+fn standalone(loaded: Loaded) -> (FontBytes, u32) {
+    if face_count(loaded.bytes.as_ref()) <= 1 && loaded.index == 0 {
+        return (loaded.bytes, loaded.index);
+    }
+    match crate::store::extract_face(loaded.bytes.as_ref(), loaded.index) {
+        Some(v) => (FontBytes::Owned(v), 0),
+        None => (loaded.bytes, loaded.index),
+    }
+}
+
+/// Variation axis tags of face `index` of `data`.
+fn variation_axes(data: &[u8], index: u32) -> Vec<[u8; 4]> {
+    use skrifa::MetadataProvider;
+    FontRef::from_index(data, index)
+        .map(|f| f.axes().iter().map(|a| a.tag().to_be_bytes()).collect())
+        .unwrap_or_default()
+}
+
 /// Tries the sources of `rule` in order.
 pub(crate) fn load_rule(
     rule: &FaceRule,
