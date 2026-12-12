@@ -81,20 +81,26 @@ fn t7_ending_then_a_preedit_resumes() {
 }
 
 #[test]
-fn t7_other_input_after_clearing_cancels_but_not_while_composing() {
+fn t7_pointer_press_cancels_after_clearing_and_a_delivered_key_always() {
     for b in BOTH {
         let mut e = E::at(b, "ab‸c");
         e.preedit("k");
         assert!(
-            !e.ed.session.ime_other_input(),
+            !e.ed.session.ime_pointer_press(),
             "{b:?}: composing keeps the composition"
         );
         e.preedit("");
         assert!(
-            e.ed.session.ime_other_input(),
-            "{b:?}: a key after clearing is the final cancel"
+            e.ed.session.ime_pointer_press(),
+            "{b:?}: a press after clearing is the final cancel"
         );
         assert_eq!(e.shown(), "ab‸c", "{b:?}");
+        e.preedit("k");
+        assert!(
+            e.ed.session.ime_key_input(),
+            "{b:?}: a delivered key ends a stale composition"
+        );
+        assert!(e.ed.session.composition().is_none(), "{b:?}");
     }
 }
 
@@ -229,5 +235,31 @@ fn t7_composition_does_not_change_the_layout_of_other_items() {
         e.preedit("か");
         let after = e.with(|ed, _| ed.view.cache_key(ed.view.model().item_at_offset(third)));
         assert_eq!(before, after, "{b:?}: only touched items are re-keyed");
+    }
+}
+
+/// Codex review of #280 (P2): a composition at the virtual paragraph after a block shows there
+/// (drawn at the virtual caret), not spliced into the block before it.
+#[test]
+fn t7_r1_preedit_at_the_virtual_paragraph_is_not_spliced_into_the_block_before() {
+    for b in BOTH {
+        let mut e = E::new(b, "Hello");
+        e.ed.set_caret(markise_doc::DocPos::with_virt(5, 1), false);
+        e.frame();
+        let virt = e.caret_rect().expect("virtual caret");
+        e.preedit("かな");
+        assert_eq!(e.rendered_at(0), "Hello", "{b:?}: the paragraph before is unchanged");
+        assert!(
+            e.preedit_caret().is_none(),
+            "{b:?}: no fragment shows it: the view draws it at the caret"
+        );
+        let caret = e.caret_rect().expect("caret");
+        assert!(
+            (caret.min.y - virt.min.y).abs() < 1.0,
+            "{b:?}: the caret stays on the virtual row"
+        );
+        e.preedit("");
+        e.commit("かな");
+        assert_eq!(e.text(), "Hello\n\nかな", "{b:?}: committed as a new paragraph");
     }
 }

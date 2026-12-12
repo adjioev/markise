@@ -873,13 +873,24 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
     shaper, underlined, on the page background (`DocViewer::preedit_overlay`).
   - **Positions are not tracked through edits**: any edit of the document while composing (a
     reload, a menu command) drops the composition (`rev` check) instead of transforming its
-    anchor through live marks; while composing, keys are the IME's, so the document view itself
-    makes no edit.
+    anchor through live marks.
+  - **Delivered keys are the app's** *(review round 1, PR #280)*: egui-winit never delivers the
+    keys the platform IME consumes, so §4.4's "keys consumed by the IME are not commands" holds
+    without filtering. A key or text event that does reach the document view ends a composition
+    in either phase and is then handled normally: the platform can end a composition without an
+    empty preedit (macOS input-source switch; egui-winit drops winit's `Disabled`), and a stale
+    local composition must never swallow typing (test
+    `t7_r1_delivered_keys_and_text_end_a_stale_composition`, kittest, both shapers).
   - **Final cancel window**: an `Ending` composition is cancelled at the end of the first frame
     *after* the clearing one that delivered no IME event (the view asks for that frame), or by a
-    non-IME key or pointer press; a commit in the same frame as the clearing preedit (the order
+    pointer press (a press while composing is left to the platform); a commit in the same frame as the clearing preedit (the order
     winit uses) or in the next one is accepted. Focus loss and a view-mode switch cancel in
     either phase and ask the platform to end its composition (`should_interrupt_composition`).
+  - **Virtual anchor** *(review round 1, PR #280)*: a composition at an editor-only virtual slot
+    (`DocPos::virt > 0`, e.g. the virtual paragraph after the last block) keeps that identity in
+    the display state (`CompositionLook::virtual_anchor`): it is not spliced into the fragment at
+    the same offset but drawn at the virtual caret, and the commit creates the paragraph (test
+    `t7_r1_preedit_at_the_virtual_paragraph_is_not_spliced_into_the_block_before`, both shapers).
   - **Caret**: the IME caret (`IMEOutput::cursor_rect`, the candidate window) is at the end of
     egui's `active_range_chars` in the preedit, else at its end; the blinking caret is drawn
     there too. The selection highlight is not drawn while a composition replaces it.
@@ -891,14 +902,14 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
   - Tests: `markise-engine/tests/it/ime.rs` (each on both shapers): commit replaces the
     selection in one undo step; commit in the clearing frame; a quiet frame after clearing
     cancels with the selection and display intact and no undo step; `Ending` then a preedit
-    resumes at the same anchor; other input cancels only after clearing; focus loss / document
+    resumes at the same anchor; a pointer press cancels only after clearing, a delivered key in
+    either phase; focus loss / document
     switch; an edit under the composition drops it; a selection over two paragraphs and a table
     cell is hidden in every fragment (header row included), preedit in the first, one edit and
     one undo step; preedit in a list item, heading, table cell and code block with the IME caret
     after the anchor on the same row; the active range moves the IME caret; an empty paragraph
     (overlay) still commits. `markise-ui-egui/tests/it/editing.rs` `t7_ime_*` (kittest, the real
-    app, both shapers): the IME caret follows the preedit, Enter/Backspace while composing are
-    not commands, one undo step, a cancel keeps the selection, a mode switch cancels.
+    app, both shapers): the IME caret follows the preedit, one undo step, a cancel keeps the selection, a mode switch cancels.
   - **Real-IME gate (macOS)**: not run by the agent; the manual checklist is in the PR of T7
     (#280) for the owner.
 - **Gate**: those tests plus **manual real-IME tests before M2 acceptance**: macOS Japanese

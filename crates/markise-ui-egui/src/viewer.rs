@@ -881,7 +881,7 @@ impl DocViewer {
         let pressed = ui.input(|i| i.pointer.primary_pressed()) && resp.hovered() && !on_delete;
         if ui.input(|i| i.pointer.any_pressed()) {
             // a pointer press after the IME cleared its preedit is the final cancel (ADR 0005 §4.4)
-            self.ed.session.ime_other_input();
+            self.ed.session.ime_pointer_press();
         }
         // a click on a task checkbox toggles it (spec 02 §9): the press neither places the caret
         // nor starts a selection; the toggle happens on release over the same box (a press
@@ -2063,10 +2063,10 @@ impl DocViewer {
                 s.ime_commit();
                 false
             }
-            // keys the IME uses are not commands while it shows a preedit
-            Event::Key { .. } | Event::Text(_) if s.is_composing() => true,
-            Event::Key { pressed: true, .. } => {
-                s.ime_other_input();
+            // the platform IME never lets egui deliver the keys it consumes: a delivered key or
+            // text is the app's, and ends a composition the platform left without telling us
+            Event::Key { pressed: true, .. } | Event::Text(_) => {
+                s.ime_key_input();
                 false
             }
             _ => false,

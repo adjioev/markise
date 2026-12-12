@@ -17,6 +17,10 @@ use crate::text::{StyledText, TextRun, TextStyle};
 pub struct CompositionLook {
     /// Where the preedit is shown (and the commit goes).
     pub anchor: usize,
+    /// The anchor is an editor-only virtual slot at that offset (ADR 0006 §2.2, e.g. the
+    /// virtual empty paragraph): no fragment shows it, so the preedit is not spliced into the
+    /// text there (the view draws it at the virtual caret).
+    pub virtual_anchor: bool,
     /// The selection the commit replaces: shown hidden until then.
     pub replaced: Option<Range<usize>>,
     /// The preedit text; empty while the IME has cleared it (`Ending`).
@@ -28,8 +32,8 @@ impl CompositionLook {
     pub fn for_item(&self, start: usize) -> ItemCompose {
         let rel = |x: usize| x.saturating_sub(start) as u32;
         let suppressed = self.replaced.as_ref().map(|r| rel(r.start)..rel(r.end.max(start)));
-        let preedit =
-            (!self.preedit.is_empty() && self.anchor >= start).then(|| (rel(self.anchor), self.preedit.clone()));
+        let spliced = !self.preedit.is_empty() && !self.virtual_anchor && self.anchor >= start;
+        let preedit = spliced.then(|| (rel(self.anchor), self.preedit.clone()));
         ItemCompose {
             suppressed: suppressed.filter(|r| !r.is_empty()),
             preedit,
@@ -424,6 +428,7 @@ mod tests {
     #[test]
     fn look_for_an_item_is_item_relative() {
         let look = CompositionLook {
+            virtual_anchor: false,
             anchor: 105,
             replaced: Some(105..120),
             preedit: "あ".into(),

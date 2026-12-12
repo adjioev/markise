@@ -1660,11 +1660,6 @@ fn t7_ime_preedit_then_commit_is_one_undo_step() {
             "{backend:?}: the IME caret follows the preedit"
         );
         assert!((during.center().y - before.center().y).abs() < 2.0, "{backend:?}");
-        // keys the IME takes are not commands while it composes
-        h.key_press(Key::Enter);
-        h.key_press(Key::Backspace);
-        h.step();
-        assert_eq!(text(&h), "Hello world\n", "{backend:?}");
         preedit(&mut h, "");
         commit(&mut h, "家");
         h.step();
@@ -1713,5 +1708,28 @@ fn t7_ime_composition_ends_when_the_view_mode_changes() {
         h.run_steps(3);
         assert!(!composing(&mut h), "{backend:?}: the mode switch cancelled");
         assert_eq!(text(&h), "Hello\n", "{backend:?}");
+    }
+}
+
+/// Codex review of #280 (P1): the platform can end a composition without an empty preedit (an
+/// input-source switch on macOS); keys and text egui delivers afterwards are the app's and must
+/// not be swallowed by a stale local composition.
+#[test]
+fn t7_r1_delivered_keys_and_text_end_a_stale_composition() {
+    for backend in BACKENDS {
+        let (mut h, _) = open_with("ime-stale", "Hello\n", backend);
+        key(&mut h, Key::End);
+        preedit(&mut h, "か");
+        h.step();
+        assert!(composing(&mut h), "{backend:?}");
+        h.event(Event::Text("a".into()));
+        h.step();
+        assert!(!composing(&mut h), "{backend:?}: delivered text ends the composition");
+        assert_eq!(text(&h), "Helloa\n", "{backend:?}: and is typed");
+        preedit(&mut h, "か");
+        h.step();
+        key(&mut h, Key::Backspace);
+        assert!(!composing(&mut h), "{backend:?}");
+        assert_eq!(text(&h), "Hello\n", "{backend:?}: Backspace is a command again");
     }
 }

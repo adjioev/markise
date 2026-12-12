@@ -10,9 +10,10 @@
 //! - **Clearing is not cancelling**: an empty preedit only removes the preedit from the display
 //!   (`Ending`); the anchor and the replaced selection are kept. A preedit with text resumes.
 //! - **Commit** in either phase replaces `replaced` (or inserts at the anchor).
-//! - **Final cancel**, only in `Ending`: a non-IME key or pointer event, or a whole frame that
-//!   delivered no IME event after the frame that cleared the preedit. Focus loss, a document
-//!   or mode switch cancel in either phase. Cancel restores the display; no edit, no undo step.
+//! - **Final cancel**: in `Ending`, a pointer press or a whole frame that delivered no IME event
+//!   after the frame that cleared the preedit. A key or text event delivered to the app, focus
+//!   loss, a document or mode switch cancel in either phase: egui-winit never delivers the keys
+//!   the IME consumed, so a delivered key means the platform is no longer composing. Cancel restores the display; no edit, no undo step.
 //! - Any edit of the document while composing (a reload, a menu command) drops the composition:
 //!   its positions are not tracked through edits.
 
@@ -57,6 +58,7 @@ impl Composition {
     pub fn look(&self) -> markise_layout::CompositionLook {
         markise_layout::CompositionLook {
             anchor: self.anchor.offset,
+            virtual_anchor: self.anchor.virt > 0,
             replaced: self.replaced.clone(),
             preedit: self.preedit.clone(),
         }
@@ -147,14 +149,21 @@ impl EditorSession {
         ending && !saw_ime && self.ime_cancel()
     }
 
-    /// A key or pointer event that is not the IME's: cancels an `Ending` composition.
-    /// Returns `true` when it cancelled.
-    pub fn ime_other_input(&mut self) -> bool {
+    /// A pointer press: cancels an `Ending` composition (a press while the IME composes is the
+    /// platform's to resolve). Returns `true` when it cancelled.
+    pub fn ime_pointer_press(&mut self) -> bool {
         self.drop_stale_composition();
         match &self.composition {
             Some(c) if c.phase == ImePhase::Ending => self.ime_cancel(),
             _ => false,
         }
+    }
+
+    /// A key or text event delivered to the app: the platform IME did not take it, so no
+    /// composition is in progress any more (the platform may end one without an empty preedit,
+    /// e.g. on an input-source switch). Cancels in either phase; returns `true` when it did.
+    pub fn ime_key_input(&mut self) -> bool {
+        self.ime_cancel()
     }
 
     /// Cancels the composition (focus loss, document or mode switch, final cancel): the
