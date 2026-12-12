@@ -88,6 +88,8 @@ ttf-parser = "0.25"
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # glyph rasteriser for the parley text path (ADR 0005 §3; already in the tree through epaint)
 vello_cpu = { version = "0.2.0", default-features = false, features = ["std", "u8_pipeline", "text", "png"] }
+# vello_cpu's glyph pipeline: its synthetic-bold settings type (`FontEmbolden`), not re-exported
+glifo = { version = "0.3.0", default-features = false }
 tempfile = "3"
 # Text shaping and layout (ADR 0005, crates/markise-text).
 markise-text = { path = "crates/markise-text" }

@@ -3010,6 +3010,7 @@ dependencies = [
  "egui_kittest",
  "embed-resource",
  "flate2",
+ "glifo 0.3.0",
  "image",
  "libc",
  "markise-blocks",

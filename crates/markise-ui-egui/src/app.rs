@@ -773,6 +773,11 @@ impl MarkiseApp {
         self.doc.as_ref().map(|d| d.viewer.model())
     }
 
+    /// Counters of the parley glyph atlas (only with [`crate::TextBackend::Parley`]).
+    pub fn glyph_atlas_stats(&self) -> Option<crate::text_paint::AtlasStats> {
+        self.parley.as_ref().map(|p| p.atlas.stats())
+    }
+
     /// The text of the document the preview shows (the model's document).
     pub fn viewed_text(&self) -> Option<&str> {
         self.doc.as_ref().map(|d| d.viewer.ed.session.text())

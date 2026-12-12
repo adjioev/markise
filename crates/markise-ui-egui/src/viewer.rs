@@ -2432,7 +2432,7 @@ pub(crate) fn paint_text_block(
         let g = painter.layout_job((*galley.job).clone());
         painter.galley(pos, g, Color32::PLACEHOLDER);
     } else if let (Some(block), Some(p)) = (text.as_any().downcast_ref::<ParleyBlock>(), parley) {
-        p.atlas.paint(ui.ctx(), painter, block, pos);
+        p.paint(ui.ctx(), painter, block, pos);
     }
 }
 

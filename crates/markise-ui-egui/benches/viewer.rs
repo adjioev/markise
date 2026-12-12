@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, Event, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, TouchPhase, ViewportId, vec2};
 use markise_corpus::{Profile, generate_profile};
-use markise_ui_egui::{AppOptions, MarkiseApp, rss_mb};
+use markise_ui_egui::{AppOptions, MarkiseApp, TextBackend, rss_mb};
 
 const W: f32 = 1100.0;
 const H: f32 = 780.0;
@@ -51,11 +51,20 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() as f64 - 1.0) * p).round() as usize]
 }
 
+/// App options of every run: the text backend comes from `MARKISE_TEXT` (`parley` or epaint),
+/// so both shapers are measured by the same bench (ADR 0005 T3 gate).
+fn bench_options() -> AppOptions {
+    AppOptions {
+        text_backend: TextBackend::from_env(),
+        ..AppOptions::default()
+    }
+}
+
 /// Starts an app, waits until the fonts are in, then opens `path` and measures to the first
 /// frame that paints the document.
 fn open(path: &Path) -> (Context, MarkiseApp, f64) {
     let ctx = Context::default();
-    let mut app = MarkiseApp::new(AppOptions::default());
+    let mut app = MarkiseApp::new(bench_options());
     frame(&ctx, &mut app, vec![]); // installs fonts
     frame(&ctx, &mut app, vec![]);
     let t = Instant::now();
@@ -101,7 +110,11 @@ fn main() {
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
 
-    println!("M1 headless measurements (release, {})", std::env::consts::ARCH);
+    println!(
+        "M1 headless measurements (release, {}, text backend {:?})",
+        std::env::consts::ARCH,
+        TextBackend::from_env()
+    );
     for (label, path, budget, mem_budget) in [("1 MB", &one, 200.0, 80), ("10 MB", &ten, 1000.0, 300)] {
         let mut runs = Vec::new();
         for _ in 0..5 {

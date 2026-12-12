@@ -1,0 +1,223 @@
+//! ADR 0005 T3: painted glyphs agree with the shaped geometry (baseline, advance, synthesis,
+//! coverage curve), and the atlas stays bounded (eviction, regeneration, trimming, uploads).
+
+use egui::epaint::FontColorTransferFunction as Transfer;
+use markise_text::testing::TestFont;
+use markise_text::{Family, FontStore, GlyphRun, Slope, StyledText, TextEngine, TextStyle};
+
+use super::atlas::{AtlasLimits, GlyphAtlas, PAGE_SIZE};
+use super::raster::{GlyphBitmap, RasterLook, Rasterizer};
+
+/// Rectangle glyphs: x from 50 to advance − 50 font units, y from 0 to 700 (em 1000).
+fn rect_font() -> TestFont {
+    TestFont::new("Atlas Rect").with_range('a', 'z', 1000)
+}
+
+/// Glyph runs of `text` in the rectangle font at `size` pixels (scale 1).
+fn runs(text: &str, size: f32, weight: f32, slope: Slope) -> Vec<GlyphRun> {
+    let font = rect_font();
+    let mut store = FontStore::new();
+    store.register_system_family(&font.family, font.build(), 100.0, 400.0);
+    let style = TextStyle {
+        families: vec![Family::named(&font.family)],
+        size,
+        weight,
+        slope,
+        ..TextStyle::default()
+    };
+    TextEngine::new(store)
+        .layout(&StyledText::plain(text, style), None, 1.0)
+        .glyph_runs()
+}
+
+fn single_run(text: &str, size: f32, weight: f32, slope: Slope) -> GlyphRun {
+    let mut all = runs(text, size, weight, slope);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+fn raster(run: &GlyphRun, bin: u8, look: RasterLook) -> GlyphBitmap {
+    let gid = run.glyphs[0].id;
+    Rasterizer::default()
+        .rasterize(run, gid, bin, false, look)
+        .expect("ink")
+}
+
+fn plain_look() -> RasterLook {
+    RasterLook {
+        hinting: false,
+        transfer: Transfer::Off,
+    }
+}
+
+/// First inked column of a bitmap row (alpha bitmap).
+fn first_ink(b: &GlyphBitmap, row: usize) -> usize {
+    let line = &b.pixels[row * b.width..(row + 1) * b.width];
+    line.iter().position(|a| *a > 127).expect("ink in row")
+}
+
+#[test]
+fn rect_glyph_sits_on_the_baseline_with_its_outline_size_t3() {
+    let run = single_run("a", 100.0, 400.0, Slope::Normal);
+    assert!(!run.embolden && run.skew.is_none());
+    let b = raster(&run, 0, plain_look());
+    // outline 50..950 × 0..700 units at 100 px / 1000 units
+    assert!((b.left - 5.0).abs() <= 1.0, "left {}", b.left);
+    assert!((b.width as f32 - 90.0).abs() <= 1.0, "width {}", b.width);
+    assert!((b.top + 70.0).abs() <= 1.0, "top {}", b.top);
+    assert!(
+        (b.top + b.height as f32).abs() <= 1.0,
+        "bottom {} must be the baseline",
+        b.top + b.height as f32
+    );
+    // the same size the layout used: the advance is the shaped one
+    assert!((run.glyphs[0].advance - 100.0).abs() < 0.01);
+}
+
+#[test]
+fn synthetic_oblique_leans_right_t3() {
+    let run = single_run("a", 100.0, 400.0, Slope::Italic);
+    assert!(run.skew.is_some_and(|s| s > 0.0), "{:?}", run.skew);
+    let b = raster(&run, 0, plain_look());
+    let (top, bottom) = (first_ink(&b, 1), first_ink(&b, b.height - 2));
+    assert!(top > bottom + 10, "top row starts at {top}, bottom row at {bottom}");
+    assert!((b.top + b.height as f32).abs() <= 1.0, "still on the baseline");
+}
+
+#[test]
+fn synthetic_bold_widens_the_outline_t3() {
+    let regular = raster(&single_run("a", 100.0, 400.0, Slope::Normal), 0, plain_look());
+    let run = single_run("a", 100.0, 700.0, Slope::Normal);
+    assert!(run.embolden, "a regular-only face asked for 700 is emboldened");
+    let bold = raster(&run, 0, plain_look());
+    // 1/48 em per side; one more pixel each side for the partly covered edge
+    let expected = regular.width as f32 + 2.0 * (100.0 / 48.0);
+    assert!(
+        (bold.width as f32 - expected).abs() <= 2.0,
+        "bold {} vs {expected}",
+        bold.width
+    );
+    assert!(
+        (bold.top + bold.height as f32).abs() <= 3.0,
+        "grows around the outline, not off the baseline"
+    );
+}
+
+#[test]
+fn coverage_curve_follows_the_text_options_t3() {
+    let run = single_run("a", 20.0, 400.0, Slope::Normal);
+    // bin 2: the vertical edges fall between pixels, so there is partial coverage
+    let off = raster(&run, 2, plain_look());
+    let dark = raster(
+        &run,
+        2,
+        RasterLook {
+            hinting: false,
+            transfer: Transfer::TwoCoverageMinusCoverageSq,
+        },
+    );
+    let ink = |b: &GlyphBitmap| b.pixels.iter().map(|a| *a as u32).sum::<u32>();
+    assert_eq!((off.width, off.height), (dark.width, dark.height));
+    assert!(ink(&dark) > ink(&off), "dark {} off {}", ink(&dark), ink(&off));
+    assert_eq!(off.pixels.iter().max(), Some(&255));
+    assert_eq!(dark.pixels.iter().max(), Some(&255));
+}
+
+/// One page holds six 180×140 glyphs (200 px rectangles): 2 per shelf, 3 shelves.
+fn big_runs() -> Vec<GlyphRun> {
+    runs("abcdefghijkl", 200.0, 400.0, Slope::Normal)
+}
+
+/// Draws the glyphs of `chars` (indices into the run) in pass `pass`.
+fn draw(atlas: &mut GlyphAtlas, run: &GlyphRun, pass: u64, chars: std::ops::Range<usize>) {
+    atlas.begin(pass, plain_look());
+    for g in &run.glyphs[chars] {
+        assert!(atlas.glyph(run, g.id, g.x).is_some());
+    }
+}
+
+fn one_page() -> GlyphAtlas {
+    GlyphAtlas::with_limits(AtlasLimits {
+        mono_pages: 1,
+        color_pages: 1,
+    })
+}
+
+#[test]
+fn full_atlas_reuses_the_least_recently_used_page_and_regenerates_t3() {
+    let runs = big_runs();
+    let run = &runs[0];
+    let mut atlas = one_page();
+    draw(&mut atlas, run, 1, 0..6);
+    let first = atlas.glyph(run, run.glyphs[0].id, run.glyphs[0].x).unwrap();
+    let first_pixels = atlas.entry_pixels(&first);
+    assert_eq!(atlas.stats().mono_pages, 1);
+    assert_eq!(atlas.stats().rasterised, 6);
+    // pass 2 needs a seventh glyph: the page (not drawn from in pass 2) is cleared and reused
+    draw(&mut atlas, run, 2, 6..7);
+    let s = atlas.stats();
+    assert_eq!((s.mono_pages, s.evicted_pages, s.glyphs), (1, 1, 1), "{s:?}");
+    // pass 3: the evicted glyph comes back, rasterised again, with identical pixels
+    draw(&mut atlas, run, 3, 0..1);
+    let again = atlas.glyph(run, run.glyphs[0].id, run.glyphs[0].x).unwrap();
+    assert_eq!(atlas.stats().rasterised, 8);
+    assert_eq!(atlas.entry_pixels(&again), first_pixels);
+}
+
+#[test]
+fn atlas_grows_past_the_limit_within_a_pass_and_trims_afterwards_t3() {
+    let runs = big_runs();
+    let run = &runs[0];
+    let mut atlas = one_page();
+    // one pass draws twelve glyphs: every page is in use, so a second page is added
+    draw(&mut atlas, run, 1, 0..12);
+    assert_eq!(atlas.stats().mono_pages, 2);
+    // pass 2 draws from the first page only; pass 3 drops the page pass 2 did not use
+    draw(&mut atlas, run, 2, 0..1);
+    assert_eq!(
+        atlas.stats().mono_pages,
+        2,
+        "kept while the previous pass may still use it"
+    );
+    draw(&mut atlas, run, 3, 0..1);
+    let s = atlas.stats();
+    assert_eq!((s.mono_pages, s.glyphs, s.evicted_pages), (1, 6, 1), "{s:?}");
+    assert_eq!(s.cpu_bytes, PAGE_SIZE * PAGE_SIZE, "one alpha page");
+}
+
+#[test]
+fn a_new_look_empties_the_atlas_t3() {
+    let runs = big_runs();
+    let mut atlas = GlyphAtlas::default();
+    draw(&mut atlas, &runs[0], 1, 0..3);
+    let resets = atlas.stats().resets;
+    let dark = RasterLook {
+        hinting: false,
+        transfer: Transfer::TwoCoverageMinusCoverageSq,
+    };
+    atlas.begin(2, dark);
+    let s = atlas.stats();
+    assert_eq!((s.glyphs, s.mono_pages, s.resets), (0, 0, resets + 1), "{s:?}");
+}
+
+#[test]
+fn uploads_send_the_page_once_then_dirty_regions_t3() {
+    let ctx = egui::Context::default();
+    let runs = big_runs();
+    let run = &runs[0];
+    let mut atlas = GlyphAtlas::default();
+    draw(&mut atlas, run, 1, 0..2);
+    let textures = atlas.upload(&ctx);
+    assert_eq!(textures.iter().flatten().count(), 1);
+    let whole = (PAGE_SIZE * PAGE_SIZE * 4) as u64;
+    assert_eq!(atlas.stats().uploaded_bytes, whole);
+    // nothing new: nothing sent
+    atlas.upload(&ctx);
+    assert_eq!(atlas.stats().uploaded_bytes, whole);
+    // one more glyph: only its cell
+    draw(&mut atlas, run, 2, 2..3);
+    atlas.upload(&ctx);
+    let delta = atlas.stats().uploaded_bytes - whole;
+    assert!(delta > 0 && delta <= 181 * 141 * 4, "{delta}");
+    assert_eq!(atlas.stats().gpu_bytes, PAGE_SIZE * PAGE_SIZE * 4);
+}
