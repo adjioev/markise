@@ -97,8 +97,15 @@ pub(crate) struct FolderFonts {
     opened: Vec<PathBuf>,
     /// Named families already looked up (as written in the styles).
     checked_names: HashSet<String>,
-    /// (fallback script, character) pairs already decided.
+    /// (fallback script, character) pairs decided: served by a fallback of the script, or
+    /// covered by no discovered family that can still be loaded. A character left over by the
+    /// per-layout budget is not decided and is looked at again by the next layout.
     checked_chars: HashSet<([u8; 4], char)>,
+    /// Bit per ASCII character decided ([`FolderFonts::checked_chars`] for ASCII, under
+    /// Latin), so ASCII text costs no hashing once its characters are decided.
+    ascii_checked: u128,
+    /// The generic families set at discovery (indices into `families`).
+    generics: Vec<usize>,
     /// Fallback families per script, as set in the collection (indices into `families`).
     fallbacks: HashMap<[u8; 4], Vec<usize>>,
 }
@@ -111,6 +118,27 @@ const MAX_NEW_PER_SCRIPT: usize = 4;
 
 /// Families considered per script and layout at most (fallbacks included).
 const MAX_TRIED: usize = 64;
+
+/// Which generic family a fallback for it should look like, by family name.
+#[derive(Clone, Copy, Debug)]
+enum NameHint {
+    Sans,
+    Serif,
+    Mono,
+}
+
+impl NameHint {
+    fn fits(self, name: &str) -> bool {
+        let n = name.to_lowercase();
+        let mono = n.contains("mono") || n.contains("code") || n.contains("courier");
+        let serif = n.contains("serif") && !n.contains("sans");
+        match self {
+            NameHint::Mono => mono,
+            NameHint::Serif => serif && !mono,
+            NameHint::Sans => !serif && !mono,
+        }
+    }
+}
 
 fn key(s: &str) -> String {
     s.trim().to_lowercase()
@@ -242,9 +270,11 @@ impl FolderFonts {
     }
 
     /// Sets the generic families (CSS `sans-serif`, `serif`, …) from the tables: the first
-    /// installed family of each list is loaded. Run on the discovery worker.
+    /// installed family of each list is loaded. When no family of the `sans-serif`, `serif` or
+    /// `monospace` list is installed, the discovered family with the best basic Latin coverage
+    /// serves it (a family whose name fits the generic first). Run on the discovery worker.
     pub(crate) fn set_generic_families(&mut self, collection: &mut Collection) {
-        let lists: [(&[GenericFamily], &[&str]); 5] = [
+        let lists: [(&[GenericFamily], &[&str], Option<NameHint>); 5] = [
             (
                 &[
                     GenericFamily::SansSerif,
@@ -252,19 +282,57 @@ impl FolderFonts {
                     GenericFamily::UiSansSerif,
                 ],
                 LINUX_SANS,
+                Some(NameHint::Sans),
             ),
-            (&[GenericFamily::Serif, GenericFamily::UiSerif], LINUX_SERIF),
-            (&[GenericFamily::Monospace, GenericFamily::UiMonospace], LINUX_MONO),
-            (&[GenericFamily::Emoji], LINUX_EMOJI),
-            (&[GenericFamily::Math], LINUX_MATH),
+            (
+                &[GenericFamily::Serif, GenericFamily::UiSerif],
+                LINUX_SERIF,
+                Some(NameHint::Serif),
+            ),
+            (
+                &[GenericFamily::Monospace, GenericFamily::UiMonospace],
+                LINUX_MONO,
+                Some(NameHint::Mono),
+            ),
+            (&[GenericFamily::Emoji], LINUX_EMOJI, None),
+            (&[GenericFamily::Math], LINUX_MATH, None),
         ];
-        for (generics, names) in lists {
-            if let Some((_, id)) = self.first_installed(names, collection) {
+        for (generics, names, hint) in lists {
+            let found = self
+                .first_installed(names, collection)
+                .or_else(|| hint.and_then(|h| self.best_latin(h, collection)));
+            if let Some((fam, id)) = found {
+                self.generics.push(fam);
                 for &g in generics {
                     collection.set_generic_families(g, std::iter::once(id));
                 }
             }
         }
+    }
+
+    /// The discovered family with the most printable ASCII characters, loaded; among equals
+    /// one whose name fits `hint` (ties after that: the first discovered).
+    fn best_latin(&mut self, hint: NameHint, collection: &mut Collection) -> Option<(usize, FamilyId)> {
+        let score = |f: &FolderFamily| {
+            let n = ('!'..='~').filter(|&c| f.coverage.contains(c)).count();
+            (n, hint.fits(&f.name))
+        };
+        let mut ranked: Vec<(usize, bool, usize)> = self
+            .families
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let (n, fits) = score(f);
+                (n, fits, i)
+            })
+            .filter(|&(n, _, _)| n > 0)
+            .collect();
+        // most coverage, then name fit, then discovery order
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        ranked
+            .into_iter()
+            .take(MAX_TRIED)
+            .find_map(|(_, _, fam)| Some((fam, self.load(fam, collection)?)))
     }
 
     /// Makes the collection ready for a layout of `text` with the named families `names`:
@@ -295,14 +363,32 @@ impl FolderFonts {
     }
 
     /// The characters of `text` not decided yet, by the script whose fallbacks serve them.
-    /// ASCII is left to the generic families. A character of no real script (Common,
-    /// Inherited, Unknown) takes the script of its run in parley, so it is decided for every
-    /// real script of `text` and for Latin.
+    /// ASCII is decided under Latin and counts as covered when a generic family has it. A
+    /// non-ASCII character of no real script (Common, Inherited, Unknown) takes the script of
+    /// its run in parley, so it is decided for every real script of `text` and for Latin.
     fn unchecked_chars(&mut self, text: &str) -> Vec<([u8; 4], Vec<char>)> {
-        if text.is_ascii() {
-            return Vec::new();
-        }
         let mut real: Vec<([u8; 4], Vec<char>)> = Vec::new();
+        let mut ascii: Vec<char> = Vec::new();
+        for b in text.bytes().filter(|b| b.is_ascii() && !b.is_ascii_control()) {
+            if self.ascii_checked & (1u128 << b) == 0 {
+                ascii.push(char::from(b));
+            }
+        }
+        if !ascii.is_empty() {
+            ascii.sort_unstable();
+            ascii.dedup();
+            let (generic, rest): (Vec<char>, Vec<char>) = ascii.iter().partition(|&&c| self.by_generic(c));
+            for c in generic {
+                self.mark_checked(*b"Latn", c);
+            }
+            ascii = rest;
+            if !ascii.is_empty() {
+                real.push((*b"Latn", ascii));
+            }
+        }
+        if text.is_ascii() {
+            return real;
+        }
         let mut common: Vec<char> = Vec::new();
         for c in text.chars().filter(|c| !c.is_ascii() && !c.is_control()) {
             match script_of(c) {
@@ -324,16 +410,37 @@ impl FolderFonts {
                 }
             }
         }
-        if self.checked_chars.len() >= CHECKED_CAP {
-            self.checked_chars.clear();
-        }
         for (s, chars) in &mut real {
             chars.sort_unstable();
             chars.dedup();
-            chars.retain(|&c| self.checked_chars.insert((*s, c)));
+            chars.retain(|&c| !self.is_checked(*s, c));
         }
         real.retain(|(_, v)| !v.is_empty());
         real
+    }
+
+    fn is_checked(&self, script: [u8; 4], c: char) -> bool {
+        if c.is_ascii() {
+            return self.ascii_checked & (1u128 << c as u32) != 0;
+        }
+        self.checked_chars.contains(&(script, c))
+    }
+
+    /// Records `c` of `script` as decided.
+    fn mark_checked(&mut self, script: [u8; 4], c: char) {
+        if c.is_ascii() {
+            self.ascii_checked |= 1u128 << c as u32;
+            return;
+        }
+        if self.checked_chars.len() >= CHECKED_CAP {
+            self.checked_chars.clear();
+        }
+        self.checked_chars.insert((script, c));
+    }
+
+    /// Does a generic family set at discovery have `c`?
+    fn by_generic(&self, c: char) -> bool {
+        self.generics.iter().any(|&f| self.families[f].coverage.contains(c))
     }
 
     fn covered(&self, script: [u8; 4], c: char) -> bool {
@@ -346,7 +453,14 @@ impl FolderFonts {
     /// installed one of the script's row, once), then for characters still uncovered the
     /// discovered families by coverage.
     fn add_fallbacks(&mut self, script: [u8; 4], chars: &[char], collection: &mut Collection) -> bool {
-        let mut missing: Vec<char> = chars.iter().copied().filter(|&c| !self.covered(script, c)).collect();
+        let mut missing: Vec<char> = Vec::new();
+        for &c in chars {
+            if self.covered(script, c) {
+                self.mark_checked(script, c);
+            } else {
+                missing.push(c);
+            }
+        }
         if missing.is_empty() {
             return false;
         }
@@ -356,20 +470,28 @@ impl FolderFonts {
             let row = script_fallback::linux_table().iter().find(|r| r.script == script);
             if let Some((fam, id)) = row.and_then(|r| self.first_installed(r.families, collection)) {
                 added.push((fam, id));
-                missing.retain(|&c| !self.families[fam].coverage.contains(c));
+                self.resolve(script, fam, &mut missing);
             }
         }
         // families tried for this script: its fallbacks, and those that did not load
         let mut tried: Vec<usize> = self.fallbacks.get(&script).cloned().unwrap_or_default();
         tried.extend(added.iter().map(|(f, _)| *f));
+        let mut exhausted = false;
         while !missing.is_empty() && added.len() < MAX_NEW_PER_SCRIPT && tried.len() < MAX_TRIED {
             let Some(fam) = self.best_cover(&missing, &tried) else {
+                exhausted = true;
                 break;
             };
             tried.push(fam);
             if let Some(id) = self.load(fam, collection) {
                 added.push((fam, id));
-                missing.retain(|&c| !self.families[fam].coverage.contains(c));
+                self.resolve(script, fam, &mut missing);
+            }
+        }
+        // no loadable family has the rest: decided (characters left by the budget are not)
+        if exhausted {
+            for c in std::mem::take(&mut missing) {
+                self.mark_checked(script, c);
             }
         }
         if added.is_empty() {
@@ -380,6 +502,16 @@ impl FolderFonts {
         let key = FallbackKey::from(Script::from_bytes(script));
         collection.append_fallbacks(key, added.iter().map(|(_, id)| *id));
         true
+    }
+
+    /// Marks the characters of `missing` that family `fam` has as decided and removes them.
+    fn resolve(&mut self, script: [u8; 4], fam: usize, missing: &mut Vec<char>) {
+        let (done, rest): (Vec<char>, Vec<char>) =
+            missing.iter().partition(|&&c| self.families[fam].coverage.contains(c));
+        for c in done {
+            self.mark_checked(script, c);
+        }
+        *missing = rest;
     }
 
     /// The family covering most of `chars` that is not in `exclude` (ties: the first

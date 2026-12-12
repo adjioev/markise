@@ -198,7 +198,8 @@ fn has_font_extension(p: &Path) -> bool {
 /// (default `/usr/local/share:/usr/share`) and fontconfig's built-in `/usr/share/fonts` and
 /// `/usr/local/share/fonts`, then the user's `$XDG_DATA_HOME/fonts` (default
 /// `~/.local/share/fonts`) and `~/.fonts`. Relative paths are ignored, as the XDG Base
-/// Directory specification requires; duplicates are dropped.
+/// Directory specification requires; duplicates are dropped. Meant for Unix values (paths
+/// absolute from `/`, lists split with the platform's separator).
 pub fn xdg_font_dirs(
     home: Option<OsString>,
     xdg_data_home: Option<OsString>,
@@ -237,7 +238,9 @@ mod tests {
         v.iter().map(PathBuf::from).collect()
     }
 
-    /// Review round 1 of PR #279 (P2): the XDG data folders, with fontconfig's defaults.
+    /// Review round 1 of PR #279 (P2): the XDG data folders, with fontconfig's defaults. Unix
+    /// only: the values are Unix paths (absolute from `/`, lists split at `:`).
+    #[cfg(unix)]
     #[test]
     fn xdg_font_dirs_follow_the_environment_t6_r1() {
         let defaults = xdg_font_dirs(os("/home/u"), None, None);

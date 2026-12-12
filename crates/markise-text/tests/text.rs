@@ -1335,3 +1335,48 @@ fn coverage_fallback_serves_unlisted_families_and_scripts_t6_r1() {
     let mut eng = folder_engine(dir.path());
     assert_eq!(advances_of(&mut eng, "กข", "sans-serif"), [6.0, 7.0]);
 }
+
+/// Review round 2 of PR #279 (P2): with no family of the generic tables installed, the
+/// generic families come from the discovered family with the best basic Latin coverage (the
+/// name decides among equals), and ASCII a generic family lacks goes to coverage fallback.
+#[test]
+fn generic_families_fall_back_to_latin_coverage_t6_r2() {
+    let dir = tempfile::tempdir().unwrap();
+    let latin = |name: &str, advance: u16| TestFont::new(name).with_range('a', 'z', advance).with_chars(" ", 250);
+    let fonts = [
+        ("mono.ttf", latin("FreeMono", 700)),
+        ("serif.ttf", latin("FreeSerif", 600)),
+        ("sans.ttf", latin("FreeSans", 500)),
+        ("digits.ttf", TestFont::new("Digits").with_range('0', '9', 900)),
+    ];
+    for (file, font) in &fonts {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    assert_eq!(advances_of(&mut eng, "ab", "sans-serif"), [5.0, 5.0]);
+    assert_eq!(advances_of(&mut eng, "ab", "system-ui"), [5.0, 5.0]);
+    assert_eq!(advances_of(&mut eng, "ab", "serif"), [6.0, 6.0]);
+    assert_eq!(advances_of(&mut eng, "ab", "monospace"), [7.0, 7.0]);
+    assert_eq!(advances_of(&mut eng, "a1", "sans-serif"), [5.0, 9.0]);
+}
+
+/// Review round 2 of PR #279 (P2): characters left over by the per-layout budget of new
+/// fallback families are not cached as decided; a later layout still finds their family.
+#[test]
+fn fallback_budget_leaves_characters_for_later_layouts_t6_r2() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sans.ttf"), folder_sans().build()).unwrap();
+    let symbols: Vec<char> = ('\u{2600}'..='\u{2604}').collect();
+    for (i, &c) in symbols.iter().enumerate() {
+        let font = TestFont::new(&format!("Symbols {i}")).with_chars(&c.to_string(), 600 + 100 * i as u16);
+        std::fs::write(dir.path().join(format!("sym{i}.ttf")), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    let all: String = symbols.iter().collect();
+    // the first layout may leave one symbol for later (four new families per layout)
+    let _ = eng.layout(&StyledText::plain(&all, style("sans-serif")), None, 1.0);
+    for (i, &c) in symbols.iter().enumerate() {
+        let want = 6.0 + i as f32;
+        assert_eq!(advances_of(&mut eng, &c.to_string(), "sans-serif"), [want], "{c:?}");
+    }
+}
