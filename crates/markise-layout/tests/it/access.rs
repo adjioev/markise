@@ -160,3 +160,25 @@ fn empty_paragraphs_and_segments_t8() {
         assert_eq!(a.position(&l, p), Some((0, 0)), "{what}");
     });
 }
+
+/// Codex review of #281 (P1): a cluster longer than 255 bytes is cut into AccessKit
+/// characters only at UTF-8 boundaries (the consumer slices the value with the lengths).
+#[test]
+fn long_clusters_are_cut_at_char_boundaries_t8_r1() {
+    both(|sh, what| {
+        let src = format!("x e{} y\n", "\u{20d0}".repeat(150));
+        let vis = frame(&src, sh, 100_000.0);
+        let a = ItemAccess::describe(&vis[0].layout, true);
+        for r in &a.runs {
+            let mut at = 0;
+            for &n in &r.char_lens {
+                at += n as usize;
+                assert!(
+                    r.value.is_char_boundary(at),
+                    "{what}: a character ends inside a code point at {at}"
+                );
+            }
+        }
+        assert_eq!(text_of(&a), src, "{what}");
+    });
+}

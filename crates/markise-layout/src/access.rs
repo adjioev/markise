@@ -266,7 +266,7 @@ fn lines<'a>(prim: usize, frag: FragmentId, pos: Pos2, t: &'a dyn TextBlock, end
     let mut out = Vec::with_capacity(infos.len());
     for (index, info) in infos.iter().enumerate() {
         let on_line = clusters_of(&clusters, index);
-        let chars = line_chars(info, on_line, pos);
+        let chars = line_chars(t.text(), info, on_line, pos);
         out.push(Line {
             prim,
             frag,
@@ -292,7 +292,7 @@ fn clusters_of(clusters: &[Cluster], index: usize) -> &[Cluster] {
 }
 
 /// The characters of one line in logical order, item-local.
-fn line_chars(info: &LineInfo, clusters: &[Cluster], pos: Pos2) -> Vec<Char> {
+fn line_chars(text: &str, info: &LineInfo, clusters: &[Cluster], pos: Pos2) -> Vec<Char> {
     let r = &info.range;
     let mut starts: Vec<&Cluster> = clusters.iter().filter(|c| r.contains(&c.byte)).collect();
     starts.dedup_by_key(|c| c.byte);
@@ -301,32 +301,44 @@ fn line_chars(info: &LineInfo, clusters: &[Cluster], pos: Pos2) -> Vec<Char> {
         let start = if k == 0 { r.start } else { c.byte };
         let end = starts.get(k + 1).map_or(r.end, |n| n.byte);
         let left = pos.x + c.x;
-        push_char(&mut out, start, end, left, left + c.advance);
+        push_char(&mut out, text, start..end, left, left + c.advance);
     }
     if out.is_empty() && !r.is_empty() {
         let left = pos.x + info.origin.x;
-        push_char(&mut out, r.start, r.end, left, left + info.size.x);
+        push_char(&mut out, text, r.clone(), left, left + info.size.x);
     }
     out
 }
 
-/// Pushes the character `start..end`, cut into pieces of at most 255 bytes (AccessKit's
-/// character lengths are `u8`; the extra pieces have no width).
-fn push_char(out: &mut Vec<Char>, start: usize, end: usize, left: f32, right: f32) {
+/// Pushes the character `bytes` of `text`, cut at code point boundaries into pieces of at most
+/// 255 bytes (AccessKit's character lengths are `u8` and its consumer slices the value with
+/// them; the extra pieces have no width).
+fn push_char(out: &mut Vec<Char>, text: &str, bytes: Range<usize>, left: f32, right: f32) {
+    let (start, end) = (bytes.start, bytes.end);
     let mut at = start;
-    let mut first = true;
-    while at < end || first {
-        let len = (end - at).min(255);
-        let (l, r) = if first { (left, right) } else { (right, right) };
+    loop {
+        let piece = piece_end(text, at, end);
+        let first = at == start;
         out.push(Char {
             start: at,
-            len,
-            left: l,
-            right: r,
+            len: piece - at,
+            left: if first { left } else { right },
+            right,
         });
-        at += len.max(1);
-        first = false;
+        if piece >= end {
+            break;
+        }
+        at = piece;
     }
+}
+
+/// The end of the piece starting at `at`: at most 255 bytes on, on a code point boundary.
+fn piece_end(text: &str, at: usize, end: usize) -> usize {
+    let mut cut = end.min(at + 255);
+    while cut > at && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    cut.max(end.min(at + 1))
 }
 
 /// A line reads right to left when its logical first character is right of its last.
