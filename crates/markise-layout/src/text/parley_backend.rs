@@ -161,6 +161,32 @@ fn plan_families(stack: &[PlanEntry], store: &FontStore) -> Vec<Family> {
         .collect()
 }
 
+/// The paragraph's `line-height` as a factor of its font size (CSS "strut"): that of its first
+/// non-monospace run; `None` for text that is all monospace (a code block keeps its own).
+fn strut_factor(text: &StyledText) -> Option<f32> {
+    let r = text.runs.iter().find(|r| !is_mono(r.style.role) && r.style.size > 0.0)?;
+    Some(r.style.line_height / r.style.size)
+}
+
+fn is_mono(role: FontRole) -> bool {
+    matches!(role, FontRole::Mono | FontRole::MonoBold)
+}
+
+/// Line height of a run as a factor of its own size (ADR 0005 T4 row-height decision): themes
+/// give `line-height` as a number, which CSS inherits as a number, so inline code inside a
+/// paragraph gets the paragraph's factor times its own (smaller) size — its line box is centred
+/// on its own glyphs and fits the paragraph's row, as in a browser and in the HTML export.
+/// Other runs keep their absolute line height.
+fn line_factor(s: &TextStyle, strut: Option<f32>) -> Option<f32> {
+    if s.size <= 0.0 {
+        return None;
+    }
+    match strut {
+        Some(f) if is_mono(s.role) => Some(f),
+        _ => Some(s.line_height / s.size),
+    }
+}
+
 /// Generation salt: parley layouts never share cache keys with epaint ones.
 const PARLEY_SALT: u64 = 0x7061_726c_6579_0000;
 
@@ -231,7 +257,7 @@ impl ParleyShaper {
         &mut self.engine
     }
 
-    fn mt_style(&self, s: &TextStyle) -> MtStyle {
+    fn mt_style(&self, s: &TextStyle, strut: Option<f32>) -> MtStyle {
         let c = s.color.to_srgba_unmultiplied();
         MtStyle {
             families: self.roles.roles[s.role.index()].clone(),
@@ -242,7 +268,7 @@ impl ParleyShaper {
             underline: s.underline,
             strikethrough: s.strike,
             letter_spacing: s.letter_spacing,
-            line_height: (s.size > 0.0).then(|| s.line_height / s.size),
+            line_height: line_factor(s, strut),
             ..MtStyle::default()
         }
     }
@@ -256,6 +282,7 @@ impl ParleyShaper {
             .font_defs
             .as_ref()
             .map(|defs| super::fallback::Resolver::new(defs, text));
+        let strut = strut_factor(text);
         for (i, r) in text.runs.iter().enumerate() {
             let resolved = resolver
                 .as_mut()
@@ -267,7 +294,7 @@ impl ParleyShaper {
                     }]
                 });
             for run in resolved {
-                let mut style = self.mt_style(&r.style);
+                let mut style = self.mt_style(&r.style, strut);
                 if let Some(choice) = run.choice
                     && let Some(defs) = &self.font_defs
                 {

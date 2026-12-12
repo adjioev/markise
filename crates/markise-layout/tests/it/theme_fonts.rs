@@ -251,3 +251,37 @@ fn check_document(id: &str, theme: &Theme, plan: &ParleyFontPlan) {
     }
     assert!(used > 0, "{id}: no text drawn with a theme face");
 }
+
+/// A paragraph with inline code (body 16 pt, line height 1.6, code 14 pt).
+fn mixed_paragraph() -> (StyledText, StyledText) {
+    let color = epaint::Color32::BLACK;
+    let body = TextStyle::new(16.0, 25.6, FontRole::Body, color);
+    let code = TextStyle::new(14.0, 25.6, FontRole::Mono, color);
+    let mut mixed = StyledText::single("A keeper with ", body.clone());
+    mixed.append("inline code", 0.0, code);
+    mixed.append(" in a row.", 0.0, body.clone());
+    (mixed, StyledText::single("A keeper with a plain row.", body))
+}
+
+/// ADR 0005 T4 row-height decision: CSS inherits a unitless `line-height` as a number, so
+/// inline code gets the paragraph's factor times its own size and its line box fits inside the
+/// paragraph's row. A row with inline code is as tall as a plain row, on both backends and at
+/// 1× and 2× (T3 measured up to a point more on parley).
+#[test]
+fn inline_code_does_not_grow_the_row_t4() {
+    let (mixed, plain) = mixed_paragraph();
+    for ppp in [1.0, 2.0] {
+        let mut p = testing::parley();
+        p.set_scale(ppp);
+        let mut fonts = testing::fonts();
+        let mut e = fonts.with_pixels_per_point(ppp);
+        for (name, s) in [("parley", &mut p as &mut dyn TextShaper), ("epaint", &mut e)] {
+            let mixed_h = s.shape(&mixed, None).first_line_height().unwrap();
+            let plain_h = s.shape(&plain, None).first_line_height().unwrap();
+            assert_eq!(mixed_h, plain_h, "{name} at {ppp}×");
+        }
+        let parley_h = p.shape(&mixed, None).first_line_height().unwrap();
+        let epaint_h = e.shape(&mixed, None).first_line_height().unwrap();
+        assert!((parley_h - epaint_h).abs() <= 1.0 / ppp, "{parley_h} vs {epaint_h} at {ppp}×");
+    }
+}
