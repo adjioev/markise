@@ -900,7 +900,7 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
     app, both shapers): the IME caret follows the preedit, Enter/Backspace while composing are
     not commands, one undo step, a cancel keeps the selection, a mode switch cancels.
   - **Real-IME gate (macOS)**: not run by the agent; the manual checklist is in the PR of T7
-    (#280 or later in the stack) for the owner.
+    (#280) for the owner.
 - **Gate**: those tests plus **manual real-IME tests before M2 acceptance**: macOS Japanese
   (Kotoeri), Simplified Chinese Pinyin, Korean; Windows (MS-IME) and Linux (IBus or Fcitx) before
   release. The web build's text agent is checked in the wasm smoke (T6). *[T6]* Done with injected
