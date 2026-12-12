@@ -5,7 +5,8 @@ S1–S5 and T1 done 2026-10-27**, results in §7 and recommended changes marked 
 seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implemented 2026-12-12**, see
 *[T3]* notes in §3.1, §4.1 and §5; **T4 implemented 2026-12-12**, see *[T4]* notes in §4.1 and
 §5; **T5 implemented 2026-12-12**, see *[T5]* notes in §3, §4.1, §4.2 and §5; **T7 implemented
-2026-12-12**, see *[T7]* notes in §4.3, §4.4 and §5). Supersedes
+2026-12-12**, see *[T7]* notes in §4.3, §4.4 and §5; **T8 implemented 2026-12-12**, see *[T8]* notes
+in §4.5 and §5). Supersedes
 the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
@@ -978,6 +979,17 @@ parley path:*
   passes egui's accessibility check (named links).
 - **VoiceOver gate: pending** (owner, manual checklist in the PR of T8). NVDA and Orca before
   release.
+- Not done (issue #274): a reader moving past the exposed items without the caret (VoiceOver's
+  own cursor, "read all") stops at the last exposed run — the placeholder nodes or on-demand
+  exposure of the plan above; moving the caret or scrolling exposes the next items. Lists are
+  not grouped (no list node, item count or nesting level), list markers and task check states
+  are not exposed, images have no alt-text node, TOC entries and generated labels (callout
+  titles, list numbers) are not text. Character positions on a line that mixes directions
+  follow the line's direction (from its first and last characters), not each embedded run.
+  No text attributes (bold, italic, code), which AccessKit's adapters do not expose yet.
+  Markers revealed at the caret (live preview) are read as text while revealed. Item node ids
+  follow the item's source offset, so an edit above an item changes the ids of the items
+  after it (the caret's own item keeps its id).
 
 ### 4.6 Platform policy
 
@@ -1114,6 +1126,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
 | | *[T7 status 2026-12-12]* | done (see *[T7]* in §4.3 and §4.4): no parley-only editing code was needed (the T2 seam's caret model edits both paths); IME composition (state machine on the session, display on the backend-neutral shaping input, so it applies to **both** shapers, overlay for empty paragraphs/cells), IME caret at the preedit; §4.3 tests and §4.4 injected-event tests on both shapers, kittest IME tests on both shapers | **NFR-4**: `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load 10–15), new section "typing in the middle of the 10 MB document": 1000 keystroke frames (letters, Backspace, Enter, arrows, IME preedits, IME commits) through the real app frame (input, edit, layout, paint, tessellation), epaint / parley: p50 0.58 / 0.75 ms, **p99 6.05 / 6.84 ms**, max 8.77 / 8.09 ms (budget p99 < 16 ms: OK both); IME preedit frames p99 0.91 / 1.21 ms, IME commit frames p99 5.39 / 6.30 ms. Same run, T6 → T7 epaint / parley: open 1 MB 11.7 / 12.5 (T5) → 11.7 / 12.9 ms; open 10 MB 72.6 / 74.8 → 73.3 / 72.1 ms; wheel p99 1.34 / 2.28 → 1.48 / 2.83 ms; scrollbar jump p99 4.17 / 9.14 → 4.06 / 10.53 ms (still #274; loaded machine); NFR-10 idle 0 both. **Real-IME gate on macOS: pending** (owner, checklist in the PR). Deferred (issue #274): visual bidi arrow movement, preedit inside Source mode's own editor, a composition kept through edits (live marks). Default stays epaint |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
+| | *[T8 status 2026-12-12]* | done (see *[T8]* in §4.5), shaper-independent (both paths): text runs with character lengths, positions, widths, word starts and bounds from `TextBlock` lines and clusters; caret and selection as the surface's text selection, kept in sync with editing and IME; block roles (heading + level, paragraph, list item, quote, code, math, table rows / column headers / cells), link nodes; the laid-out items (viewport ± half a screen) plus the selection ends' items; `SetTextSelection`, `ScrollUp`/`ScrollDown`, `ScrollIntoView`. Tests: `markise-layout/tests/it/access.rs` and kittest `markise-ui-egui/tests/it/accessibility.rs`, both shapers | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load ~10), T7 → T8 without an accessibility client, epaint / parley: open 1 MB 12.0 / 13.0 → 12.6 / 12.2 ms; open 10 MB 72.8 / 74.0 → 70.8 / 75.1 ms; wheel p99 1.48 / 2.53 → 1.36 / 2.61 ms; scrollbar jump p99 4.35 / 10.44 → 4.16 / 10.69 ms (still #274); keystroke → frame p99 6.48 / 6.69 → 5.98 / 6.55 ms; NFR-10 idle 0 both. **With an accessibility client** (new section: a pair of fresh 10 MB documents typed into the same way, without → with): keystroke p50 0.58 → 0.66 / 0.73 → 0.83 ms, **p99 5.74 → 5.79 / 6.68 → 6.42 ms** (NFR-4 < 16 ms: OK both), max 9.13 → 7.95 / 10.51 → 9.86 ms; IME preedit frames p99 0.90 → 1.27 / 1.34 → 1.45 ms; wheel scrolling p99 1.49 / 2.77 ms; 130–170 AccessKit nodes per frame. The platform adapter's own work (tree diffing in AccessKit's macOS/Windows/Unix adapters) is not in the headless numbers. **VoiceOver gate: pending** (owner, checklist in the PR). Deferred (issue #274): reading past the exposed items without moving the caret (placeholder nodes / exposure on demand), list grouping and markers, task states, image alt text, TOC and generated labels as text, exact positions on mixed-direction lines, text attributes, ids stable across edits above an item, NVDA/Orca. Default stays epaint |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |
 
 ## 6. Spike plan (T0) with go/no-go thresholds
