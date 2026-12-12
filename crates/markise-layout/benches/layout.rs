@@ -277,5 +277,66 @@ fn math_first_screen(g: &mut criterion::BenchmarkGroup<'_, criterion::measuremen
     });
 }
 
-criterion_group!(benches, sections, bench);
+/// ADR 0005 T4: theme fonts on the parley path. A plan of four `@font-face` faces (synthetic,
+/// Latin) with the body and mono stacks naming them: what installing it costs on the UI thread
+/// (no file I/O: the worker loaded the faces), and a cold first screen of the 1 MB corpus
+/// shaped with the theme faces versus egui's bundled faces alone.
+fn theme_fonts(c: &mut Criterion) {
+    use markise_layout::ParleyShaper;
+    use markise_layout::text::ParleyFontPlan;
+    let mut g = c.benchmark_group("theme-fonts");
+    g.sample_size(20);
+    let defs = testing::font_definitions();
+    let plan = theme_plan();
+    g.bench_function("parley-set-fonts-4-faces", |b| {
+        let mut s = ParleyShaper::from_font_definitions(&defs);
+        b.iter(|| s.set_fonts(&defs, &plan))
+    });
+    let text = markise_corpus::generate(1 << 20, 42);
+    let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&text)));
+    let middle = shown.model.items.len() / 2;
+    for (name, plan) in [("bundled", ParleyFontPlan::default()), ("theme-faces", plan)] {
+        g.bench_function(format!("parley-first-screen-cold-1mb-{name}"), |b| {
+            b.iter(|| {
+                // a fresh shaper per iteration: nothing cached from the previous screen
+                let mut s = ParleyShaper::with_fonts(&defs, &plan);
+                s.set_scale(2.0);
+                let mut v = shown.view(Theme::light(), 700.0, 2.0);
+                v.scroll_to_item(middle);
+                v.frame(800.0, 400.0, &mut s, &NoImages).len()
+            })
+        });
+    }
+}
+
+/// Body (regular, bold, italic) and mono faces as a theme worker would load them.
+fn theme_plan() -> markise_layout::text::ParleyFontPlan {
+    use markise_layout::text::{ParleyFontPlan, PlanEntry};
+    use markise_text::testing::TestFont;
+    use markise_text::{FaceRule, FaceSlope, FaceSource, LoadPolicy, LoadedFace};
+    let face = |family: &str, weight: u16, italic: bool, advance: u16| {
+        let bytes = TestFont::new(family)
+            .style(weight, italic)
+            .with_range(' ', '~', advance)
+            .build();
+        let slope = if italic { FaceSlope::Italic } else { FaceSlope::Normal };
+        let rule = FaceRule::new(family, vec![FaceSource::Bytes(std::sync::Arc::new(bytes))])
+            .weight(f32::from(weight), f32::from(weight))
+            .slope(slope);
+        LoadedFace::load(&rule, &LoadPolicy::default(), None).expect("synthetic face loads")
+    };
+    ParleyFontPlan {
+        faces: vec![
+            face("Prose", 400, false, 500),
+            face("Prose", 700, false, 560),
+            face("Prose", 400, true, 480),
+            face("Code", 400, false, 600),
+        ],
+        body: vec![PlanEntry::Theme("Prose".into())],
+        mono: vec![PlanEntry::Theme("Code".into())],
+        ..ParleyFontPlan::default()
+    }
+}
+
+criterion_group!(benches, sections, bench, theme_fonts);
 criterion_main!(benches);

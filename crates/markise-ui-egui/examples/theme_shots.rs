@@ -7,6 +7,10 @@
 //! frame with epaint and rasterises the triangles in software (premultiplied alpha, textures
 //! sampled bilinearly). Uses system fonts, a temporary config folder and the sample document
 //! below unless one is given. Default output: `<repo>/.screenshots/` (gitignored).
+//!
+//! `MARKISE_SHOT_FONTS=<dir>`: font files the built-in themes reference by `@font-face` but do
+//! not ship are copied from `<dir>` (by file name) into the extracted themes first, so the
+//! shots show the themes with their own fonts (ADR 0005 T4 gate; with `MARKISE_TEXT=parley`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -153,6 +157,40 @@ const SAMPLE_RU: &str = r#"## Часть 3. Техническая провер�
 Обычный абзац с выравниванием по ширине: строки внутри абзаца растягиваются только за счёт пробелов между словами, последняя строка остаётся неровной.
 "#;
 
+/// Extracts the built-in themes under `config` and copies each `@font-face` file they reference
+/// but lack from `fonts` (same file name), when it is there.
+fn supply_theme_fonts(config: &Path, fonts: &Path) {
+    let root = markise_theme::builtin::extract(&config.join("markise").join("builtin-themes")).unwrap();
+    for t in markise_theme::builtin::BUILTIN_THEMES {
+        for css in [t.light, t.dark] {
+            let opts = markise_theme::ImportOptions::default();
+            let Ok(r) = markise_theme::import_theme_file(&root.join(t.id).join(css), &opts) else {
+                continue;
+            };
+            for face in &r.theme.fonts.faces {
+                for src in &face.sources {
+                    if let markise_theme::FontSource::File {
+                        path, exists: false, ..
+                    } = src
+                    {
+                        copy_font(fonts, path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn copy_font(fonts: &Path, to: &Path) {
+    let Some(from) = to.file_name().map(|n| fonts.join(n)).filter(|p| p.is_file()) else {
+        println!("  no {} in the fonts folder", to.display());
+        return;
+    };
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::copy(&from, to).unwrap();
+    println!("  font {} -> {}", from.display(), to.display());
+}
+
 fn shoot(doc: &Path, config: &Path, id: ThemeId, appearance: Appearance, out: &Path) {
     shoot_with(doc, config, Selection::complete(id), appearance, out, None);
 }
@@ -276,6 +314,9 @@ fn main() {
     let config = work.join("config");
     std::fs::create_dir_all(&config).unwrap();
     let which = std::env::var("MARKISE_SHOTS").unwrap_or_default();
+    if let Some(fonts) = std::env::var_os("MARKISE_SHOT_FONTS") {
+        supply_theme_fonts(&config, Path::new(&fonts));
+    }
     let doc = match args.get(1) {
         Some(p) => PathBuf::from(p),
         None => {

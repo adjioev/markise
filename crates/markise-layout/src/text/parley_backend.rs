@@ -164,7 +164,10 @@ fn plan_families(stack: &[PlanEntry], store: &FontStore) -> Vec<Family> {
 /// The paragraph's `line-height` as a factor of its font size (CSS "strut"): that of its first
 /// non-monospace run; `None` for text that is all monospace (a code block keeps its own).
 fn strut_factor(text: &StyledText) -> Option<f32> {
-    let r = text.runs.iter().find(|r| !is_mono(r.style.role) && r.style.size > 0.0)?;
+    let r = text
+        .runs
+        .iter()
+        .find(|r| !is_mono(r.style.role) && r.style.size > 0.0)?;
     Some(r.style.line_height / r.style.size)
 }
 

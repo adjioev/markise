@@ -282,6 +282,9 @@ fn inline_code_does_not_grow_the_row_t4() {
         }
         let parley_h = p.shape(&mixed, None).first_line_height().unwrap();
         let epaint_h = e.shape(&mixed, None).first_line_height().unwrap();
-        assert!((parley_h - epaint_h).abs() <= 1.0 / ppp, "{parley_h} vs {epaint_h} at {ppp}×");
+        assert!(
+            (parley_h - epaint_h).abs() <= 1.0 / ppp,
+            "{parley_h} vs {epaint_h} at {ppp}×"
+        );
     }
 }
