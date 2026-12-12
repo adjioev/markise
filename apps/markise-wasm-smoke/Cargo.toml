@@ -1,0 +1,38 @@
+[package]
+name = "markise-wasm-smoke"
+description = "ADR 0005 T6: the parley text path in a headless browser (fonts from bytes, shaping, glyph atlas, IME text agent)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Everything is for wasm32 only: on other targets this crate is an empty library, so workspace
+# builds and tests do not compile eframe's web runner. Run the smoke with
+# `scripts/wasm-smoke.sh` (docs/ci.md).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+markise-layout.workspace = true
+markise-text.workspace = true
+egui.workspace = true
+# the browser runner with its IME text agent; glow (WebGL) only, no wgpu (smaller, no WebGPU)
+eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+# the glyph atlas sources of markise-ui-egui (`src/text_paint.rs`)
+skrifa.workspace = true
+vello_cpu.workspace = true
+glifo.workspace = true
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+js-sys = "0.3.106"
+web-sys = { version = "0.3.106", features = [
+    "CompositionEvent", "CompositionEventInit", "Document", "Element", "Event", "EventTarget",
+    "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "InputEvent", "InputEventInit", "Node",
+    "Window",
+] }
+# ahash (markise-text, markise-layout) seeds its hasher through getrandom, which needs the
+# browser's crypto API on wasm32-unknown-unknown (MIT OR Apache-2.0)
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.79"
+# WOFF 1.0 test fonts (zlib)
+flate2.workspace = true

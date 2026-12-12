@@ -381,6 +381,7 @@ fn confined(path: &Path, policy: &LoadPolicy) -> Result<PathBuf, SourceError> {
 /// The OS-protected system font folder of this platform (same policy as ADR 0004 /
 /// `markise_ui_egui::fonts`): read-only to user processes (macOS SIP volume,
 /// `%WINDIR%\Fonts`, root-owned `/usr/share/fonts`).
+#[cfg(not(target_arch = "wasm32"))]
 fn protected_root() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(PathBuf::from("/System/Library/Fonts"))
@@ -392,6 +393,7 @@ fn protected_root() -> Option<PathBuf> {
 }
 
 /// Is `path` inside the protected folder with no symbolic link in the folder or below it?
+#[cfg(not(target_arch = "wasm32"))]
 fn is_protected(path: &Path) -> bool {
     let Some(root) = protected_root() else {
         return false;
