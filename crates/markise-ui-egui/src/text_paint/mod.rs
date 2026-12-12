@@ -76,9 +76,10 @@ fn block_quads(atlas: &mut GlyphAtlas, block: &ParleyBlock, ox: f32, oy: f32) ->
     for run in block.glyph_runs() {
         let color = block.color(run.style);
         let dx = block.line_dx_px(run.line);
+        let dy = block.line_dy_px(run.line);
         for g in &run.glyphs {
             let x = ox + dx + g.x;
-            let y = (oy + g.y).round();
+            let y = (oy + dy + g.y).round();
             if let Some(e) = atlas.glyph(run, g.id, x) {
                 quads.push(Quad::new(&e, x, y, color));
             }

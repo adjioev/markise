@@ -8,7 +8,6 @@
 //! - `valign` (superscript/subscript raise), run backgrounds, backend underline/strikethrough are
 //!   ignored (the layout draws its own decorations from [`TextBlock::ink_spans`]);
 //! - epaint `FontTweak`s (scale, y offset) of the egui fonts are not applied;
-//! - row positions are not snapped to pixels;
 //! - theme fonts come from the same faces as the epaint families (one family per face, in
 //!   epaint's fallback order; a face of a collection file is copied out on registration), not
 //!   yet from CSS face matching (T4).
@@ -237,14 +236,73 @@ impl TextShaper for ParleyShaper {
     }
 }
 
+/// A line box snapped to device pixels the way epaint places rows (ADR 0005 T3): the height
+/// rounded to whole pixels, rows stacked on whole pixels, the baseline on a whole pixel inside
+/// the row. Pixels; `raw_*` are parley's unsnapped values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    raw_top: f32,
+    raw_height: f32,
+    top: f32,
+    height: f32,
+    baseline: f32,
+}
+
+impl Row {
+    /// Snapped height per raw height (1 for an empty row).
+    fn stretch(&self) -> f32 {
+        if self.raw_height > 0.0 {
+            self.height / self.raw_height
+        } else {
+            1.0
+        }
+    }
+
+    /// A raw y inside this row on the snapped row.
+    fn snapped_y(&self, y: f32) -> f32 {
+        self.top + (y - self.raw_top) * self.stretch()
+    }
+
+    /// A snapped y inside this row back in parley's coordinates.
+    fn raw_y(&self, y: f32) -> f32 {
+        self.raw_top + (y - self.top) / self.stretch()
+    }
+
+    fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+}
+
+/// Snapped rows of parley's lines (pixels), see [`Row`].
+fn snap_rows(lines: &[markise_text::LineInfo]) -> Vec<Row> {
+    let mut top = lines.first().map_or(0.0, |l| l.top.round());
+    lines
+        .iter()
+        .map(|l| {
+            let height = (l.bottom - l.top).round();
+            let row = Row {
+                raw_top: l.top,
+                raw_height: l.bottom - l.top,
+                top,
+                height,
+                baseline: top + (l.baseline - l.top).round(),
+            };
+            top += height;
+            row
+        })
+        .collect()
+}
+
 /// A parley layout as a [`TextBlock`]. The layout is in pixels (scale = pixels per point); this
-/// type converts to points.
+/// type converts to points. Rows are snapped to device pixels ([`Row`]): every answer (line
+/// boxes, carets, selection, hits) and the painted glyphs use the snapped rows.
 pub struct ParleyBlock {
     layout: TextLayout,
     colors: Vec<Color32>,
     /// Per line: horizontal offset (points) applied for `halign` (epaint's anchor convention).
     dx: Vec<f32>,
     lines: Vec<markise_text::LineInfo>,
+    rows: Vec<Row>,
     rect: Rect,
     runs: OnceLock<Vec<GlyphRun>>,
     map: Option<Arc<super::SourceMap>>,
@@ -279,13 +337,15 @@ impl ParleyBlock {
         if !x0.is_finite() {
             (x0, x1) = (0.0, 0.0);
         }
-        let h = lines.last().map_or(layout.size().1, |l| l.bottom) / s;
+        let rows = snap_rows(&lines);
+        let h = rows.last().map_or(layout.size().1.round(), Row::bottom) / s;
         ParleyBlock {
             rect: Rect::from_min_max(pos2(x0, 0.0), pos2(x1, h)),
             layout,
             colors,
             dx,
             lines,
+            rows,
             runs: OnceLock::new(),
             map: None,
         }
@@ -311,6 +371,14 @@ impl ParleyBlock {
         self.dx.get(line).copied().unwrap_or(0.0) * self.layout.scale()
     }
 
+    /// Vertical offset of a line's glyphs from parley's baseline to the snapped one (pixels).
+    pub fn line_dy_px(&self, line: usize) -> f32 {
+        match (self.rows.get(line), self.lines.get(line)) {
+            (Some(row), Some(l)) => row.baseline - l.baseline,
+            _ => 0.0,
+        }
+    }
+
     /// Text colour of a style (glyph run `style`).
     pub fn color(&self, style: u16) -> Color32 {
         self.colors.get(style as usize).copied().unwrap_or(Color32::GRAY)
@@ -321,20 +389,33 @@ impl ParleyBlock {
         self.glyph_runs().iter().any(|r| r.glyphs.iter().any(|g| g.id == 0))
     }
 
+    /// The line whose snapped row holds `y_pt` (points), the last one below the block.
     fn line_at_y(&self, y_pt: f32) -> usize {
-        let s = self.layout.scale();
-        let y = y_pt * s;
+        let y = y_pt * self.layout.scale();
+        self.rows
+            .iter()
+            .position(|r| y < r.bottom())
+            .unwrap_or(self.rows.len().saturating_sub(1))
+    }
+
+    /// The line whose unsnapped box holds `y` (pixels, parley's coordinates).
+    fn line_at_raw_y(&self, y: f32) -> usize {
         self.lines
             .iter()
             .position(|l| y < l.bottom)
             .unwrap_or(self.lines.len().saturating_sub(1))
     }
 
+    /// A rectangle of parley's layout (pixels, one line) in points on the snapped row.
     fn to_pt(&self, r: markise_text::Rect) -> Rect {
         let s = self.layout.scale();
-        let line = self.line_at_y((r.y0 + r.y1) * 0.5 / s);
+        let line = self.line_at_raw_y((r.y0 + r.y1) * 0.5);
         let d = self.dx.get(line).copied().unwrap_or(0.0);
-        Rect::from_min_max(pos2(r.x0 / s + d, r.y0 / s), pos2(r.x1 / s + d, r.y1 / s))
+        let (y0, y1) = match self.rows.get(line) {
+            Some(row) => (row.snapped_y(r.y0), row.snapped_y(r.y1)),
+            None => (r.y0, r.y1),
+        };
+        Rect::from_min_max(pos2(r.x0 / s + d, y0 / s), pos2(r.x1 / s + d, y1 / s))
     }
 }
 
@@ -360,15 +441,16 @@ impl TextBlock for ParleyBlock {
         let text = self.layout.text();
         self.lines
             .iter()
+            .zip(&self.rows)
             .zip(&self.dx)
-            .map(|(l, d)| {
+            .map(|((l, row), d)| {
                 let (a, b) = l.text_range;
                 let nl = text[a..b].ends_with('\n');
                 LineInfo {
                     range: a..if nl { b - 1 } else { b },
-                    origin: pos2(d + l.x / s, l.top / s),
-                    size: vec2(l.advance / s, (l.bottom - l.top) / s),
-                    baseline: l.baseline / s,
+                    origin: pos2(d + l.x / s, row.top / s),
+                    size: vec2(l.advance / s, row.height / s),
+                    baseline: row.baseline / s,
                     ends_with_newline: nl,
                 }
             })
@@ -377,14 +459,15 @@ impl TextBlock for ParleyBlock {
 
     fn first_line_height(&self) -> Option<f32> {
         let s = self.layout.scale();
-        self.lines.first().map(|l| (l.bottom - l.top) / s)
+        self.rows.first().map(|r| r.height / s)
     }
 
     fn half_leading(&self) -> f32 {
         let s = self.layout.scale();
-        self.lines
-            .first()
-            .map_or(0.0, |l| 0.5 * ((l.bottom - l.top) - (l.ascent + l.descent)) / s)
+        match (self.lines.first(), self.rows.first()) {
+            (Some(l), Some(r)) => 0.5 * (r.height - (l.ascent + l.descent)) / s,
+            _ => 0.0,
+        }
     }
 
     fn clusters(&self) -> Vec<Cluster> {
@@ -434,7 +517,7 @@ impl TextBlock for ParleyBlock {
                     InkSpan {
                         x0: c.x,
                         x1: c.x + c.advance,
-                        baseline: l.baseline / s,
+                        baseline: self.rows[c.line].baseline / s,
                         ascent,
                         descent: descent * 0.8,
                         stroke,
@@ -452,7 +535,8 @@ impl TextBlock for ParleyBlock {
         let s = self.layout.scale();
         let line = self.line_at_y(pos.y);
         let d = self.dx.get(line).copied().unwrap_or(0.0);
-        self.layout.hit((pos.x - d) * s, pos.y * s)
+        let y = self.rows.get(line).map_or(pos.y * s, |row| row.raw_y(pos.y * s));
+        self.layout.hit((pos.x - d) * s, y)
     }
 
     fn char_at(&self, pos: Pos2) -> Option<usize> {
@@ -510,6 +594,7 @@ impl TextBlock for ParleyBlock {
             + self.colors.len() * 4
             + self.dx.len() * 4
             + self.lines.len() * std::mem::size_of::<markise_text::LineInfo>()
+            + self.rows.len() * std::mem::size_of::<Row>()
     }
 
     fn as_any(&self) -> &dyn Any {

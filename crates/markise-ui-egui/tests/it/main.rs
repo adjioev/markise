@@ -50,6 +50,7 @@ mod smoke;
 mod source_editor;
 mod tables;
 mod tasks_e2e;
+mod text_shots;
 mod themes;
 mod toolbar;
 mod updates;

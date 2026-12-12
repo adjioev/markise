@@ -7,6 +7,7 @@ mod callouts;
 mod common_html;
 mod diagram;
 mod font_fallback;
+mod glyph_runs;
 mod highlight;
 mod incremental;
 mod math;
