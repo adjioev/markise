@@ -394,9 +394,19 @@ fn link_node(parent: &mut Ui, e: &Exposed, link: u32, runs: std::ops::Range<usiz
     let id = e.node.with(("link", link, runs.start));
     let parent_id = parent.unique_id();
     let mut link_ui = child(parent, id, parent_id, Role::Link, parent.max_rect());
-    if let Some(target) = e.layout.links.get(link as usize).map(|l| l.target.clone()) {
-        parent.ctx().accesskit_node_builder(id, |n| n.set_url(target));
-    }
+    let target = e.layout.links.get(link as usize).map(|l| l.target.clone());
+    let runs_of = || e.access.runs[runs.clone()].iter();
+    let name: String = runs_of().map(|r| r.value.trim_end_matches('\n')).collect();
+    let bounds = runs_of()
+        .fold(Rect::NOTHING, |b, r| b.union(r.rect))
+        .translate(origin.to_vec2());
+    parent.ctx().accesskit_node_builder(id, |n| {
+        n.set_label(name);
+        n.set_bounds(ak_rect(bounds));
+        if let Some(t) = target {
+            n.set_url(t);
+        }
+    });
     for r in runs {
         run_node(&mut link_ui, e, r, origin);
     }
