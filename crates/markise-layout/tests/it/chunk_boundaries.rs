@@ -212,3 +212,18 @@ fn inline_markup_spanning_a_cut_lays_out_t5() {
         assert!(view.layout(i, &mut epaint, &NoImages).height > 0.0);
     }
 }
+
+/// PR #278 review: each piece rescanned the whole cut list, so segmenting one spaced line was
+/// quadratic (13 / 144 / 817 ms for 1 / 4 / 10 MiB). It is linear: 16× the line, at most
+/// [`markise_corpus::MAX_RATIO`]× the CPU work. Editing such a line re-segments it on every
+/// backend, epaint included.
+#[test]
+#[ignore = "heavy: adversarial scaling; cargo xtask heavy"]
+fn heavy_suite_segmenting_a_spaced_line_scales_linearly() {
+    let generate = |n: usize| "lorem ipsum dolor ".repeat(n);
+    markise_corpus::assert_scales_linearly("spaced line pieces", generate, &|line| {
+        let mut out = Vec::new();
+        markise_layout::model::pieces::line_pieces(line, Span::new(0, line.len()), &mut out);
+        assert!(out.len() > 1);
+    });
+}

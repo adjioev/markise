@@ -716,3 +716,53 @@ fn emoji_presentation_prefers_the_colour_face_t5() {
         "☺ + VS16 takes the colour face"
     );
 }
+
+/// PR #278 review: with colour emoji the colour face stands in front of egui's monochrome emoji
+/// face in every chain, so text presentation (VS15, or ☺ alone) took a colour glyph whenever
+/// the colour face maps the sequence (Apple Color Emoji does, `☺︎` on macOS) although a
+/// monochrome one exists. Text presentation keeps the monochrome face first.
+#[test]
+fn text_presentation_prefers_the_monochrome_emoji_face_t5() {
+    use epaint::text::{FontData, FontDefinitions};
+    let face = |f: TestFont| std::sync::Arc::new(FontData::from_owned(f.build()));
+    let text_face = TestFont::new("Seam Text").with_chars("a", 500);
+    let mono = TestFont::new("Seam Mono Emoji").with_chars("\u{263A}\u{1F600}", 700);
+    let colour = TestFont::new("Seam Colour Emoji")
+        .with_chars("\u{263A}\u{1F600}", 900)
+        .with_variation_sequence('\u{263A}', '\u{FE0E}', 900)
+        .colored();
+    let (name, mono_name) = (
+        markise_layout::text::EMOJI_FACE,
+        markise_layout::text::MONO_EMOJI_FACES[0],
+    );
+    let mut defs = FontDefinitions::empty();
+    defs.font_data.insert("text".into(), face(text_face));
+    defs.font_data.insert(mono_name.into(), face(mono));
+    defs.font_data.insert(name.into(), face(colour));
+    let chain = vec!["text".to_owned(), name.to_owned(), mono_name.to_owned()];
+    defs.families
+        .insert(FontFamily::Name(markise_layout::FAMILY_BODY.into()), chain.clone());
+    defs.families.insert(FontFamily::Proportional, chain);
+    let mut p = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let s = TextStyle::new(10.0, 12.0, FontRole::Body, Color32::BLACK);
+    let first_advance = |p: &mut markise_layout::ParleyShaper, t: &str| {
+        let b = p.shape(&StyledText::single(t, s.clone()), None);
+        let runs = b.as_any().downcast_ref::<ParleyBlock>().unwrap().glyph_runs().to_vec();
+        runs[0].glyphs[0].advance
+    };
+    assert_eq!(
+        first_advance(&mut p, "\u{263A}\u{FE0E}"),
+        7.0,
+        "☺︎ (VS15) from the monochrome face"
+    );
+    assert_eq!(
+        first_advance(&mut p, "\u{263A}"),
+        7.0,
+        "☺ (default text) from the monochrome face"
+    );
+    assert_eq!(
+        first_advance(&mut p, "\u{1F600}"),
+        9.0,
+        "😀 (emoji presentation) stays colour"
+    );
+}

@@ -344,13 +344,15 @@ pub const EMOJI_FONT: &str = markise_layout::text::EMOJI_FACE;
 
 /// egui's monochrome emoji faces (bundled), in front of which the colour emoji face moves on the
 /// parley path.
-const MONO_EMOJI_FONTS: [&str; 2] = ["NotoEmoji-Regular", "emoji-icon-font"];
+const MONO_EMOJI_FONTS: [&str; 2] = markise_layout::text::MONO_EMOJI_FACES;
 
 /// The definitions the parley backend registers (ADR 0005 T5). The colour emoji face is
 /// registered without a copy (it is mapped, and a face of Apple Color Emoji's collection is some
 /// 190 MB). With colour emoji it moves in front of egui's monochrome emoji faces in every chain,
-/// so an emoji either has is drawn in colour; with `monocolorEmoji` it stays last, the
-/// monochrome faces come first and the painter draws colour glyphs in the text colour.
+/// which tells the parley shaper to draw emoji-presentation clusters in colour; text-presentation
+/// clusters (VS15, ☺ alone) still try the monochrome faces first there (PR #278 review). With
+/// `monocolorEmoji` it stays last, the monochrome faces come first and the painter draws colour
+/// glyphs in the text colour.
 pub fn for_parley(defs: &FontDefinitions, monocolor_emoji: bool) -> FontDefinitions {
     let mut out = defs.clone();
     if monocolor_emoji || !out.font_data.contains_key(EMOJI_FONT) {
@@ -1368,6 +1370,37 @@ mod tests {
         // egui's own fonts alone lack it: this is what the platform's face is for
         let mut bundled = egui::epaint::text::Fonts::new(Default::default(), definitions(false));
         assert_eq!(missing(&mut bundled, &FontFamily::Proportional, "🧪"), "🧪");
+    }
+
+    /// PR #278 review: on the parley path with colour emoji, text presentation (`✈︎`, U+2708
+    /// U+FE0E, or ✈ alone) took the platform's colour glyph although egui's monochrome emoji
+    /// face has one; emoji presentation (😀) still takes the colour face. Uses the platform's
+    /// fonts.
+    #[test]
+    fn text_presentation_avoids_the_colour_emoji_face_on_parley_t5() {
+        use markise_layout::TextShaper as _;
+        let defaults = load_defaults(false);
+        let Some((_, emoji)) = defaults.emoji.clone() else {
+            #[cfg(target_os = "macos")]
+            panic!("no Apple Color Emoji");
+            #[cfg(not(target_os = "macos"))]
+            return;
+        };
+        let defs = for_parley(&definitions_with(&defaults, &FontSet::default()), false);
+        let mut shaper = markise_layout::ParleyShaper::from_font_definitions(&defs);
+        let colour_bytes = (*emoji.font).as_ref().as_ptr();
+        let mut from_colour_face = |text: &str| {
+            let style =
+                markise_layout::TextStyle::new(14.0, 18.0, markise_layout::FontRole::Body, egui::Color32::BLACK);
+            let block = shaper.shape(&markise_layout::StyledText::single(text, style), None);
+            let parley = block.as_any().downcast_ref::<markise_layout::text::ParleyBlock>();
+            parley.unwrap().glyph_runs()[0].font.data().as_ptr() == colour_bytes
+        };
+        // ☺ is in the body face; ✈ (U+2708) only in the emoji faces
+        for text in ["\u{263A}\u{FE0E}", "\u{2708}\u{FE0E}", "\u{2708}"] {
+            assert!(!from_colour_face(text), "{text:?} takes a monochrome glyph");
+        }
+        assert!(from_colour_face("\u{1F600}"), "😀 takes the colour face");
     }
 
     /// The parley backend keeps the colour emoji face (ADR 0005 T5): in front of egui's

@@ -600,8 +600,10 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     emoji faces in every parley chain (`fonts::for_parley`), and a grapheme cluster that asks
     for emoji presentation (UTS #51: `Emoji_Presentation=Yes`, VS16, a flag, an emoji ZWJ
     sequence; never with VS15) tries the colour face first, even when an earlier face covers it
-    — the Linux gate found DejaVu Sans drawing 😀 in monochrome. Text-presentation symbols
-    (☺ without VS16) stay with the text faces. Under `monocolorEmoji` neither applies. COLRv1
+    — the Linux gate found DejaVu Sans drawing 😀 in monochrome. Text-presentation clusters
+    (VS15, or ☺ ✈ without VS16) keep their own order: the text faces, then egui's monochrome
+    emoji faces, the colour face behind them (review round 1, §4.2). Under `monocolorEmoji`
+    neither applies. COLRv1
     and `monocolorEmoji`: §3 *[T5]*.
   - **epaint `FontTweak` parity.** Only `tab_size` is matched. egui's bundled emoji faces carry
     a size scale (0.81–0.88) and y offset that parley cannot apply per face (it scales per style
@@ -715,7 +717,8 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
     ASCII brackets, any matched pair, not only those holding strong characters — conservative).
     Refinement: the piece ends at the last such cut within 4–8 KiB, else at the **first** one up
     to 64 KiB (a smaller piece than a forced cut at 64 KiB), else at the forced cut (grapheme
-    boundary at or before 64 KiB). Inline-markup spans are not considered (ADR 0002
+    boundary at or before 64 KiB; a single grapheme cluster longer than 64 KiB is never split,
+    its piece ends after it and is longer than 64 KiB). Inline-markup spans are not considered (ADR 0002
     approximation). Lines up to 4 KiB are never cut, as before.
   - **Base direction**: the block's first strong character (UAX #9 P2–P3, isolates skipped,
     looked for within the first 64 KiB; none: LTR) is stored in each segment
@@ -731,6 +734,20 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
     every segment and equals a full rebuild; markup spanning a cut lays out on both backends.
   - Deferred: option (b) levels per piece (S5 showed it feasible) and pre/post shaping context
     at forced cuts (option a/c); the off-UI-thread whole-line analysis (TS-1) is moot until (b).
+  - *Review round 1 (Codex, PR #278):*
+    - Segmenting was quadratic (each piece rescanned the whole cut list: 13 / 144 / 817 ms for
+      1 / 4 / 10 MiB spaced lines, on the epaint path too). The piece end is now a binary search
+      over the ascending cuts; `heavy_suite_segmenting_a_spaced_line_scales_linearly` (16× the
+      line, < 40× the CPU work; 15.5× in debug, 122× before).
+    - Unmatched PDF/PDI drove the nesting depth negative, so a cut could land inside a later
+      isolate. Nesting is now a UAX #9 X1–X8 directional status stack (depth 125, overflow
+      counters): an unmatched terminator is ignored, PDF never closes an isolate, PDI closes the
+      embeddings inside its isolate.
+    - A forced cut split a grapheme cluster longer than 64 KiB (`a` + 40 000 × U+0301); such a
+      cluster is now kept whole (policy above).
+    - VS15 could still give a colour emoji: the colour face stood in front of the monochrome
+      emoji faces for every cluster. Text-presentation clusters now move it behind them (§4.1
+      *[T5]*); on macOS `✈︎` and `✈` came from Apple Color Emoji before.
 
 ### 4.3 Document caret model (M2)
 

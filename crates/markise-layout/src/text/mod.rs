@@ -38,7 +38,7 @@ pub mod parley_backend;
 pub mod theme_fonts;
 
 pub use epaint_backend::{EpaintBlock, EpaintShaper};
-pub use parley_backend::{EMOJI_FACE, ParleyBlock, ParleyShaper, RoleFamilies};
+pub use parley_backend::{EMOJI_FACE, MONO_EMOJI_FACES, ParleyBlock, ParleyShaper, RoleFamilies};
 pub use theme_fonts::{InstalledFamily, ParleyFontPlan, PlanEntry};
 
 /// The font role of a run: which of the Markise font families it uses (body/heading/mono,

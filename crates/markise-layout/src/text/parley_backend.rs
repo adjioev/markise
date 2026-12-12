@@ -54,6 +54,10 @@ impl Default for RoleFamilies {
 /// some 190 MB.
 pub const EMOJI_FACE: &str = "sys-emoji";
 
+/// Font-data names of egui's monochrome emoji faces (bundled). Text-presentation clusters try
+/// them before [`EMOJI_FACE`] ([`text_presentation_order`]).
+pub const MONO_EMOJI_FACES: [&str; 2] = ["NotoEmoji-Regular", "emoji-icon-font"];
+
 /// Family alias of an epaint face for a regular (`false`) or bold (`true`) role.
 fn egui_alias(face: &str, bold: bool) -> String {
     if bold {
@@ -281,7 +285,7 @@ fn prefers_colour_emoji(defs: &FontDefinitions) -> bool {
         return false;
     };
     let at = |name: &str| list.iter().position(|n| n == name);
-    match (at(EMOJI_FACE), at("NotoEmoji-Regular")) {
+    match (at(EMOJI_FACE), at(MONO_EMOJI_FACES[0])) {
         (Some(colour), Some(mono)) => colour < mono,
         (Some(_), None) => true,
         _ => false,
@@ -324,6 +328,36 @@ fn emoji_split(text: &str, range: Range<usize>) -> Vec<(Range<usize>, bool)> {
         out.push((base..base, false));
     }
     out
+}
+
+/// The family order of a cluster run with colour emoji: emoji presentation tries the colour
+/// emoji face first, text presentation after the monochrome emoji faces.
+fn presentation_order(families: &mut Vec<Family>, emoji: bool, bold: bool) {
+    if emoji {
+        families.insert(0, Family::named(&egui_alias(EMOJI_FACE, bold)));
+    } else {
+        text_presentation_order(families, bold);
+    }
+}
+
+/// Text presentation (UTS #51: VS15, or no emoji presentation asked for): the colour emoji
+/// face moves behind the last of egui's monochrome emoji faces in `families`, so a monochrome
+/// glyph wins where one exists. With colour emoji the chains hold the colour face in front of
+/// them (`fonts::for_parley`); that order is for emoji-presentation clusters only, and the
+/// colour face may also stand first in a fallback choice's chain.
+fn text_presentation_order(families: &mut Vec<Family>, bold: bool) {
+    let colour = Family::named(&egui_alias(EMOJI_FACE, bold));
+    let Some(from) = families.iter().position(|f| *f == colour) else {
+        return;
+    };
+    let mono = MONO_EMOJI_FACES.map(|name| Family::named(&egui_alias(name, bold)));
+    let Some(last_mono) = families.iter().rposition(|f| mono.contains(f)) else {
+        return;
+    };
+    if from < last_mono {
+        let face = families.remove(from);
+        families.insert(last_mono, face);
+    }
 }
 
 /// Generation salt: parley layouts never share cache keys with epaint ones.
@@ -455,9 +489,8 @@ impl ParleyShaper {
                 }
                 for (range, emoji) in emoji_split(&text.text, run.range) {
                     let mut s = style.clone();
-                    if emoji && self.colour_emoji {
-                        s.families
-                            .insert(0, Family::named(&egui_alias(EMOJI_FACE, role.is_bold())));
+                    if self.colour_emoji {
+                        presentation_order(&mut s.families, emoji, role.is_bold());
                     }
                     runs.push((range, styles.len() as u16));
                     styles.push(s);
