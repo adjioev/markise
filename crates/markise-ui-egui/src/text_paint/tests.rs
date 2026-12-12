@@ -221,3 +221,25 @@ fn uploads_send_the_page_once_then_dirty_regions_t3() {
     assert!(delta > 0 && delta <= 181 * 141 * 4, "{delta}");
     assert_eq!(atlas.stats().gpu_bytes, PAGE_SIZE * PAGE_SIZE * 4);
 }
+
+#[test]
+fn a_glyph_larger_than_a_page_evicts_nothing_t3() {
+    let runs = big_runs();
+    let mut atlas = one_page();
+    draw(&mut atlas, &runs[0], 1, 0..6);
+    // 600 px: beyond the largest drawn size (a 512 px page)
+    let huge = single_run("a", 600.0, 400.0, Slope::Normal);
+    atlas.begin(2, plain_look());
+    assert!(atlas.glyph(&huge, huge.glyphs[0].id, 0.0).is_none());
+    let s = atlas.stats();
+    assert_eq!((s.glyphs, s.evicted_pages), (6, 0), "{s:?}");
+}
+
+#[test]
+fn large_glyphs_are_not_clipped_t3() {
+    let run = single_run("a", 400.0, 400.0, Slope::Normal);
+    let b = raster(&run, 0, plain_look());
+    // outline 50..950 × 0..700 units at 400 px
+    assert!((b.width as f32 - 360.0).abs() <= 1.0, "width {}", b.width);
+    assert!((b.height as f32 - 280.0).abs() <= 1.0, "height {}", b.height);
+}

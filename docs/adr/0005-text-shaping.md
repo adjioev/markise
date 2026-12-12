@@ -492,7 +492,8 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     point taller on parley, whose line box follows CSS; headings sit a pixel lower at 2×.
   - Still open, tracked in issue #274: scrollbar-jump p99 (below), `valign`, `FontTweak`s,
     the mixed-font row height decision, colour emoji (T5), theme fonts instead of egui's font
-    definitions (T4), quad batching, page growth, hinting of synthetic bold.
+    definitions (T4), quad batching, page growth, hinting of synthetic bold, glyphs above
+    512 px (one atlas page; they were clipped at 341 px before T3 and are now skipped).
 
 **Font misses.** A fallback face that is not mapped yet, or a family not yet indexed, must not
 block the UI thread (async collection construction alone does not prevent later lazy lookups,

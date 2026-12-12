@@ -22,8 +22,9 @@ pub const SUBPIXEL_BINS: u32 = 4;
 /// total, a common choice for faux bold).
 const EMBOLDEN_PER_SIDE_EM: f64 = 1.0 / 48.0;
 
-/// Largest canvas side a glyph is drawn on (pixels).
-const MAX_CANVAS: f32 = 1024.0;
+/// Largest font size drawn (pixels): its em box fills an atlas page; larger glyphs would not fit
+/// one and are skipped.
+pub const MAX_GLYPH_PX: f32 = super::atlas::PAGE_SIZE as f32;
 
 /// How outlines become pixels: taken from egui's text options of the current theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -131,7 +132,8 @@ struct Canvas {
 impl Canvas {
     fn for_run(run: &GlyphRun, bin: u8) -> Self {
         let px = run.size.max(1.0);
-        let side = (3.0 * px).ceil().clamp(4.0, MAX_CANVAS) as u16;
+        // one em on every side of the origin's em box: room for skew, embolden and overhang
+        let side = (3.0 * px).ceil().max(4.0) as u16;
         Canvas {
             side,
             origin_x: px + bin as f32 / SUBPIXEL_BINS as f32,
@@ -183,7 +185,8 @@ fn crop(rgba: &[u8], side: usize, bounds: (usize, usize, usize, usize), color: b
 }
 
 impl Rasterizer {
-    /// Rasterises glyph `gid` of `run` at subpixel bin `bin`; `None` for a glyph without ink.
+    /// Rasterises glyph `gid` of `run` at subpixel bin `bin`; `None` for a glyph without ink or
+    /// one larger than [`MAX_GLYPH_PX`].
     pub fn rasterize(
         &mut self,
         run: &GlyphRun,
@@ -192,6 +195,9 @@ impl Rasterizer {
         color: bool,
         look: RasterLook,
     ) -> Option<GlyphBitmap> {
+        if run.size > MAX_GLYPH_PX {
+            return None;
+        }
         let canvas = Canvas::for_run(run, bin);
         self.draw(run, gid, &canvas, look);
         let side = canvas.side as usize;

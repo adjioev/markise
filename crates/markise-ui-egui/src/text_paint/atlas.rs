@@ -364,6 +364,10 @@ impl GlyphAtlas {
     /// the least recently used page not drawn from in this pass, or a page past the limit.
     fn place(&mut self, bitmap: &GlyphBitmap) -> Option<Entry> {
         let (w, h) = (bitmap.width, bitmap.height);
+        if w > PAGE_SIZE || h > PAGE_SIZE {
+            // never drawn (a display size beyond a page); must not cost another page its glyphs
+            return None;
+        }
         let (page, x, y) = self
             .alloc_in_existing(bitmap.color, w, h)
             .or_else(|| self.alloc_in_new(bitmap.color, w, h, false))
