@@ -893,7 +893,10 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
     `t7_r1_preedit_at_the_virtual_paragraph_is_not_spliced_into_the_block_before`, both shapers).
   - **Caret**: the IME caret (`IMEOutput::cursor_rect`, the candidate window) is at the end of
     egui's `active_range_chars` in the preedit, else at its end; the blinking caret is drawn
-    there too. The selection highlight is not drawn while a composition replaces it.
+    there too. The selection highlight is not drawn while a composition replaces it. While
+    composing, the document caret (`EditorView::caret_rect`, which scrolling follows) is the
+    preedit caret, else the anchor, never the end of the replaced selection *(review round 2,
+    PR #280; test `t7_r2_scrolling_follows_the_preedit_not_the_selection_end`, both shapers)*.
   - `ImeEvent::Enabled`/`Disabled` are deprecated in egui 0.37 and never sent by egui-winit
     0.37; they are ignored, so the S2 sequence `… → Disabled → Commit` is tested without the
     `Disabled` step.

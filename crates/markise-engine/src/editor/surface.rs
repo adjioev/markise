@@ -489,9 +489,23 @@ impl EditorView {
         }
     }
 
-    /// Caret rectangle in absolute document coordinates (y from the document top).
+    /// Caret rectangle in absolute document coordinates (y from the document top). While an
+    /// IME composition is shown, the caret is in it (the preedit caret, else the anchor), not at
+    /// the end of the selection it replaces: scrolling follows the composition (ADR 0005 §4.4).
     pub fn caret_rect(&mut self, shaper: &mut dyn TextShaper, images: &dyn Images) -> Option<Rect> {
+        if let Some(anchor) = self.session.composition().map(|c| c.anchor) {
+            self.sync_composition();
+            if let Some(r) = self.preedit_caret_rect(shaper, images) {
+                return Some(r);
+            }
+            return self.caret_rect_at(anchor, shaper, images);
+        }
         let focus = self.session.selection().primary().focus;
+        self.caret_rect_at(focus, shaper, images)
+    }
+
+    /// Caret rectangle of `focus` in absolute document coordinates.
+    fn caret_rect_at(&mut self, focus: DocPos, shaper: &mut dyn TextShaper, images: &dyn Images) -> Option<Rect> {
         if self.view.model().items.is_empty() {
             // an empty document: the caret at the top of the column
             let t = self.view.theme();

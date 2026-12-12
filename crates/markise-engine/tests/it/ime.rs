@@ -263,3 +263,29 @@ fn t7_r1_preedit_at_the_virtual_paragraph_is_not_spliced_into_the_block_before()
         assert_eq!(e.text(), "Hello\n\nかな", "{b:?}: committed as a new paragraph");
     }
 }
+
+/// Codex review of #280, round 2 (P2): following the caret while composing follows the preedit,
+/// not the end of a long replaced selection.
+#[test]
+fn t7_r2_scrolling_follows_the_preedit_not_the_selection_end() {
+    for b in BOTH {
+        let paras: Vec<String> = (0..200).map(|i| format!("paragraph {i}")).collect();
+        let text = paras.join("\n\n");
+        let mut e = E::new(b, &text);
+        let end = text.rfind("paragraph").unwrap();
+        e.ed.set_selection(markise_doc::Selection::range(3, end));
+        let vh = 400.0;
+        e.with(|ed, sh| ed.scroll_to_caret(vh, sh, &markise_layout::block::NoImages));
+        e.frame();
+        e.preedit("かな");
+        e.with(|ed, sh| ed.scroll_to_caret(vh, sh, &markise_layout::block::NoImages));
+        e.frame();
+        let pre = e.preedit_caret().expect("preedit caret");
+        let top = e.ed.view.scroll_y() as f32;
+        assert!(
+            pre.min.y >= top && pre.max.y <= top + vh,
+            "{b:?}: preedit at y {} is on screen (scroll {top})",
+            pre.min.y
+        );
+    }
+}
