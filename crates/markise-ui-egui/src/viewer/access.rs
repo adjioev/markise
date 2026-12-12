@@ -109,15 +109,20 @@ impl DocViewer {
         moved
     }
 
-    /// Sets the selection an assistive technology asked for.
+    /// Sets the selection an assistive technology asked for, ending a composition first.
     fn select_from_access(&mut self, sel: &TextSelection, sh: &mut dyn TextShaper, images: &dyn Images) -> bool {
         let Some(focus) = self.doc_pos_of(sel.focus, sh, images) else {
             return false;
         };
         let anchor = self.doc_pos_of(sel.anchor, sh, images).unwrap_or(focus);
+        // the caret moves away from a composition: it ends without its text (like a pointer
+        // press, ADR 0005 §4.4), and the platform is asked to drop it, so a later commit goes
+        // to the new place
+        let cancelled = self.ed.session.ime_cancel();
+        self.ime_interrupt |= cancelled;
         let before = self.ed.session.selection().clone();
         self.ed.set_selection(Selection::single(anchor, focus));
-        &before != self.ed.session.selection()
+        cancelled || &before != self.ed.session.selection()
     }
 
     /// The document position of an exposed text position (normalised to a caret stop).
