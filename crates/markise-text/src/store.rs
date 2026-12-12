@@ -39,6 +39,8 @@ pub(crate) struct ThemeFace {
 struct Discovery {
     collection: Collection,
     names: FaceNameIndex,
+    /// The font-folder index (folder discovery only).
+    folder: Option<crate::folder_fonts::FolderFonts>,
     elapsed: Duration,
 }
 
@@ -66,6 +68,9 @@ pub struct FontStore {
     discovery_time: Option<Duration>,
     #[cfg(not(target_arch = "wasm32"))]
     pending: Option<std::sync::mpsc::Receiver<Discovery>>,
+    /// Font-folder discovery (Linux/FreeBSD without fontconfig): families load on demand.
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<crate::folder_fonts::FolderFonts>,
     system_cache: HashMap<SystemKey, Option<(Blob<u8>, u32)>>,
     sel_cache: HashMap<SelKey, Option<Arc<RunSel>>>,
     /// (blob id, face index, char) → supported (single-character clusters).
@@ -164,6 +169,8 @@ impl FontStore {
             discovery_time: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder: None,
             system_cache: HashMap::new(),
             next_private: 0,
             sel_cache: HashMap::new(),
@@ -199,9 +206,29 @@ impl FontStore {
     }
 
     /// Like [`FontStore::start_system_discovery`] with explicit name-index folders; `system`
-    /// false skips the platform collection (tests).
+    /// false skips the platform collection (tests). On Linux/FreeBSD without the `fontconfig`
+    /// feature the platform collection is the font-folder index of `dirs`
+    /// ([`FontStore::start_folder_discovery_in`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_discovery_in(&mut self, dirs: Vec<std::path::PathBuf>, system: bool) {
+        let folders = cfg!(all(
+            any(target_os = "linux", target_os = "freebsd"),
+            not(feature = "fontconfig")
+        ));
+        self.spawn_discovery(dirs, system && !folders, system && folders);
+    }
+
+    /// Discovery from the font folders `dirs` alone, the Linux/FreeBSD policy without
+    /// fontconfig (ADR 0005 §4.6): a hardened folder walk indexes family names and coverage,
+    /// families are loaded when a layout needs them. Public for tests on every platform.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_folder_discovery_in(&mut self, dirs: Vec<std::path::PathBuf>) {
+        self.spawn_discovery(dirs, false, true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_discovery(&mut self, dirs: Vec<std::path::PathBuf>, system: bool, folders: bool) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.pending = Some(rx);
         std::thread::Builder::new()
@@ -212,16 +239,19 @@ impl FontStore {
                     shared: false,
                     system_fonts: system,
                 });
-                #[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]
-                if system {
-                    crate::folder_fonts::load(&mut collection, &dirs);
-                }
                 // touch the family list so the platform enumeration happens here
                 let _ = collection.family_names().count();
-                let names = FaceNameIndex::scan(&dirs);
+                let (names, folder) = if folders {
+                    let (mut folder, names) = crate::folder_fonts::FolderFonts::scan(&dirs);
+                    folder.set_generic_families(&mut collection);
+                    (names, Some(folder))
+                } else {
+                    (FaceNameIndex::scan(&dirs), None)
+                };
                 let _ = tx.send(Discovery {
                     collection,
                     names,
+                    folder,
                     elapsed: t.elapsed(),
                 });
             })
@@ -285,6 +315,7 @@ impl FontStore {
             f.family_id = Self::register(&mut self.fcx.collection, f);
         }
         self.names = Some(Arc::new(d.names));
+        self.folder = d.folder;
         self.system_ready = true;
         self.discovery_time = Some(d.elapsed);
         self.system_cache.clear();
@@ -490,9 +521,57 @@ impl FontStore {
         self.families.contains_key(&family_key(name))
     }
 
-    /// Names of all system families (empty until discovery finished).
+    /// Names of all system families (empty until discovery finished; with folder discovery
+    /// also the families not loaded yet).
     pub fn system_family_names(&mut self) -> Vec<String> {
-        self.fcx.collection.family_names().map(str::to_owned).collect()
+        let loaded = self.fcx.collection.family_names().map(str::to_owned);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(folder) = &self.folder {
+            let mut v: Vec<String> = loaded.collect();
+            let more: Vec<String> = folder
+                .family_names()
+                .filter(|n| !v.iter().any(|x| x == n))
+                .map(str::to_owned)
+                .collect();
+            v.extend(more);
+            return v;
+        }
+        loaded.collect()
+    }
+
+    /// Font-folder discovery: loads what a layout of `text` with `styles` needs (named families
+    /// the folders have, script fallbacks for its characters; see `folder_fonts`). A no-op on
+    /// other discoveries.
+    pub(crate) fn prepare<'a>(&mut self, text: &str, styles: impl Iterator<Item = &'a TextStyle>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(folder) = &mut self.folder {
+            let theme = &self.families;
+            let names = styles.flat_map(|s| s.families.iter()).filter_map(|f| match f {
+                Family::Named(n) if !theme.contains_key(&family_key(n)) => Some(&**n),
+                _ => None,
+            });
+            if folder.prepare(text, names, &mut self.fcx.collection) {
+                self.system_cache.clear();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (text, styles);
+    }
+
+    /// Font-folder discovery: the files discovery opened (tests).
+    #[doc(hidden)]
+    pub fn folder_opened_files(&self) -> Vec<std::path::PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(folder) = &self.folder {
+            return folder.opened().to_vec();
+        }
+        Vec::new()
+    }
+
+    /// Is `family` loaded into the fontique collection (tests)?
+    #[doc(hidden)]
+    pub fn has_loaded_family(&mut self, family: &str) -> bool {
+        self.fcx.collection.family_id(family).is_some()
     }
 
     /// Font bytes and index of the system face that `family` resolves to for `style`.

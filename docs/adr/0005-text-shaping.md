@@ -866,7 +866,8 @@ past the viewport). Tested with VoiceOver; NVDA and Orca before release.
   `system` backend there. `FontStore` discovery loads the platform font folders (the
   `FaceNameIndex` folders: `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts`,
   `~/.fonts`) with fontique's path loader — each file is memory-mapped when a face of it is
-  first used, as fontique's own platform backends do — and sets what fontconfig used to answer
+  first used, as fontique's own platform backends do (*replaced in review round 1 below*: own
+  hardened walk, XDG folders, families loaded on demand) — and sets what fontconfig used to answer
   from explicit tables (`markise-text/src/{folder_fonts,script_fallback}.rs`): generic families
   (`sans-serif`/`system-ui`: DejaVu Sans, Noto Sans, Liberation Sans, Cantarell, Ubuntu;
   `serif`, `monospace`, `emoji`, `math` likewise) and per-script fallbacks (Arabic, Hebrew,
@@ -903,6 +904,43 @@ past the viewport). Tested with VoiceOver; NVDA and Orca before release.
   Not covered: the Markise app and document layout in the browser, theme loading, real browser
   IMEs (events are injected), pixels on the canvas (the test checks the atlas and the meshes,
   not the WebGL output), browsers other than Chrome.
+- *Review round 1 (Codex, PR #279):*
+  - **P1 — folder discovery mapped every file.** fontique's path loader opened and
+    memory-mapped every entry of the scanned folders, unused files in writable user folders
+    included: a concurrent truncation could raise SIGBUS, a FIFO could block discovery, and
+    `face::open_file`'s regular-file check and owned snapshots were bypassed (PDF/PNG export on
+    Linux used this path with the default epaint shaper too). Discovery now walks the folders
+    itself (`names::font_files`: `.ttf`/`.otf`/`.ttc`/`.otc` entries that are regular files or
+    links to them, no FIFOs, sockets or devices, depth ≤ 5, linked folders not descended into,
+    as the `local()` name index always did) and reads each file once through `open_file`
+    (mapped only in the OS-protected `/usr/share/fonts`, an owned copy elsewhere) for its
+    family names and cmap coverage; the bytes are dropped. The same read feeds the `local()`
+    index. A family enters the fontique collection — read again through `open_file` and
+    validated, so a file changed since discovery is skipped — only when a layout needs it: the
+    first installed family of each generic list at discovery, named families of a style and
+    script fallbacks when a layout first shows them (`FontStore::prepare`,
+    `folder_fonts.rs`). This also loads script fallbacks only for the scripts documents use
+    (deferred before). Tests: `folder_discovery_skips_fifos_and_other_files_and_loads_on_demand_t6_r1`,
+    `folder_font_changed_after_discovery_does_not_crash_t6_r1` (both on every platform through
+    `FontStore::start_folder_discovery_in`).
+  - **P2 — XDG folders.** `FaceNameIndex::platform_dirs` on Linux/FreeBSD now follows
+    fontconfig's defaults and the XDG Base Directory variables: `$XDG_DATA_DIRS/*/fonts`
+    (default `/usr/local/share:/usr/share`) and the built-in `/usr/share/fonts`,
+    `/usr/local/share/fonts`, then `$XDG_DATA_HOME/fonts` (default `~/.local/share/fonts`) and
+    `~/.fonts`; relative values are ignored (`names::xdg_font_dirs`). Tests:
+    `xdg_font_dirs_follow_the_environment_t6_r1`, `platform_dirs_read_xdg_variables_t6_r1`
+    (Linux; serialised, the only environment-changing test of its binary).
+  - **P2 — fallback beyond the tables.** The tables stay the preference: the first installed
+    family of a script's row is that script's first fallback. Characters it does not cover —
+    or every character of a script with no row, and characters of no real script (Common,
+    Inherited), which parley resolves to the script of their run — go to the discovered family
+    covering most of them, from the cmap coverage recorded during discovery (no font is loaded
+    to decide; at most four new families per script and layout). Each (script, character) is
+    decided once. Test: `coverage_fallback_serves_unlisted_families_and_scripts_t6_r1`
+    (Noto Serif Thai alone serves Thai, a Cherokee face serves Cherokee, a symbol face serves ★,
+    the Noto Sans Thai row wins where it covers). The app's parley path still loads the table
+    rows only (`markise-ui-egui::fonts::add_script_fallbacks`); coverage there needs the ADR
+    0004 index to record coverage (issue #274).
 
 ## 5. Migration plan (small mergeable milestones)
 
@@ -923,7 +961,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T5 | Remaining text on parley (tables, code, TOC, footnotes, front matter), chunk boundaries (§4.2: S5 design or the documented degraded mode), colour emoji incl. COLRv1 path and `monocolorEmoji` | per-kind tests; §4.2 boundary tests; UAX #9 selection-rect tests | **platform gate**: screenshot + fallback checks on macOS (sbix), Windows (Segoe UI Emoji COLR, YaHei) and Linux (Noto Color Emoji, Noto CJK) before parley becomes the default |
 | | *[T5 status 2026-12-12]* | done in the degraded mode of §4.2 (see *[T5]* in §3, §4.1, §4.2): per-kind tests (tables, code, TOC, footnotes, front matter vs epaint), tabs as four spaces, CSS baseline shift for superscript/subscript/footnote references, colour emoji (shared emoji face, COLRv1 via vello_cpu with outline fallback, `monocolorEmoji`), cut positions and block base direction for pieces, §4.2 boundary tests, UAX #9 selection-rect tests (LTR and RTL paragraphs), platform gate test with screenshots in CI | **Platform gate**: macOS run locally (Apple Color Emoji, sbix; Hiragino Sans GB; screenshot `gate-macos.png`); Windows and Linux from the `full-ci` run of PR #278 (artifacts `text-gate-<os>`). Bench, same machine and session, T4 → T5, epaint / parley: open 1 MB 12.8 → 11.7 / 13.1 → 12.5 ms; open 10 MB 74.5 → 72.6 / 73.0 → 74.8 ms; wheel p99 1.42 → 1.34 / 2.12 → 2.28 ms; scrollbar jump p99 4.18 → 4.17 / 9.44 → 9.14 ms (still #274); NFR-10 idle 0 both. `--bench layout -- theme-fonts` cold first screen 1.22 / 1.52 ms (bundled / theme faces) on both T4 and T5 today (the T4 row's 1.21 / 1.38 ms were a quieter machine). New `remaining-text` benches: cut positions of a 200 KiB line 1.13 ms (spaced) / 0.29 ms (no spaces, forced cuts); base direction of a 64 KiB neutral block 1.14 ms (only when its first strong character is that far in); 64 code lines with tabs 227 µs vs 191 µs with spaces. Default stays epaint until the jump p99 (#274) and the Windows/Linux gate are accepted |
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
-| | *[T6 status 2026-12-12]* | done (see *[T6]* in §4.6): `apps/markise-wasm-smoke` with five `wasm-bindgen-test` browser tests (bundled faces from bytes, WOFF `@font-face` from bytes with GSUB ligature, Thai dictionary breaks, atlas raster + upload + one mesh per page, eframe web runner + IME text agent into a text field painted on the parley path); Linux/FreeBSD discovery from the font folders with explicit generic and per-script fallback tables, fontconfig as the opt-in `fontconfig` feature; per-script fallback families on the app's parley path on every OS; tests `script_fallback_tables_are_well_formed_t6`, `linux_folder_index_serves_generics_and_script_fallbacks_t6` (Linux CI), `script_fallback_families_reach_the_parley_chain_t6` | **Gate**: the five browser tests pass in headless Chrome on the Linux CI runner (SwiftShader WebGL; job `wasm smoke`, PR #279) and locally in a Chromium-based browser (`NO_HEADLESS=1`). CI cost: 3.5 min first run (runner install 67 s), 2 min 17 s with the cached runner and no Cargo cache (build 72 s, browser 7 s). Debug test wasm 85 MB (not a product build). No hot path changed: script families join a chain only after a missing glyph asked for the fallback, so the T5 bench numbers stand (not re-run). Not measured: Linux discovery time on a real desktop. Deferred (issue #274): Han unification by locale, fontconfig rules without the feature, canvas pixels, real browser IMEs, the app itself on wasm. Default stays epaint |
+| | *[T6 status 2026-12-12]* | done (see *[T6]* in §4.6): `apps/markise-wasm-smoke` with five `wasm-bindgen-test` browser tests (bundled faces from bytes, WOFF `@font-face` from bytes with GSUB ligature, Thai dictionary breaks, atlas raster + upload + one mesh per page, eframe web runner + IME text agent into a text field painted on the parley path); Linux/FreeBSD discovery from the font folders with explicit generic and per-script fallback tables, fontconfig as the opt-in `fontconfig` feature; per-script fallback families on the app's parley path on every OS; tests `script_fallback_tables_are_well_formed_t6`, `linux_folder_index_serves_generics_and_script_fallbacks_t6` (Linux CI), `script_fallback_families_reach_the_parley_chain_t6` | **Gate**: the five browser tests pass in headless Chrome on the Linux CI runner (SwiftShader WebGL; job `wasm smoke`, PR #279) and locally in a Chromium-based browser (`NO_HEADLESS=1`). CI cost: 3.5 min first run (runner install 67 s), 2 min 17 s with the cached runner and no Cargo cache (build 72 s, browser 7 s). Debug test wasm 85 MB (not a product build). No hot path changed: script families join a chain only after a missing glyph asked for the fallback, so the T5 bench numbers stand (not re-run). Not measured: Linux discovery time on a real desktop. Deferred (issue #274): Han unification by locale, fontconfig rules without the feature, canvas pixels, real browser IMEs, the app itself on wasm, coverage-based fallback on the app's parley path. Review round 1 (PR #279): hardened folder walk with on-demand family loads, XDG folders, coverage-based script fallback on the folder path (tests `*_t6_r1`). Default stays epaint |
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |

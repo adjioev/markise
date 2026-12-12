@@ -1204,3 +1204,134 @@ fn linux_folder_index_serves_generics_and_script_fallbacks_t6() {
     let mixed = advances(&mut eng, "a กข", "sans-serif");
     assert_eq!(mixed, [5.0, 2.5, 7.0, 7.0], "{mixed:?}");
 }
+
+// ---------------------------------------------------------------- font folders (T6 review round 1)
+
+/// Folder discovery of `dir` (the Linux/FreeBSD policy without fontconfig, on every platform).
+fn folder_engine(dir: &std::path::Path) -> TextEngine {
+    let mut store = FontStore::new();
+    store.start_folder_discovery_in(vec![dir.to_path_buf()]);
+    assert!(
+        store.wait_for_system(std::time::Duration::from_secs(20)),
+        "discovery hangs"
+    );
+    TextEngine::new(store)
+}
+
+fn advances_of(eng: &mut TextEngine, text: &str, family: &str) -> Vec<f32> {
+    let l = eng.layout(&StyledText::plain(text, style(family)), None, 1.0);
+    l.glyph_runs()
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+        .collect()
+}
+
+fn folder_sans() -> TestFont {
+    TestFont::new("DejaVu Sans")
+        .with_range('a', 'z', 500)
+        .with_chars(" ", 250)
+}
+
+/// Review round 1 of PR #279 (P1): discovery opens font files only, regular ones only (a FIFO
+/// named `.ttf` neither blocks nor is opened, other files are not touched), and loads a family
+/// into the collection only when a layout needs it.
+#[cfg(unix)]
+#[test]
+fn folder_discovery_skips_fifos_and_other_files_and_loads_on_demand_t6_r1() {
+    let dir = tempfile::tempdir().unwrap();
+    let thai = TestFont::new("Noto Sans Thai").with_range('\u{0E01}', '\u{0E5B}', 700);
+    std::fs::write(dir.path().join("sans.ttf"), folder_sans().build()).unwrap();
+    std::fs::write(dir.path().join("thai.ttf"), thai.build()).unwrap();
+    std::fs::write(dir.path().join("readme.txt"), b"not a font").unwrap();
+    std::fs::write(dir.path().join("cache.bin"), vec![0u8; 4096]).unwrap();
+    let fifo = dir.path().join("pipe.ttf");
+    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let mut eng = folder_engine(dir.path());
+    let mut opened = eng.fonts.folder_opened_files();
+    opened.sort();
+    assert_eq!(opened, [dir.path().join("sans.ttf"), dir.path().join("thai.ttf")]);
+    // the generic family is loaded with discovery; the Thai family only once Thai text is laid out
+    assert!(eng.fonts.has_loaded_family("DejaVu Sans"));
+    assert_eq!(advances_of(&mut eng, "ab", "sans-serif"), [5.0, 5.0]);
+    assert!(!eng.fonts.has_loaded_family("Noto Sans Thai"));
+    assert_eq!(advances_of(&mut eng, "a กข", "sans-serif"), [5.0, 2.5, 7.0, 7.0]);
+    assert!(eng.fonts.has_loaded_family("Noto Sans Thai"));
+}
+
+/// Review round 1 of PR #279 (P1): a font file truncated or replaced after discovery is read
+/// again when its family is first needed and skipped when it is no longer a font; a family
+/// loaded before its file is truncated keeps working (an owned snapshot, not a mapping).
+#[test]
+fn folder_font_changed_after_discovery_does_not_crash_t6_r1() {
+    let dir = tempfile::tempdir().unwrap();
+    let thai = TestFont::new("Noto Sans Thai").with_range('\u{0E01}', '\u{0E5B}', 700);
+    let deva = TestFont::new("Noto Sans Devanagari").with_range('\u{0900}', '\u{097F}', 600);
+    std::fs::write(dir.path().join("sans.ttf"), folder_sans().build()).unwrap();
+    std::fs::write(dir.path().join("thai.ttf"), thai.build()).unwrap();
+    std::fs::write(dir.path().join("deva.ttf"), deva.build()).unwrap();
+    let mut eng = folder_engine(dir.path());
+    // Devanagari is loaded, then its file truncated and rewritten
+    assert_eq!(advances_of(&mut eng, "कख", "sans-serif"), [6.0, 6.0]);
+    std::fs::write(dir.path().join("deva.ttf"), b"").unwrap();
+    std::fs::write(dir.path().join("deva.ttf"), b"garbage").unwrap();
+    assert_eq!(advances_of(&mut eng, "गघ", "sans-serif"), [6.0, 6.0]);
+    // Thai is truncated before it is ever needed: no glyphs from it, no crash
+    std::fs::write(dir.path().join("thai.ttf"), b"").unwrap();
+    let l = eng.layout(&StyledText::plain("a กข", style("sans-serif")), None, 1.0);
+    assert!(!eng.fonts.has_loaded_family("Noto Sans Thai"));
+    let thai_glyphs: Vec<u32> = l.glyph_runs()[1..]
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(|g| g.id))
+        .collect();
+    assert!(thai_glyphs.iter().all(|&g| g == 0), "{thai_glyphs:?}");
+}
+
+/// Review round 1 of PR #279 (P2): script fallback beyond the tables. A family the Thai row
+/// does not name serves Thai when it is the only Thai font, a script with no row (Cherokee) and
+/// a symbol no other face has are served by the families that cover them, and the row's family
+/// stays the first choice where it covers the character.
+#[test]
+fn coverage_fallback_serves_unlisted_families_and_scripts_t6_r1() {
+    let dir = tempfile::tempdir().unwrap();
+    let fonts = [
+        ("sans.ttf", folder_sans()),
+        (
+            "serif-thai.ttf",
+            TestFont::new("Noto Serif Thai").with_range('\u{0E01}', '\u{0E5B}', 700),
+        ),
+        (
+            "cherokee.ttf",
+            TestFont::new("Plain Cherokee").with_range('\u{13A0}', '\u{13F4}', 800),
+        ),
+        ("stars.ttf", TestFont::new("Star Symbols").with_chars("\u{2605}", 900)),
+    ];
+    for (file, font) in &fonts {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    assert_eq!(advances_of(&mut eng, "a กข", "sans-serif"), [5.0, 2.5, 7.0, 7.0]);
+    assert_eq!(advances_of(&mut eng, "ᎠᎡ", "sans-serif"), [8.0, 8.0]);
+    assert_eq!(advances_of(&mut eng, "a \u{2605}", "sans-serif"), [5.0, 2.5, 9.0]);
+    assert_eq!(advances_of(&mut eng, "\u{2605}", "monospace"), [9.0]);
+
+    // the table's family first; what it lacks comes from coverage
+    let dir = tempfile::tempdir().unwrap();
+    let fonts = [
+        ("sans.ttf", folder_sans()),
+        (
+            "a-thai.ttf",
+            TestFont::new("Aaa Thai").with_range('\u{0E01}', '\u{0E5B}', 700),
+        ),
+        (
+            "noto-thai.ttf",
+            TestFont::new("Noto Sans Thai").with_chars("\u{0E01}", 600),
+        ),
+    ];
+    for (file, font) in &fonts {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    assert_eq!(advances_of(&mut eng, "กข", "sans-serif"), [6.0, 7.0]);
+}

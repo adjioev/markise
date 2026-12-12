@@ -99,6 +99,8 @@ unicode-segmentation = "1.12"
 # bidi classes for the base direction of chunked blocks (ADR 0005 §4.2; already in the tree)
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 unicode-normalization = "0.1.24"
+# Unicode Script property of a character (Unicode-3.0; already in the tree through parley)
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 wuff = "0.2.9"
 brotli = "8"
 flate2 = "1"

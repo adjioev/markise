@@ -310,6 +310,8 @@ impl TextEngine {
         max_width: Option<f32>,
         scale: f32,
     ) -> TextLayout {
+        // 0. font-folder discovery: load the families this text needs (no-op elsewhere)
+        self.fonts.prepare(shaped, text.styles.iter());
         // 1. cluster matching → pieces with family lists (needs &mut fonts: system lookups)
         let mut props: Vec<(Range<usize>, Vec<StyleProperty<'static, StyleBrush>>)> = Vec::new();
         for (r, id) in text.resolved_runs() {

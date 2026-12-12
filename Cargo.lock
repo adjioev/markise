@@ -2982,6 +2982,8 @@ dependencies = [
  "epaint",
  "flate2",
  "fontique",
+ "icu_properties",
+ "libc",
  "markise-corpus",
  "markise-doc",
  "memmap2",

@@ -3,6 +3,7 @@
 //! font folders; faces are memory-mapped on use, not during the scan's lifetime.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use skrifa::raw::FileRef;
@@ -32,7 +33,8 @@ fn key(s: &str) -> String {
 }
 
 impl FaceNameIndex {
-    /// The platform font folders (same set as ADR 0004's system index).
+    /// The platform font folders (same set as ADR 0004's system index; on Linux/FreeBSD the
+    /// XDG folders of [`xdg_font_dirs`] from the environment).
     pub fn platform_dirs() -> Vec<PathBuf> {
         #[allow(unused_mut)]
         let mut v = Vec::new();
@@ -55,24 +57,16 @@ impl FaceNameIndex {
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            v.push(PathBuf::from("/usr/share/fonts"));
-            v.push(PathBuf::from("/usr/local/share/fonts"));
-            if let Some(h) = std::env::var_os("HOME") {
-                v.push(PathBuf::from(&h).join(".local/share/fonts"));
-                v.push(PathBuf::from(h).join(".fonts"));
-            }
+            let var = |k: &str| std::env::var_os(k);
+            v.extend(xdg_font_dirs(var("HOME"), var("XDG_DATA_HOME"), var("XDG_DATA_DIRS")));
         }
         v
     }
 
-    /// Scans `dirs` recursively (depth ≤ 5). Unreadable files are skipped.
+    /// Scans `dirs` recursively (depth ≤ 5, font files only, nothing but regular files opened). Unreadable files are skipped.
     pub fn scan(dirs: &[PathBuf]) -> FaceNameIndex {
         let mut idx = FaceNameIndex::default();
-        let mut files = Vec::new();
-        for d in dirs {
-            collect(d, 0, &mut files);
-        }
-        for f in files {
+        for f in font_files(dirs) {
             idx.add_file(&f);
         }
         idx
@@ -80,10 +74,14 @@ impl FaceNameIndex {
 
     /// Indexes every face of one font file.
     pub fn add_file(&mut self, path: &Path) {
-        let Ok(bytes) = open_file(path, 256 << 20) else {
+        let Ok(bytes) = open_file(path, MAX_FONT_FILE) else {
             return;
         };
-        let data = bytes.as_ref();
+        self.add_data(path, bytes.as_ref());
+    }
+
+    /// Indexes every face of the font file `path` whose bytes the caller has read already.
+    pub(crate) fn add_data(&mut self, path: &Path, data: &[u8]) {
         // (original collection index, face): malformed entries are skipped without shifting
         // the indices of the faces after them
         let fonts: Vec<(u32, FontRef)> = match FileRef::new(data) {
@@ -154,8 +152,26 @@ impl FaceNameIndex {
     }
 }
 
+/// Size cap of one font file read by a folder scan.
+pub(crate) const MAX_FONT_FILE: usize = 256 << 20;
+
+/// Folder depth a scan descends to below each of its folders.
+const MAX_DEPTH: usize = 5;
+
+/// The font files below `dirs`, recursively (depth ≤ 5), without opening any of them: entries
+/// named `.ttf`, `.otf`, `.ttc` or `.otc` (any case) that are regular files or symbolic links
+/// (a link is followed when the file is opened, which accepts regular files only). FIFOs,
+/// sockets and devices are skipped here, linked folders are not descended into.
+pub(crate) fn font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for d in dirs {
+        collect(d, 0, &mut out);
+    }
+    out
+}
+
 fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 5 {
+    if depth > MAX_DEPTH {
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -166,10 +182,123 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
             collect(&p, depth + 1, out);
-        } else if let Some(ext) = p.extension().and_then(|x| x.to_str())
-            && matches!(ext.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc" | "otc")
-        {
+        } else if (ft.is_file() || ft.is_symlink()) && has_font_extension(&p) {
             out.push(p);
         }
+    }
+}
+
+fn has_font_extension(p: &Path) -> bool {
+    let ext = p.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), Some("ttf" | "otf" | "ttc" | "otc"))
+}
+
+/// The Linux/FreeBSD font folders, from the environment values given (fontconfig's default
+/// configuration plus the XDG data folders): the system folders `$XDG_DATA_DIRS/*/fonts`
+/// (default `/usr/local/share:/usr/share`) and fontconfig's built-in `/usr/share/fonts` and
+/// `/usr/local/share/fonts`, then the user's `$XDG_DATA_HOME/fonts` (default
+/// `~/.local/share/fonts`) and `~/.fonts`. Relative paths are ignored, as the XDG Base
+/// Directory specification requires; duplicates are dropped.
+pub fn xdg_font_dirs(
+    home: Option<OsString>,
+    xdg_data_home: Option<OsString>,
+    xdg_data_dirs: Option<OsString>,
+) -> Vec<PathBuf> {
+    let absolute = |p: PathBuf| p.is_absolute().then_some(p);
+    let set = |v: Option<OsString>| v.filter(|s| !s.is_empty());
+    let home = set(home).map(PathBuf::from).and_then(absolute);
+    let data_dirs: Vec<PathBuf> = match set(xdg_data_dirs) {
+        Some(s) => std::env::split_paths(&s).filter_map(absolute).collect(),
+        None => vec![PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")],
+    };
+    let data_home = match set(xdg_data_home).map(PathBuf::from).and_then(absolute) {
+        Some(p) => Some(p),
+        None => home.as_ref().map(|h| h.join(".local/share")),
+    };
+    let mut v: Vec<PathBuf> = data_dirs.iter().map(|d| d.join("fonts")).collect();
+    v.push(PathBuf::from("/usr/share/fonts"));
+    v.push(PathBuf::from("/usr/local/share/fonts"));
+    v.extend(data_home.map(|d| d.join("fonts")));
+    v.extend(home.map(|h| h.join(".fonts")));
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|p| seen.insert(p.clone()));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(s: &str) -> Option<OsString> {
+        Some(OsString::from(s))
+    }
+
+    fn paths(v: &[&str]) -> Vec<PathBuf> {
+        v.iter().map(PathBuf::from).collect()
+    }
+
+    /// Review round 1 of PR #279 (P2): the XDG data folders, with fontconfig's defaults.
+    #[test]
+    fn xdg_font_dirs_follow_the_environment_t6_r1() {
+        let defaults = xdg_font_dirs(os("/home/u"), None, None);
+        let want = [
+            "/usr/local/share/fonts",
+            "/usr/share/fonts",
+            "/home/u/.local/share/fonts",
+            "/home/u/.fonts",
+        ];
+        assert_eq!(defaults, paths(&want));
+        // empty values count as unset
+        assert_eq!(xdg_font_dirs(os("/home/u"), os(""), os("")), paths(&want));
+        let custom = xdg_font_dirs(os("/home/u"), os("/data/u"), os("/opt/share:/usr/share:rel/share"));
+        let want = [
+            "/opt/share/fonts",
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+            "/data/u/fonts",
+            "/home/u/.fonts",
+        ];
+        assert_eq!(custom, paths(&want));
+        // a relative XDG_DATA_HOME is ignored; no HOME, no user folders
+        let rel = xdg_font_dirs(os("/home/u"), os("rel"), None);
+        assert!(rel.contains(&PathBuf::from("/home/u/.local/share/fonts")), "{rel:?}");
+        let no_home = xdg_font_dirs(None, None, None);
+        assert_eq!(no_home, paths(&["/usr/local/share/fonts", "/usr/share/fonts"]));
+    }
+
+    /// `platform_dirs` reads the XDG variables (the only test of this binary that touches the
+    /// environment; the lock serialises any later one).
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn platform_dirs_read_xdg_variables_t6_r1() {
+        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = ["HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS"];
+        let saved: Vec<_> = keys.iter().map(std::env::var_os).collect();
+        let set = |k: &str, v: Option<&OsString>| {
+            // SAFETY: serialised by ENV; no other test of this binary reads these variables
+            unsafe {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        };
+        set("HOME", Some(&OsString::from("/home/t")));
+        set("XDG_DATA_HOME", Some(&OsString::from("/xdg/home")));
+        set("XDG_DATA_DIRS", Some(&OsString::from("/xdg/a:/xdg/b")));
+        let dirs = FaceNameIndex::platform_dirs();
+        for (k, v) in keys.iter().zip(&saved) {
+            set(k, v.as_ref());
+        }
+        let want = [
+            "/xdg/a/fonts",
+            "/xdg/b/fonts",
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+            "/xdg/home/fonts",
+            "/home/t/.fonts",
+        ];
+        assert_eq!(dirs, paths(&want));
     }
 }
