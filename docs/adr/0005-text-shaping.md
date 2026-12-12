@@ -551,6 +551,16 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     they are present (synthetic files written at test time; drake: JetBrains Mono, lapis:
     Cantarell / SourceHanSerifCN / JetBrainsMono, phycat: LXGW WenKai / CascadiaCode); the plan
     keeps CSS order and the index scan fills the `local()` names (`markise-ui-egui` `fonts`).
+  - *Review round 1 (Codex, PR #276):* the epaint fallback resolver (ADR 0015) no longer
+    replaces a theme's stack: with theme fonts it is skipped when the stack's faces draw every
+    letter, digit and mark of the paragraph, and a choice it makes for a word the stack cannot
+    draw is appended behind the theme's families without rescaling (CSS matching still gives the
+    theme every cluster it covers); only a Preferences script font replaces the stack, as an
+    explicit user override. Installed faces for the plan are chosen by CSS face-set selection
+    (stretch, then style, then weight) for normal-width regular, bold, italic and bold-italic
+    requests instead of by absolute weight distance (weights 350/500/700: a 400 request needs
+    500; a condensed face no longer displaces the normal-width one); `SysFace` records the OS/2
+    width class.
   - Not done here: the built-in themes still ship without their font files (OFL-1.1; the CJK
     faces are tens of MB each) — they render with them when a user supplies the files or has
     the `local()` fonts installed; `data:` sources; `@font-face` files on the epaint path;

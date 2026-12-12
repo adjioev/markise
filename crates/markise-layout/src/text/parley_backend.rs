@@ -190,6 +190,76 @@ fn line_factor(s: &TextStyle, strut: Option<f32>) -> Option<f32> {
     }
 }
 
+/// A face of the theme's stack for a role, for coverage checks (no shaping).
+#[derive(Clone)]
+enum PrefixFace {
+    Theme(markise_text::LoadedFace),
+    Installed(Arc<epaint::text::FontData>),
+}
+
+impl PrefixFace {
+    /// The characters of `chars` this face cannot draw (a theme face only within its
+    /// `unicode-range`).
+    fn uncovered(&self, chars: &[char]) -> Vec<char> {
+        match self {
+            PrefixFace::Theme(f) => {
+                let (inside, outside): (Vec<char>, Vec<char>) = chars.iter().partition(|&&c| f.rule().covers(c));
+                let mut left = markise_text::fallback::uncovered(f.data(), f.index(), &inside);
+                left.extend(outside);
+                left
+            }
+            PrefixFace::Installed(d) => markise_text::fallback::uncovered((*d.font).as_ref(), d.index, chars),
+        }
+    }
+}
+
+/// The faces of each role's theme stack in `plan` (see [`plan_stack`]).
+fn prefix_faces(plan: &ParleyFontPlan) -> [Vec<PrefixFace>; 6] {
+    let mut out: [Vec<PrefixFace>; 6] = Default::default();
+    for role in FontRole::ALL {
+        out[role.index()] = plan_stack(plan, role)
+            .iter()
+            .flat_map(|entry| stack_faces(plan, entry))
+            .collect();
+    }
+    out
+}
+
+fn stack_faces(plan: &ParleyFontPlan, entry: &PlanEntry) -> Vec<PrefixFace> {
+    match entry {
+        PlanEntry::Theme(name) => plan
+            .faces
+            .iter()
+            .filter(|f| super::theme_fonts::same_family(&f.rule().family, name))
+            .map(|f| PrefixFace::Theme(f.clone()))
+            .collect(),
+        PlanEntry::Installed(i) => plan.installed[*i]
+            .faces
+            .iter()
+            .cloned()
+            .map(PrefixFace::Installed)
+            .collect(),
+    }
+}
+
+/// Whether the faces together draw every character of `text` that picks a font
+/// (letters, digits, marks: [`markise_text::fallback::required_chars`]).
+fn prefix_covers(faces: &[PrefixFace], text: &str) -> bool {
+    let mut left = markise_text::fallback::required_chars(text);
+    for face in faces {
+        if left.is_empty() {
+            break;
+        }
+        left = face.uncovered(&left);
+    }
+    left.is_empty()
+}
+
+/// A Preferences script font (see [`super::fallback::script_family`]).
+fn is_script_choice(choice: &super::fallback::Choice) -> bool {
+    choice.family.contains(":script:")
+}
+
 /// Generation salt: parley layouts never share cache keys with epaint ones.
 const PARLEY_SALT: u64 = 0x7061_726c_6579_0000;
 
@@ -197,6 +267,9 @@ const PARLEY_SALT: u64 = 0x7061_726c_6579_0000;
 pub struct ParleyShaper {
     engine: TextEngine,
     roles: RoleFamilies,
+    /// Per role ([`FontRole::index`]): the faces of the theme's stack in front of the epaint
+    /// chain (empty without theme fonts); see [`ParleyShaper::theme_wins`].
+    prefix: [Vec<PrefixFace>; 6],
     font_defs: Option<FontDefinitions>,
     /// Display scale (pixels per point): glyphs are positioned and rasterised in pixels.
     scale: f32,
@@ -212,6 +285,7 @@ impl ParleyShaper {
             font_defs: None,
             scale: 1.0,
             epoch: 0,
+            prefix: Default::default(),
         }
     }
 
@@ -227,6 +301,7 @@ impl ParleyShaper {
         let mut store = FontStore::new();
         let roles = RoleFamilies::with_plan(defs, plan, &mut store);
         let mut this = Self::new(TextEngine::new(store), roles);
+        this.prefix = prefix_faces(plan);
         this.font_defs = Some(defs.clone());
         this
     }
@@ -240,6 +315,7 @@ impl ParleyShaper {
     pub fn set_fonts(&mut self, defs: &FontDefinitions, plan: &ParleyFontPlan) {
         let mut store = FontStore::new();
         self.roles = RoleFamilies::with_plan(defs, plan, &mut store);
+        self.prefix = prefix_faces(plan);
         self.engine = TextEngine::new(store);
         self.epoch += 1;
         self.font_defs = Some(defs.clone());
@@ -286,27 +362,24 @@ impl ParleyShaper {
             .as_ref()
             .map(|defs| super::fallback::Resolver::new(defs, text));
         let strut = strut_factor(text);
+        let mut theme_covers: [Option<bool>; 6] = Default::default();
         for (i, r) in text.runs.iter().enumerate() {
-            let resolved = resolver
-                .as_mut()
-                .map(|resolver| resolver.runs(r.style.role, r.range.clone()))
-                .unwrap_or_else(|| {
-                    vec![super::fallback::Run {
-                        range: r.range.clone(),
-                        choice: None,
-                    }]
-                });
+            let role = r.style.role;
+            let whole = *theme_covers[role.index()].get_or_insert_with(|| self.theme_covers_all(role, &text.text));
+            let resolved = match resolver.as_mut() {
+                Some(resolver) if !whole => resolver.runs(role, r.range.clone()),
+                _ => vec![super::fallback::Run {
+                    range: r.range.clone(),
+                    choice: None,
+                }],
+            };
             for run in resolved {
                 let mut style = self.mt_style(&r.style, strut);
-                if let Some(choice) = run.choice
-                    && let Some(defs) = &self.font_defs
-                {
-                    if let Some(names) = defs.families.get(&FontFamily::Name(choice.family.into())) {
-                        let bold = r.style.role.is_bold();
-                        style.families = names.iter().map(|n| Family::named(&egui_alias(n, bold))).collect();
-                    }
-                    style.size *= choice.scale;
-                    style.line_height = (style.size > 0.0).then(|| r.style.line_height / style.size);
+                let choice = run
+                    .choice
+                    .filter(|c| !self.theme_wins(role, c, &text.text[run.range.clone()]));
+                if let Some(choice) = choice {
+                    self.apply_choice(&mut style, &r.style, &choice);
                 }
                 runs.push((run.range, styles.len() as u16));
                 styles.push(style);
@@ -331,6 +404,67 @@ impl ParleyShaper {
             },
             colors,
         )
+    }
+
+    /// Whether the theme's stack for `role` covers every character of `text` that picks a font
+    /// and no Preferences script font applies to the role: then the epaint fallback resolver is
+    /// not consulted at all.
+    fn theme_covers_all(&self, role: FontRole, text: &str) -> bool {
+        let prefix = &self.prefix[role.index()];
+        !prefix.is_empty() && !self.has_script_override(role) && prefix_covers(prefix, text)
+    }
+
+    /// A choice of the epaint fallback resolver yields to the theme's stack (CSS: the stack
+    /// decides; fallback only for what it cannot draw) unless it is a Preferences script font,
+    /// an explicit user override.
+    fn theme_wins(&self, role: FontRole, choice: &super::fallback::Choice, text: &str) -> bool {
+        let prefix = &self.prefix[role.index()];
+        !prefix.is_empty() && !is_script_choice(choice) && prefix_covers(prefix, text)
+    }
+
+    /// Whether Preferences set a script font for `role`'s family.
+    fn has_script_override(&self, role: FontRole) -> bool {
+        let Some(defs) = &self.font_defs else { return false };
+        ["cyrillic", "greek", "cjk"].iter().any(|s| {
+            let family = super::fallback::script_family(role.family_name(), s);
+            defs.families.contains_key(&FontFamily::Name(family.into()))
+        })
+    }
+
+    /// Applies a fallback resolver choice to `style`. With theme fonts the theme's families stay
+    /// in front (CSS matching gives them every cluster they cover) and nothing is rescaled; a
+    /// script font from Preferences replaces the stack as on the epaint path.
+    fn apply_choice(&self, style: &mut MtStyle, run: &TextStyle, choice: &super::fallback::Choice) {
+        let Some(defs) = &self.font_defs else { return };
+        let Some(names) = defs.families.get(&FontFamily::Name(choice.family.clone().into())) else {
+            return;
+        };
+        let bold = run.role.is_bold();
+        let chain = names.iter().map(|n| Family::named(&egui_alias(n, bold)));
+        let keep = if is_script_choice(choice) {
+            0
+        } else {
+            self.prefix_len(run.role)
+        };
+        let mut families: Vec<Family> = self.roles.roles[run.role.index()][..keep].to_vec();
+        families.extend(chain);
+        style.families = families;
+        if keep == 0 {
+            style.size *= choice.scale;
+            style.line_height = (style.size > 0.0).then(|| run.line_height / style.size);
+        }
+    }
+
+    /// Number of theme families in front of `role`'s epaint chain.
+    fn prefix_len(&self, role: FontRole) -> usize {
+        let theme = &self.prefix[role.index()];
+        if theme.is_empty() {
+            return 0;
+        }
+        self.roles.roles[role.index()]
+            .iter()
+            .take_while(|f| !matches!(f, Family::Named(n) if n.starts_with("mk-egui-")))
+            .count()
     }
 
     fn layout(&mut self, text: &StyledText, width: Option<f32>) -> ParleyBlock {

@@ -288,3 +288,40 @@ fn inline_code_does_not_grow_the_row_t4() {
         );
     }
 }
+
+/// Codex P2 on #276: non-ASCII text stays in the theme's `@font-face` font. The epaint
+/// fallback resolver used to replace the whole stack for any non-ASCII paragraph (`é`, a curly
+/// quote); now it only serves characters the theme's stack cannot draw.
+#[test]
+fn non_ascii_text_keeps_the_theme_font_t4() {
+    let dir = tempfile::tempdir().unwrap();
+    let latin1 = TestFont::new("L1")
+        .with_range(' ', '\u{FF}', 500)
+        .with_chars("‘’“”–—", 500)
+        .build();
+    std::fs::write(dir.path().join("l1.ttf"), latin1).unwrap();
+    let theme = write_theme(
+        dir.path(),
+        "@font-face { font-family: Prose; src: url(l1.ttf); }\n\
+         body { font-family: Prose, serif; }\n",
+    );
+    let (plan, errors) = plan_of(&theme);
+    assert!(errors.is_empty(), "{errors:?}");
+    let prose = plan.faces[0].blob_id();
+    let mut s = shaper(&plan);
+    for role in [FontRole::Body, FontRole::Bold] {
+        let runs = run_fonts(&mut s, role, "Café “naïve” — déjà vu");
+        assert!(runs.iter().all(|(id, _)| *id == prose), "{role:?}: {runs:?}");
+    }
+    // a character the theme font lacks falls back for that cluster only
+    let style = TextStyle::new(16.0, 24.0, FontRole::Body, epaint::Color32::BLACK);
+    let block = s.shape(&StyledText::single("Café Жук", style), None);
+    let block = block.as_any().downcast_ref::<ParleyBlock>().unwrap();
+    let text = block.layout().text().to_owned();
+    for run in block.glyph_runs() {
+        let s = &text[run.text_range.clone()];
+        let theme = run.font.id() == prose;
+        assert_eq!(theme, !s.contains('Ж'), "run {s:?} theme face {theme}");
+    }
+    assert!(!block.has_notdef());
+}

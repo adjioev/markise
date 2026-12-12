@@ -497,6 +497,16 @@ impl LoadedFace {
         self.blob.id()
     }
 
+    /// The font data (a standalone font: a collection face was copied out).
+    pub fn data(&self) -> &[u8] {
+        self.blob.data()
+    }
+
+    /// Face index in [`LoadedFace::data`].
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
     /// Size of the font data held.
     pub fn byte_len(&self) -> usize {
         self.blob.data().len()
