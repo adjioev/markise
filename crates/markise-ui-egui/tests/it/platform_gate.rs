@@ -155,8 +155,11 @@ fn check_emoji(defaults: &DefaultFaces, want: &Expect) -> String {
         if want.one_glyph.contains(&seq) {
             assert_eq!(glyphs, 1, "{seq}: one glyph: {runs:?}");
         }
+        // a sequence the face does not ligate may fall back to plain glyphs (Windows: a
+        // flag's two letters): only the face is checked then
+        let colour = want.one_glyph.contains(&seq);
         for r in &runs {
-            face = check_emoji_run(r, want);
+            face = check_emoji_run(r, want, colour);
         }
         counts.push(format!("{seq} {glyphs}"));
     }
@@ -166,8 +169,9 @@ fn check_emoji(defaults: &DefaultFaces, want: &Expect) -> String {
     )
 }
 
-/// One run of an emoji sequence: the platform face, colour tables, colour and monochrome ink.
-fn check_emoji_run(run: &GlyphRun, want: &Expect) -> String {
+/// One run of an emoji sequence: the platform face and its colour tables; with `colour`, colour
+/// and monochrome ink of every glyph.
+fn check_emoji_run(run: &GlyphRun, want: &Expect, colour: bool) -> String {
     let (name, tables) = (family(run), colour_tables(run));
     assert!(name.starts_with(want.emoji), "emoji face {name:?}, want {}", want.emoji);
     assert!(
@@ -181,7 +185,7 @@ fn check_emoji_run(run: &GlyphRun, want: &Expect) -> String {
         ..RasterLook::default()
     };
     // zero-advance glyphs (a joiner left over in a sequence the face does not ligate) have no ink
-    for g in run.glyphs.iter().filter(|g| g.advance > 0.0) {
+    for g in run.glyphs.iter().filter(|g| colour && g.advance > 0.0) {
         assert!(
             is_color_glyph(run, g.id),
             "{name}: glyph {} is not a colour glyph",
