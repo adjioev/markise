@@ -634,6 +634,8 @@ struct Style {
     underline: bool,
     strike: bool,
     valign: Align,
+    /// Baseline shift in points, positive up ([`TextStyle::baseline_shift`]).
+    shift: f32,
     /// `letter-spacing` in points.
     letter_spacing: f32,
     /// Background grows by this much around the text (inline code padding).
@@ -653,6 +655,7 @@ impl Style {
             underline: false,
             strike: false,
             valign: Align::BOTTOM,
+            shift: 0.0,
             letter_spacing: 0.0,
             expand_bg: 0.0,
             transform: TextTransform::None,
@@ -671,9 +674,21 @@ impl Style {
             underline: self.underline,
             strike: self.strike,
             valign: self.valign,
+            baseline_shift: self.shift,
             letter_spacing: self.letter_spacing,
         }
     }
+}
+
+/// Baseline raise of a superscript (and footnote reference) in a run of `parent` points:
+/// a third of the parent's size, as browsers place `vertical-align: super`.
+fn superscript_shift(parent: f32) -> f32 {
+    parent / 3.0
+}
+
+/// Baseline drop of a subscript: a fifth of the parent's size (`vertical-align: sub`).
+fn subscript_shift(parent: f32) -> f32 {
+    -parent / 5.0
 }
 
 /// Link byte ranges of a job and their targets.
@@ -953,6 +968,7 @@ impl<'a> InlineBuilder<'a> {
         strut.underline = false;
         strut.strike = false;
         strut.valign = Align::BOTTOM;
+        strut.shift = 0.0;
         strut.letter_spacing = 0.0;
         strut.line_height = strut_lh;
         let mut space = strut.clone();
@@ -1424,11 +1440,14 @@ impl<'a> InlineBuilder<'a> {
             InlineKind::Sub | InlineKind::Sup => {
                 let mut c = st.clone();
                 c.size = (st.size * 0.75).round();
-                c.valign = if matches!(n.kind, InlineKind::Sup) {
-                    Align::TOP
-                } else {
-                    Align::BOTTOM
-                };
+                let sup = matches!(n.kind, InlineKind::Sup);
+                c.valign = if sup { Align::TOP } else { Align::BOTTOM };
+                c.shift = st.shift
+                    + if sup {
+                        superscript_shift(st.size)
+                    } else {
+                        subscript_shift(st.size)
+                    };
                 self.nodes(r, &n.children, &c, false);
             }
             InlineKind::Link { target, .. } => {
@@ -1549,6 +1568,7 @@ impl<'a> InlineBuilder<'a> {
                 let mut c = st.clone();
                 c.size = (st.size * 0.75).round();
                 c.valign = Align::TOP;
+                c.shift = st.shift + superscript_shift(st.size);
                 c.color = color(t.link);
                 self.push_src(&format!("[{label}]"), &c, &n.source, false);
             }

@@ -70,6 +70,18 @@ impl StyledText {
         id
     }
 
+    /// The style of byte `at` (later runs override earlier ones; style 0 where no run applies).
+    /// Call on normalised text (at least one style).
+    pub(crate) fn style_at(&self, at: usize) -> &TextStyle {
+        let id = self
+            .runs
+            .iter()
+            .rev()
+            .find(|(r, id)| r.start.min(r.end) <= at && at < r.start.max(r.end) && (*id as usize) < self.styles.len())
+            .map_or(0, |(_, id)| *id as usize);
+        &self.styles[id]
+    }
+
     /// Per-byte style ids resolved into sorted, non-overlapping runs covering the text.
     pub(crate) fn resolved_runs(&self) -> Vec<(Range<usize>, StyleId)> {
         let len = self.text.len();

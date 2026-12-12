@@ -5,9 +5,12 @@
 //! egui front end paints its glyph runs through a vello_cpu glyph atlas.
 //!
 //! Known gaps against the epaint backend (T3–T5 work, see ADR 0005 §5):
-//! - `valign` (superscript/subscript raise), run backgrounds, backend underline/strikethrough are
-//!   ignored (the layout draws its own decorations from [`TextBlock::ink_spans`]);
-//! - epaint `FontTweak`s (scale, y offset) of the egui fonts are not applied;
+//! - run backgrounds and backend underline/strikethrough are ignored (the layout draws its own
+//!   decorations from [`TextBlock::ink_spans`]); `valign` is replaced by the CSS baseline shift
+//!   of [`TextStyle::baseline_shift`] (superscript, subscript, footnote references), applied
+//!   when painting (ADR 0005 T5);
+//! - of epaint's `FontTweak`s only `tab_size` is matched (a tab is four spaces, in
+//!   `markise-text`); size scale and y offset of the egui fonts are not applied;
 //! - fonts (T4): the theme's CSS stacks ([`ParleyFontPlan`]: `@font-face` faces matched per CSS
 //!   Fonts 4, installed families with all their faces) come first; the faces of the epaint
 //!   families follow as the fallback tail, in epaint's order (a face of a collection file is
@@ -352,10 +355,10 @@ impl ParleyShaper {
         }
     }
 
-    fn convert(&self, text: &StyledText) -> (MtStyledText, Vec<Color32>) {
+    fn convert(&self, text: &StyledText) -> (MtStyledText, Vec<RunPaint>) {
         let mut styles = Vec::with_capacity(text.runs.len());
         let mut runs = Vec::with_capacity(text.runs.len());
-        let mut colors = Vec::with_capacity(text.runs.len());
+        let mut paints = Vec::with_capacity(text.runs.len());
         let mut boxes = Vec::new();
         let mut resolver = self
             .font_defs
@@ -383,7 +386,7 @@ impl ParleyShaper {
                 }
                 runs.push((run.range, styles.len() as u16));
                 styles.push(style);
-                colors.push(r.style.color);
+                paints.push(RunPaint::of(&r.style));
             }
             if r.lead > 0.0 {
                 boxes.push(InlineObject {
@@ -402,7 +405,7 @@ impl ParleyShaper {
                 base_dir: markise_text::BaseDir::Auto,
                 inline_objects: boxes,
             },
-            colors,
+            paints,
         )
     }
 
@@ -468,11 +471,11 @@ impl ParleyShaper {
     }
 
     fn layout(&mut self, text: &StyledText, width: Option<f32>) -> ParleyBlock {
-        let (mt, colors) = self.convert(text);
+        let (mt, paints) = self.convert(text);
         // justified rows are rebuilt one by one and never wrap: `break_on_newline` false only
         // occurs there (and their text holds no `\n`)
         let layout = self.engine.layout(&mt, width, self.scale);
-        ParleyBlock::new(layout, colors, text.halign)
+        ParleyBlock::new(layout, paints, text.halign)
     }
 }
 
@@ -497,6 +500,22 @@ impl TextShaper for ParleyShaper {
 
     fn generation(&self) -> u64 {
         PARLEY_SALT ^ (self.epoch << 32) ^ self.engine.fonts.generation()
+    }
+}
+
+/// How the glyphs of one style are painted: colour and baseline shift (points, up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RunPaint {
+    color: Color32,
+    shift: f32,
+}
+
+impl RunPaint {
+    fn of(s: &TextStyle) -> Self {
+        RunPaint {
+            color: s.color,
+            shift: s.baseline_shift,
+        }
     }
 }
 
@@ -562,7 +581,8 @@ fn snap_rows(lines: &[markise_text::LineInfo]) -> Vec<Row> {
 /// boxes, carets, selection, hits) and the painted glyphs use the snapped rows.
 pub struct ParleyBlock {
     layout: TextLayout,
-    colors: Vec<Color32>,
+    /// Per style ([`GlyphRun::style`]).
+    paints: Vec<RunPaint>,
     /// Per line: horizontal offset (points) applied for `halign` (epaint's anchor convention).
     dx: Vec<f32>,
     lines: Vec<markise_text::LineInfo>,
@@ -582,7 +602,7 @@ impl std::fmt::Debug for ParleyBlock {
 }
 
 impl ParleyBlock {
-    fn new(layout: TextLayout, colors: Vec<Color32>, halign: Align) -> Self {
+    fn new(layout: TextLayout, paints: Vec<RunPaint>, halign: Align) -> Self {
         let s = layout.scale();
         let lines = layout.lines();
         let dx: Vec<f32> = lines
@@ -606,7 +626,7 @@ impl ParleyBlock {
         ParleyBlock {
             rect: Rect::from_min_max(pos2(x0, 0.0), pos2(x1, h)),
             layout,
-            colors,
+            paints,
             dx,
             lines,
             rows,
@@ -645,7 +665,15 @@ impl ParleyBlock {
 
     /// Text colour of a style (glyph run `style`).
     pub fn color(&self, style: u16) -> Color32 {
-        self.colors.get(style as usize).copied().unwrap_or(Color32::GRAY)
+        self.paints.get(style as usize).map_or(Color32::GRAY, |p| p.color)
+    }
+
+    /// Vertical offset of a glyph run from its glyphs' y to where they are painted (pixels):
+    /// the line's snap ([`ParleyBlock::line_dy_px`]) and the style's baseline shift, rounded
+    /// to whole pixels so shifted glyphs stay on the pixel grid.
+    pub fn run_dy_px(&self, run: &GlyphRun) -> f32 {
+        let shift = self.paints.get(run.style as usize).map_or(0.0, |p| p.shift);
+        self.line_dy_px(run.line) - (shift * self.layout.scale()).round()
     }
 
     /// Whether a glyph run uses `.notdef` (a character no font could draw).
@@ -855,7 +883,7 @@ impl TextBlock for ParleyBlock {
         });
         self.layout.cost()
             + runs
-            + self.colors.len() * 4
+            + self.paints.len() * std::mem::size_of::<RunPaint>()
             + self.dx.len() * 4
             + self.lines.len() * std::mem::size_of::<markise_text::LineInfo>()
             + self.rows.len() * std::mem::size_of::<Row>()

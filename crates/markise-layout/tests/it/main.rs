@@ -13,6 +13,7 @@ mod incremental;
 mod math;
 mod native;
 mod paging;
+mod remaining_text;
 mod seam;
 mod sections;
 mod segments;

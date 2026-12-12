@@ -123,6 +123,11 @@ pub struct TextStyle {
     pub strike: bool,
     /// Vertical alignment of a smaller run in its row (superscript = `TOP`).
     pub valign: Align,
+    /// CSS `vertical-align` baseline shift in points, positive up (superscript, subscript,
+    /// footnote references). Only the parley path applies it, when painting; epaint centres
+    /// a smaller run in its row instead (its `valign` has no effect with an explicit line
+    /// height), and row heights are the same on both paths.
+    pub baseline_shift: f32,
     /// `letter-spacing` in points.
     pub letter_spacing: f32,
 }
@@ -140,6 +145,7 @@ impl TextStyle {
             underline: false,
             strike: false,
             valign: Align::BOTTOM,
+            baseline_shift: 0.0,
             letter_spacing: 0.0,
         }
     }

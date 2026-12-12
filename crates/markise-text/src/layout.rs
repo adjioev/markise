@@ -226,6 +226,33 @@ fn face_slope(s: FaceSlope) -> FontStyle {
     }
 }
 
+/// A tab advances this many spaces of its font, as on the epaint path (egui's
+/// `FontTweak::tab_size`; ADR 0005 T5), not to a tab stop.
+pub const TAB_SPACES: f32 = 4.0;
+
+/// Extra advance of one tab (layout units), added to its letter spacing.
+#[derive(Clone, Copy, Debug)]
+struct TabWidening {
+    byte: usize,
+    extra: f32,
+}
+
+/// How much each tab of `text` (shaped as a space in `probe`) must grow to advance
+/// [`TAB_SPACES`] spaces of its own font. The growth is letter spacing on the tab alone, so
+/// the tab stays one cluster and the caret after it is after its whole width.
+fn tab_widenings(probe: &TextLayout, text: &str) -> Vec<TabWidening> {
+    let scale = probe.scale();
+    probe
+        .clusters()
+        .into_iter()
+        .filter(|c| text[c.text_range.clone()].starts_with('\t'))
+        .map(|c| TabWidening {
+            byte: c.text_range.start,
+            extra: (TAB_SPACES - 1.0) * c.advance / scale,
+        })
+        .collect()
+}
+
 impl TextEngine {
     pub fn new(fonts: FontStore) -> Self {
         TextEngine {
@@ -249,11 +276,31 @@ impl TextEngine {
         };
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let max_width = max_width.filter(|w| w.is_finite()).map(|w| w.max(0.0));
+        if !text.text.contains('\t') {
+            return self.build(text, &text.text, &[], max_width, scale);
+        }
+        // tabs: shaped as spaces, widened to TAB_SPACES spaces of their own font (second pass)
+        let spaced = text.text.replace('\t', " ");
+        let probe = self.build(text, &spaced, &[], None, scale);
+        let tabs = tab_widenings(&probe, &text.text);
+        self.build(text, &spaced, &tabs, max_width, scale)
+    }
+
+    /// One parley layout of `text` with `shaped` (same length and boundaries) as the shaping
+    /// input and the `tabs` widened.
+    fn build(
+        &mut self,
+        text: &StyledText,
+        shaped: &str,
+        tabs: &[TabWidening],
+        max_width: Option<f32>,
+        scale: f32,
+    ) -> TextLayout {
         // 1. cluster matching → pieces with family lists (needs &mut fonts: system lookups)
         let mut props: Vec<(Range<usize>, Vec<StyleProperty<'static, StyleBrush>>)> = Vec::new();
         for (r, id) in text.resolved_runs() {
             let style = &text.styles[id as usize];
-            for p in self.fonts.itemize(&text.text, r, style) {
+            for p in self.fonts.itemize(shaped, r, style) {
                 let list = self.fonts.family_list(style, &p.choice);
                 let mut v: Vec<StyleProperty<'static, StyleBrush>> = vec![
                     StyleProperty::FontFamily(FontFamily::List(Cow::Owned(list))),
@@ -312,7 +359,7 @@ impl TextEngine {
             }
         }
         // 2. build
-        let mut b = self.lcx.ranged_builder(&mut self.fonts.fcx, &text.text, scale, true);
+        let mut b = self.lcx.ranged_builder(&mut self.fonts.fcx, shaped, scale, true);
         if let Some(s0) = text.styles.first() {
             b.push_default(StyleProperty::FontSize(s0.size));
         }
@@ -326,6 +373,10 @@ impl TextEngine {
                 b.push(p, r.clone());
             }
         }
+        for t in tabs {
+            let spacing = text.style_at(t.byte).letter_spacing + t.extra;
+            b.push(StyleProperty::LetterSpacing(spacing), t.byte..t.byte + 1);
+        }
         for o in &text.inline_objects {
             b.push_inline_box(InlineBox {
                 id: o.id,
@@ -337,7 +388,7 @@ impl TextEngine {
                 vertical_align: VerticalAlign::BASELINE,
             });
         }
-        let mut layout: Layout<StyleBrush> = b.build(&text.text);
+        let mut layout: Layout<StyleBrush> = b.build(shaped);
         layout.break_all_lines(max_width.map(|w| w * scale));
         let mut graphemes: Vec<usize> = text.text.grapheme_indices(true).map(|(i, _)| i).collect();
         graphemes.push(text.text.len());
