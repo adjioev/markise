@@ -210,7 +210,7 @@ impl DocViewer {
                 .iter()
                 .find(|e| Arc::ptr_eq(&e.layout, &layout))
                 .map(|e| e.access.clone())
-                .unwrap_or_else(|| Arc::new(ItemAccess::describe(&layout)));
+                .unwrap_or_else(|| Arc::new(ItemAccess::describe(&layout, self.ends_block(idx))));
             let node = id.with(("a11y-item", self.item_key(idx)));
             let runs = access.runs.iter().map(|r| run_id(node, r)).collect();
             out.push(Exposed {
@@ -223,6 +223,15 @@ impl DocViewer {
             });
         }
         out
+    }
+
+    /// Item `idx` ends its paragraph: not a segment followed by more of the same paragraph.
+    fn ends_block(&self, idx: usize) -> bool {
+        let items = &self.ed.view.model().items;
+        let more = |it: &markise_layout::model::Item| {
+            it.kind == ItemKind::Paragraph && it.segment.as_ref().is_some_and(|s| !s.last())
+        };
+        items.get(idx).is_none_or(|it| !more(it))
     }
 
     /// The session's selection as exposed text positions (the focus alone when the anchor's

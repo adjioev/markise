@@ -125,15 +125,18 @@ struct Line<'a> {
 }
 
 impl ItemAccess {
-    /// The accessible runs of layout `l`.
-    pub fn describe(l: &BlockLayout) -> Self {
+    /// The accessible runs of layout `l`. `ends_block`: the item ends its block (not a segment
+    /// of a larger paragraph followed by more of it), so its text ends with a paragraph end.
+    pub fn describe(l: &BlockLayout, ends_block: bool) -> Self {
         let mut runs = Vec::new();
-        for (prim, p) in l.prims.iter().enumerate() {
-            let Prim::Text { pos, frag, text } = p else { continue };
-            if !maps_source(text.as_ref()) {
-                continue;
-            }
-            for line in lines(prim, *frag, *pos, text.as_ref()) {
+        let frags = text_frags(l);
+        for (k, &(prim, frag, pos, text)) in frags.iter().enumerate() {
+            // the rows of a justified paragraph are shaped one by one: one paragraph end
+            let continued = frags
+                .get(k + 1)
+                .is_some_and(|n| (n.1.block, n.1.kind) == (frag.block, frag.kind) && n.1.offset > frag.offset);
+            let ends = !continued && (ends_block || k + 1 < frags.len());
+            for line in lines(prim, frag, pos, text, ends) {
                 push_line(&mut runs, &line, l);
             }
         }
@@ -213,6 +216,19 @@ impl ItemAccess {
     }
 }
 
+/// The text fragments of `l` that map to source: (prim index, fragment, anchor, text).
+fn text_frags(l: &BlockLayout) -> Vec<(usize, FragmentId, Pos2, &dyn TextBlock)> {
+    let mut out = Vec::new();
+    for (prim, p) in l.prims.iter().enumerate() {
+        if let Prim::Text { pos, frag, text } = p
+            && maps_source(text.as_ref())
+        {
+            out.push((prim, *frag, *pos, text.as_ref()));
+        }
+    }
+    out
+}
+
 /// A fragment that maps to source (not generated text only).
 fn maps_source(t: &dyn TextBlock) -> bool {
     t.source_map()
@@ -240,8 +256,9 @@ fn anchor_run(source: RunSource, r: Rect) -> AccessRun {
     }
 }
 
-/// The lines of fragment `t` placed at `pos`, with their characters.
-fn lines<'a>(prim: usize, frag: FragmentId, pos: Pos2, t: &'a dyn TextBlock) -> Vec<Line<'a>> {
+/// The lines of fragment `t` placed at `pos`, with their characters; `ends`: its last line
+/// ends a paragraph.
+fn lines<'a>(prim: usize, frag: FragmentId, pos: Pos2, t: &'a dyn TextBlock, ends: bool) -> Vec<Line<'a>> {
     let infos = t.lines();
     let mut clusters = t.clusters();
     clusters.sort_by_key(|c| (c.line, c.byte));
@@ -258,7 +275,7 @@ fn lines<'a>(prim: usize, frag: FragmentId, pos: Pos2, t: &'a dyn TextBlock) -> 
             range: info.range.clone(),
             rtl: is_rtl(&chars),
             chars,
-            line_break: info.ends_with_newline || index == last,
+            line_break: info.ends_with_newline || (index == last && ends),
             left: pos.x + info.origin.x,
             top: pos.y + info.origin.y,
             bottom: pos.y + info.origin.y + info.size.y,
