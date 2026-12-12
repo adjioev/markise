@@ -27,6 +27,7 @@ use crate::images::TextureStore;
 use crate::smooth_scroll::{self, SmoothScroll};
 use crate::text_paint::ParleyText;
 
+mod access;
 mod block_move;
 mod block_tools;
 mod card_edit;
@@ -294,6 +295,8 @@ pub struct DocViewer {
     /// The document holds only the first part of its file (progressive open, issue #126):
     /// [`WHOLE_DOCUMENT_COMMANDS`] are unavailable.
     pub partial: bool,
+    /// What the last frame exposed to accessibility clients (ADR 0005 §4.5).
+    access: access::AccessState,
 }
 
 impl DocViewer {
@@ -373,6 +376,7 @@ impl DocViewer {
             thumb_drag: Default::default(),
             smooth: Default::default(),
             partial: false,
+            access: Default::default(),
         }
     }
 
@@ -829,8 +833,12 @@ impl DocViewer {
             self.thumb_drag.release();
         }
 
+        // ---- input: accessibility actions (a screen reader moving the caret, scrolling)
+        let mut follow = self.access_actions(ui, id, vh, parley.as_deref_mut(), &*images);
+        if follow {
+            out.edited = true;
+        }
         // ---- input: keyboard editing
-        let mut follow = false;
         if focused {
             let events = ui.input(|i| i.events.clone());
             let mut ran = false;
@@ -1266,6 +1274,16 @@ impl DocViewer {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(phase.max(0.02)));
             }
         }
+        // ---- accessibility: the document as text, caret and selection (ADR 0005 §4.5)
+        let frame = access::AccessFrame {
+            id,
+            rect,
+            left,
+            col_w,
+            visible: &visible,
+            editable,
+        };
+        self.publish_access(ui, &frame, parley.as_deref_mut(), &*images);
         // the I-beam only while the pointer is over the surface itself (not over the sidebar,
         // the toolbar or a window on top of it: `hovered` honours layers; issue #36)
         if resp.hovered() && !self.pointer_on_block_handle {

@@ -13,6 +13,7 @@
 //! - [`View`] keeps the scroll anchor and a Fenwick tree of item heights (estimated until laid
 //!   out) and lays out only the items that intersect the viewport plus a margin ([`view`]).
 
+pub mod access;
 pub mod block;
 pub mod cache;
 pub mod caret;

@@ -59,6 +59,8 @@ fn to_doc_aff(a: Affinity) -> DocAffinity {
 
 /// One text fragment of a layout that maps to source.
 struct Frag<'a> {
+    /// Index of the fragment's [`Prim::Text`] in the layout's prims.
+    prim: usize,
     pos: Pos2,
     text: &'a Arc<dyn TextBlock>,
     map: &'a SourceMap,
@@ -69,7 +71,7 @@ struct Frag<'a> {
 
 fn frags(l: &BlockLayout) -> Vec<Frag<'_>> {
     let mut out = Vec::new();
-    for p in &l.prims {
+    for (prim, p) in l.prims.iter().enumerate() {
         let Prim::Text { pos, text, .. } = p else { continue };
         let Some(map) = text.source_map() else { continue };
         let mut lo = u32::MAX;
@@ -85,6 +87,7 @@ fn frags(l: &BlockLayout) -> Vec<Frag<'_>> {
             continue; // generated text only (TOC entries)
         }
         out.push(Frag {
+            prim,
             pos: *pos,
             text,
             map,
@@ -227,6 +230,33 @@ pub fn caret_rect(l: &BlockLayout, p: ItemPos) -> Option<Rect> {
         }
         None => l.empty_anchor.map(|(r, _)| r),
     }
+}
+
+/// The text fragment showing item position `p` in layout `l` and the rendered byte there:
+/// (index of its [`Prim::Text`] in `l.prims`, byte in its text). Accessibility (ADR 0005 §4.5)
+/// exposes the caret through it.
+pub fn text_pos(l: &BlockLayout, p: ItemPos) -> Option<(usize, usize)> {
+    if p.virt {
+        return None;
+    }
+    let fs = frags(l);
+    let (i, t) = locate(&fs, p)?;
+    Some((fs[i].prim, t))
+}
+
+/// The item position at rendered byte `byte` of the text fragment `prim` of layout `l` (the
+/// inverse of [`text_pos`]); `Downstream` prefers the source after hidden markers there.
+pub fn rendered_pos(l: &BlockLayout, prim: usize, byte: usize, affinity: Affinity) -> Option<ItemPos> {
+    let Some(Prim::Text { text, .. }) = l.prims.get(prim) else {
+        return None;
+    };
+    let map = text.source_map()?;
+    let rel = src_at(
+        map,
+        byte.min(text.text().len()) as u32,
+        affinity == Affinity::Downstream,
+    )?;
+    Some(ItemPos::new(rel, affinity))
 }
 
 /// Whether layout `l` has any caret stop.
@@ -684,7 +714,8 @@ impl Geometry<'_> {
         item_pos(self.view, pos)
     }
 
-    fn doc_pos(&self, i: usize, p: ItemPos) -> DocPos {
+    /// The document position of item position `p` in item `i`.
+    pub fn doc_pos(&self, i: usize, p: ItemPos) -> DocPos {
         let start = self.view.model().item_start(i);
         if p.virt {
             // the virtual paragraph sits at the end of its item's leaf (the source gap), at the
