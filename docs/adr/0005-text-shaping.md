@@ -952,7 +952,8 @@ parley path:*
   (`caret::text_pos` / `caret::rendered_pos`, the paths the caret model uses): `DocPos` → item
   → fragment byte → (run, character), with the wrap affinity of §4.3 (Upstream stays at the end
   of a wrapped line), and back. During an IME composition the preedit is part of the run text
-  (it is in the shaping input, §4.4) and the caret stays at the composition's anchor.
+  (it is in the shaping input, §4.4) and the exposed caret is the IME caret inside it
+  (*review round 1*).
 - **Tree (`markise-ui-egui/src/viewer/access.rs`).** Built only while an accessibility client
   is active (egui creates AccessKit nodes only then), in the frame after painting. The surface
   node is a multi-line text input labelled *Document* (a read-only *document* when not editable:
@@ -960,8 +961,9 @@ parley path:*
   its scroll range. Under it, one node per exposed item — heading (with level), paragraph, list
   item, block quote, code, math, table (rows; header cells as column headers, cells with column
   indices) — link nodes (name = link text, URL = target) and the text runs, all with screen
-  bounds. Exposed items are the ones laid out this frame (the viewport and half a screen around
-  it, §4.5 "virtualised") plus the items of the selection ends, so the caret and selection are
+  bounds. Exposed items are the ones visible this frame (§4.5 "virtualised"; the half screen
+  laid out around the viewport is not exposed) plus the items of the selection ends, so the
+  caret and selection are
   always in the tree. Descriptions are reused while an item's layout is unchanged. Node ids
   derive from the surface id, the item's source position and the run's `FragmentId`, line and
   part.
@@ -979,6 +981,26 @@ parley path:*
   passes egui's accessibility check (named links).
 - **VoiceOver gate: pending** (owner, manual checklist in the PR of T8). NVDA and Orca before
   release.
+- *Review round 1 (Codex, PR #281):*
+  - **P1 — clusters cut inside a code point.** A cluster over 255 bytes was cut into AccessKit
+    characters every 255 bytes; AccessKit's consumer slices the value with these lengths. Cuts
+    now land on UTF-8 boundaries. Test `long_clusters_are_cut_at_char_boundaries_t8_r1`.
+  - **P2 — scroll actions never arrived.** egui applied the surface's `ScrollUp`/`ScrollDown`
+    to its own scroll areas when the surface widget was created. The surface now takes its
+    requests (and `ScrollIntoView` for the item and run nodes it exposed) out of the input
+    before that. Test `t8_r1_scroll_actions_page_the_document`.
+  - **P2 — `ScrollIntoView` not advertised.** Item and run nodes now support it (the macOS
+    adapter offers "scroll to visible" only then). Test `t8_r1_text_nodes_offer_scroll_into_view`.
+  - **P2 — a selection from an assistive technology kept the composition**, so a later commit
+    went to the old anchor. It now cancels the composition first, as a pointer press does
+    (§4.4), and asks the platform to interrupt it. Test
+    `t8_r1_selection_from_an_assistive_technology_ends_a_composition`.
+  - **P2 — preedits missing from the tree.** A fragment that maps only the preedit (a whole
+    plain paragraph selected, then composed) was dropped, and a preedit drawn as an overlay
+    (empty paragraph or cell, virtual paragraph) was absent. `ItemAccess::describe` takes the
+    shown preedit and keeps its fragment; the overlay's runs replace the item's caret-anchor
+    run; the exposed caret is the IME caret in the preedit. Test
+    `t8_r1_preedit_over_a_whole_paragraph_and_in_an_empty_one_is_exposed`.
 - Not done (issue #274): a reader moving past the exposed items without the caret (VoiceOver's
   own cursor, "read all") stops at the last exposed run — the placeholder nodes or on-demand
   exposure of the plan above; moving the caret or scrolling exposes the next items. Lists are
@@ -1126,7 +1148,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
 | | *[T7 status 2026-12-12]* | done (see *[T7]* in §4.3 and §4.4): no parley-only editing code was needed (the T2 seam's caret model edits both paths); IME composition (state machine on the session, display on the backend-neutral shaping input, so it applies to **both** shapers, overlay for empty paragraphs/cells), IME caret at the preedit; §4.3 tests and §4.4 injected-event tests on both shapers, kittest IME tests on both shapers | **NFR-4**: `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load 10–15), new section "typing in the middle of the 10 MB document": 1000 keystroke frames (letters, Backspace, Enter, arrows, IME preedits, IME commits) through the real app frame (input, edit, layout, paint, tessellation), epaint / parley: p50 0.58 / 0.75 ms, **p99 6.05 / 6.84 ms**, max 8.77 / 8.09 ms (budget p99 < 16 ms: OK both); IME preedit frames p99 0.91 / 1.21 ms, IME commit frames p99 5.39 / 6.30 ms. Same run, T6 → T7 epaint / parley: open 1 MB 11.7 / 12.5 (T5) → 11.7 / 12.9 ms; open 10 MB 72.6 / 74.8 → 73.3 / 72.1 ms; wheel p99 1.34 / 2.28 → 1.48 / 2.83 ms; scrollbar jump p99 4.17 / 9.14 → 4.06 / 10.53 ms (still #274; loaded machine); NFR-10 idle 0 both. **Real-IME gate on macOS: pending** (owner, checklist in the PR). Deferred (issue #274): visual bidi arrow movement, preedit inside Source mode's own editor, a composition kept through edits (live marks). Default stays epaint |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
-| | *[T8 status 2026-12-12]* | done (see *[T8]* in §4.5), shaper-independent (both paths): text runs with character lengths, positions, widths, word starts and bounds from `TextBlock` lines and clusters; caret and selection as the surface's text selection, kept in sync with editing and IME; block roles (heading + level, paragraph, list item, quote, code, math, table rows / column headers / cells), link nodes; the laid-out items (viewport ± half a screen) plus the selection ends' items; `SetTextSelection`, `ScrollUp`/`ScrollDown`, `ScrollIntoView`. Tests: `markise-layout/tests/it/access.rs` and kittest `markise-ui-egui/tests/it/accessibility.rs`, both shapers | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load ~10), T7 → T8 without an accessibility client, epaint / parley: open 1 MB 12.0 / 13.0 → 12.6 / 12.2 ms; open 10 MB 72.8 / 74.0 → 70.8 / 75.1 ms; wheel p99 1.48 / 2.53 → 1.36 / 2.61 ms; scrollbar jump p99 4.35 / 10.44 → 4.16 / 10.69 ms (still #274); keystroke → frame p99 6.48 / 6.69 → 5.98 / 6.55 ms; NFR-10 idle 0 both. **With an accessibility client** (new section: a pair of fresh 10 MB documents typed into the same way, without → with): keystroke p50 0.58 → 0.66 / 0.73 → 0.83 ms, **p99 5.74 → 5.79 / 6.68 → 6.42 ms** (NFR-4 < 16 ms: OK both), max 9.13 → 7.95 / 10.51 → 9.86 ms; IME preedit frames p99 0.90 → 1.27 / 1.34 → 1.45 ms; wheel scrolling p99 1.49 / 2.77 ms; 130–170 AccessKit nodes per frame. The platform adapter's own work (tree diffing in AccessKit's macOS/Windows/Unix adapters) is not in the headless numbers. **VoiceOver gate: pending** (owner, checklist in the PR). Deferred (issue #274): reading past the exposed items without moving the caret (placeholder nodes / exposure on demand), list grouping and markers, task states, image alt text, TOC and generated labels as text, exact positions on mixed-direction lines, text attributes, ids stable across edits above an item, NVDA/Orca. Default stays epaint |
+| | *[T8 status 2026-12-12]* | done (see *[T8]* in §4.5), shaper-independent (both paths): text runs with character lengths, positions, widths, word starts and bounds from `TextBlock` lines and clusters; caret and selection as the surface's text selection, kept in sync with editing and IME; block roles (heading + level, paragraph, list item, quote, code, math, table rows / column headers / cells), link nodes; the visible items plus the selection ends' items; `SetTextSelection`, `ScrollUp`/`ScrollDown`, `ScrollIntoView`. Tests: `markise-layout/tests/it/access.rs` and kittest `markise-ui-egui/tests/it/accessibility.rs`, both shapers | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load ~10), T7 → T8 without an accessibility client, epaint / parley: open 1 MB 12.0 / 13.0 → 12.6 / 12.2 ms; open 10 MB 72.8 / 74.0 → 70.8 / 75.1 ms; wheel p99 1.48 / 2.53 → 1.36 / 2.61 ms; scrollbar jump p99 4.35 / 10.44 → 4.16 / 10.69 ms (still #274); keystroke → frame p99 6.48 / 6.69 → 5.98 / 6.55 ms; NFR-10 idle 0 both. **With an accessibility client** (new section: a pair of fresh 10 MB documents typed into the same way, without → with): keystroke p50 0.58 → 0.66 / 0.73 → 0.83 ms, **p99 5.74 → 5.79 / 6.68 → 6.42 ms** (NFR-4 < 16 ms: OK both), max 9.13 → 7.95 / 10.51 → 9.86 ms; IME preedit frames p99 0.90 → 1.27 / 1.34 → 1.45 ms; wheel scrolling p99 1.49 / 2.77 ms; 130–170 AccessKit nodes per frame. The platform adapter's own work (tree diffing in AccessKit's macOS/Windows/Unix adapters) is not in the headless numbers. **VoiceOver gate: pending** (owner, checklist in the PR). Deferred (issue #274): reading past the exposed items without moving the caret (placeholder nodes / exposure on demand), list grouping and markers, task states, image alt text, TOC and generated labels as text, exact positions on mixed-direction lines, text attributes, ids stable across edits above an item, NVDA/Orca. Review round 1 (PR #281): clusters cut at code point boundaries, scroll actions taken before egui's widget, `ScrollIntoView` advertised, an assistive technology's selection ends a composition, preedits exposed wherever shown (tests `*_t8_r1`). Default stays epaint |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |
 
 ## 6. Spike plan (T0) with go/no-go thresholds
