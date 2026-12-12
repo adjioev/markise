@@ -24,10 +24,9 @@ use skrifa::{MetadataProvider, string::StringId};
 use crate::text_shots::raster::Raster;
 use crate::text_shots::{ShotSetup, document_area, out_dir, render_doc};
 
-/// Emoji sequences, one glyph each in a colour emoji face: a face, a ZWJ family, a flag, and a
-/// newer emoji (Unicode 11) egui's bundled emoji font lacks.
-const EMOJI: &str = "😀👨‍👩‍👧🇺🇦🧪";
-const EMOJI_COUNT: usize = 4;
+/// Emoji sequences: a face, a ZWJ family, a flag, and a newer emoji (Unicode 11) egui's bundled
+/// emoji font lacks.
+const EMOJI: [&str; 4] = ["😀", "👨‍👩‍👧", "🇺🇦", "🧪"];
 const CJK: &str = "中文汉字 日本語のかな";
 const GATE_DOC: &str = "# Emoji and CJK\n\nSmile 😀, family 👨‍👩‍👧, flag 🇺🇦, test tube 🧪.\n\n\
 中文汉字 · 日本語のかな\n\n| Emoji | CJK |\n|---|---|\n| 🧪 | 汉字 |\n";
@@ -38,6 +37,9 @@ struct Expect {
     os: &'static str,
     emoji: &'static str,
     emoji_tables: &'static [&'static str],
+    /// Sequences of [`EMOJI`] the platform face draws as one glyph (Segoe UI Emoji has no flag
+    /// glyphs: Windows shows a flag as its two letters).
+    one_glyph: &'static [&'static str],
     cjk: &'static [&'static str],
 }
 
@@ -47,6 +49,7 @@ fn expected() -> Expect {
             os: "macos",
             emoji: "Apple Color Emoji",
             emoji_tables: &["sbix"],
+            one_glyph: &EMOJI,
             cjk: &["Hiragino Sans GB", "Heiti", "STHeiti"],
         }
     } else if cfg!(target_os = "windows") {
@@ -54,6 +57,7 @@ fn expected() -> Expect {
             os: "windows",
             emoji: "Segoe UI Emoji",
             emoji_tables: &["COLRv0", "COLRv1"],
+            one_glyph: &["😀", "🧪"],
             cjk: &["Microsoft YaHei", "SimSun"],
         }
     } else {
@@ -61,6 +65,7 @@ fn expected() -> Expect {
             os: "linux",
             emoji: "Noto Color Emoji",
             emoji_tables: &["CBDT", "COLRv1"],
+            one_glyph: &EMOJI,
             cjk: &["Noto Sans CJK"],
         }
     }
@@ -137,14 +142,32 @@ fn runs(block: &dyn TextBlock) -> Vec<GlyphRun> {
         .to_vec()
 }
 
-/// Emoji: one glyph per sequence, all from the platform face with its colour tables, drawn in
-/// colour, and in the text colour (coverage) with `monocolorEmoji`.
+/// Emoji: every sequence from the platform face with its colour tables, the sequences of
+/// [`Expect::one_glyph`] as one glyph; every inked glyph drawn in colour, and in the text colour
+/// (coverage) with `monocolorEmoji`. Returns the report line.
 fn check_emoji(defaults: &DefaultFaces, want: &Expect) -> String {
     let mut text = parley(defaults, false);
-    let runs = runs(&*shape(&mut text, EMOJI));
-    let glyphs: usize = runs.iter().map(|r| r.glyphs.len()).sum();
-    assert_eq!(glyphs, EMOJI_COUNT, "one glyph per emoji sequence: {runs:?}");
-    let run = &runs[0];
+    let mut counts = Vec::new();
+    let mut face = String::new();
+    for seq in EMOJI {
+        let runs = runs(&*shape(&mut text, seq));
+        let glyphs: usize = runs.iter().map(|r| r.glyphs.len()).sum();
+        if want.one_glyph.contains(&seq) {
+            assert_eq!(glyphs, 1, "{seq}: one glyph: {runs:?}");
+        }
+        for r in &runs {
+            face = check_emoji_run(r, want);
+        }
+        counts.push(format!("{seq} {glyphs}"));
+    }
+    format!(
+        "emoji face {face}: glyphs per sequence [{}], colour and monocolorEmoji OK",
+        counts.join(", ")
+    )
+}
+
+/// One run of an emoji sequence: the platform face, colour tables, colour and monochrome ink.
+fn check_emoji_run(run: &GlyphRun, want: &Expect) -> String {
     let (name, tables) = (family(run), colour_tables(run));
     assert!(name.starts_with(want.emoji), "emoji face {name:?}, want {}", want.emoji);
     assert!(
@@ -152,23 +175,26 @@ fn check_emoji(defaults: &DefaultFaces, want: &Expect) -> String {
         "{name}: colour tables {tables:?}, want one of {:?}",
         want.emoji_tables
     );
-    let mut colour = Rasterizer::default();
+    let mut raster = Rasterizer::default();
     let mono_look = RasterLook {
         monochrome_color: true,
         ..RasterLook::default()
     };
-    for r in &runs {
-        for g in &r.glyphs {
-            assert!(is_color_glyph(r, g.id), "{name}: glyph {} is not a colour glyph", g.id);
-            let c = colour
-                .rasterize(r, g.id, 0, true, RasterLook::default())
-                .expect("colour ink");
-            assert!(c.color, "{name}: glyph {} not drawn in colour", g.id);
-            let m = colour.rasterize(r, g.id, 0, true, mono_look).expect("monochrome ink");
-            assert!(!m.color && m.pixels.iter().any(|a| *a > 0), "{name}: monocolorEmoji");
-        }
+    // zero-advance glyphs (a joiner left over in a sequence the face does not ligate) have no ink
+    for g in run.glyphs.iter().filter(|g| g.advance > 0.0) {
+        assert!(
+            is_color_glyph(run, g.id),
+            "{name}: glyph {} is not a colour glyph",
+            g.id
+        );
+        let c = raster
+            .rasterize(run, g.id, 0, true, RasterLook::default())
+            .expect("colour ink");
+        assert!(c.color, "{name}: glyph {} not drawn in colour", g.id);
+        let m = raster.rasterize(run, g.id, 0, true, mono_look).expect("monochrome ink");
+        assert!(!m.color && m.pixels.iter().any(|a| *a > 0), "{name}: monocolorEmoji");
     }
-    format!("emoji face {name:?} {tables:?}: {glyphs} glyphs, colour and monocolorEmoji OK")
+    format!("{name:?} {tables:?}")
 }
 
 /// CJK: every run from the platform's CJK face, no missing glyph.

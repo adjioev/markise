@@ -597,11 +597,12 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
     copy**: the whole file under the role aliases, every face with the alias's descriptors, so
     its first face is matched first (`FontStore::register_interchangeable_faces`; only for files
     whose faces share one glyph set). With colour emoji it moves in front of egui's monochrome
-    emoji faces in every parley chain (`fonts::for_parley`), so an emoji either face has is drawn
-    in colour; text-presentation symbols the text faces cover stay with them. Per-character
-    emoji presentation (Emoji_Presentation, VS15/VS16) is decided by the chain order, not by a
-    property lookup, outside `@font-face` stacks (which have the T1 VS15/VS16 bias). COLRv1 and
-    `monocolorEmoji`: §3 *[T5]*.
+    emoji faces in every parley chain (`fonts::for_parley`), and a grapheme cluster that asks
+    for emoji presentation (UTS #51: `Emoji_Presentation=Yes`, VS16, a flag, an emoji ZWJ
+    sequence; never with VS15) tries the colour face first, even when an earlier face covers it
+    — the Linux gate found DejaVu Sans drawing 😀 in monochrome. Text-presentation symbols
+    (☺ without VS16) stay with the text faces. Under `monocolorEmoji` neither applies. COLRv1
+    and `monocolorEmoji`: §3 *[T5]*.
   - **epaint `FontTweak` parity.** Only `tab_size` is matched. egui's bundled emoji faces carry
     a size scale (0.81–0.88) and y offset that parley cannot apply per face (it scales per style
     run): an emoji from egui's monochrome face is drawn about a fifth larger than on epaint.

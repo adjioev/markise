@@ -274,6 +274,58 @@ fn is_script_choice(choice: &super::fallback::Choice) -> bool {
     choice.family.contains(":script:")
 }
 
+/// Whether `defs` hold the colour emoji face in front of egui's monochrome emoji face (the
+/// parley chain order with colour emoji, `markise-ui-egui` `fonts::for_parley`).
+fn prefers_colour_emoji(defs: &FontDefinitions) -> bool {
+    let Some(list) = defs.families.get(&FontFamily::Proportional) else {
+        return false;
+    };
+    let at = |name: &str| list.iter().position(|n| n == name);
+    match (at(EMOJI_FACE), at("NotoEmoji-Regular")) {
+        (Some(colour), Some(mono)) => colour < mono,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Whether a grapheme cluster asks for emoji presentation (UTS #51): VS16, a flag, a ZWJ
+/// sequence of emoji, or a first character with `Emoji_Presentation=Yes`; never with VS15.
+fn is_emoji_cluster(g: &str) -> bool {
+    use unicode_properties::emoji::{EmojiStatus as S, UnicodeEmoji};
+    let Some(first) = g.chars().next() else { return false };
+    if g.contains('\u{FE0E}') || first.is_ascii() {
+        return g.contains('\u{FE0F}') && !g.contains('\u{FE0E}');
+    }
+    let presentation = matches!(
+        first.emoji_status(),
+        S::EmojiPresentation
+            | S::EmojiPresentationAndModifierBase
+            | S::EmojiPresentationAndEmojiComponent
+            | S::EmojiPresentationAndModifierAndEmojiComponent
+    );
+    let sequence = first.is_emoji_char() && (g.contains('\u{200D}') || g.contains('\u{FE0F}'));
+    presentation || sequence || unicode_properties::emoji::is_regional_indicator(first)
+}
+
+/// `range` of `text` split into maximal runs of emoji-presentation clusters (`true`) and
+/// other text (`false`), on grapheme boundaries.
+fn emoji_split(text: &str, range: Range<usize>) -> Vec<(Range<usize>, bool)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out: Vec<(Range<usize>, bool)> = Vec::new();
+    let base = range.start;
+    for (i, g) in text[range].grapheme_indices(true) {
+        let (r, emoji) = (base + i..base + i + g.len(), is_emoji_cluster(g));
+        match out.last_mut() {
+            Some((last, e)) if *e == emoji => last.end = r.end,
+            _ => out.push((r, emoji)),
+        }
+    }
+    if out.is_empty() {
+        out.push((base..base, false));
+    }
+    out
+}
+
 /// Generation salt: parley layouts never share cache keys with epaint ones.
 const PARLEY_SALT: u64 = 0x7061_726c_6579_0000;
 
@@ -289,6 +341,9 @@ pub struct ParleyShaper {
     scale: f32,
     /// Bumped when the font store is replaced (its own generation restarts).
     epoch: u64,
+    /// The colour emoji face is registered and preferred (not `monocolorEmoji`): emoji
+    /// presentation clusters try it first ([`emoji_split`]).
+    colour_emoji: bool,
 }
 
 impl ParleyShaper {
@@ -300,6 +355,7 @@ impl ParleyShaper {
             scale: 1.0,
             epoch: 0,
             prefix: Default::default(),
+            colour_emoji: false,
         }
     }
 
@@ -316,6 +372,7 @@ impl ParleyShaper {
         let roles = RoleFamilies::with_plan(defs, plan, &mut store);
         let mut this = Self::new(TextEngine::new(store), roles);
         this.prefix = prefix_faces(plan);
+        this.colour_emoji = prefers_colour_emoji(defs);
         this.font_defs = Some(defs.clone());
         this
     }
@@ -330,6 +387,7 @@ impl ParleyShaper {
         let mut store = FontStore::new();
         self.roles = RoleFamilies::with_plan(defs, plan, &mut store);
         self.prefix = prefix_faces(plan);
+        self.colour_emoji = prefers_colour_emoji(defs);
         self.engine = TextEngine::new(store);
         self.epoch += 1;
         self.font_defs = Some(defs.clone());
@@ -395,9 +453,16 @@ impl ParleyShaper {
                 if let Some(choice) = choice {
                     self.apply_choice(&mut style, &r.style, &choice);
                 }
-                runs.push((run.range, styles.len() as u16));
-                styles.push(style);
-                paints.push(RunPaint::of(&r.style));
+                for (range, emoji) in emoji_split(&text.text, run.range) {
+                    let mut s = style.clone();
+                    if emoji && self.colour_emoji {
+                        s.families
+                            .insert(0, Family::named(&egui_alias(EMOJI_FACE, role.is_bold())));
+                    }
+                    runs.push((range, styles.len() as u16));
+                    styles.push(s);
+                    paints.push(RunPaint::of(&r.style));
+                }
             }
             if r.lead > 0.0 {
                 boxes.push(InlineObject {

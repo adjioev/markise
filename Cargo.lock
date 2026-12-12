@@ -2909,6 +2909,7 @@ dependencies = [
  "proptest",
  "tempfile",
  "unicode-bidi",
+ "unicode-properties",
  "unicode-segmentation",
 ]
 

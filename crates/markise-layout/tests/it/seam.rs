@@ -676,3 +676,43 @@ fn bidi_selection_rects_are_disjoint_and_exact_t5() {
         assert!((covered - line_w).abs() <= 1.0, "{dir:?}: {covered} vs line {line_w}");
     }
 }
+
+/// ADR 0005 T5 (found by the Linux gate: DejaVu Sans has monochrome 😀): with colour emoji,
+/// an emoji-presentation cluster takes the colour emoji face even when an earlier face of the
+/// chain covers it; text, and an emoji with VS15, stay with the text face.
+#[test]
+fn emoji_presentation_prefers_the_colour_face_t5() {
+    use epaint::text::{FontData, FontDefinitions};
+    let text_face = TestFont::new("Seam Text")
+        .with_chars("a\u{263A}\u{1F600}\u{FE0E}", 500)
+        .build();
+    let emoji = TestFont::new("Seam Emoji")
+        .with_chars("\u{1F600}\u{263A}\u{FE0F}", 900)
+        .build();
+    let name = markise_layout::text::EMOJI_FACE;
+    let mut defs = FontDefinitions::empty();
+    defs.font_data
+        .insert("text".into(), std::sync::Arc::new(FontData::from_owned(text_face)));
+    defs.font_data
+        .insert(name.into(), std::sync::Arc::new(FontData::from_owned(emoji)));
+    let chain = vec!["text".to_owned(), name.to_owned()];
+    defs.families
+        .insert(FontFamily::Name(markise_layout::FAMILY_BODY.into()), chain.clone());
+    defs.families.insert(FontFamily::Proportional, vec![name.into()]);
+    let mut p = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let s = TextStyle::new(10.0, 12.0, FontRole::Body, Color32::BLACK);
+    let advance = |p: &mut markise_layout::ParleyShaper, t: &str| {
+        let b = p.shape(&StyledText::single(t, s.clone()), None);
+        let runs = b.as_any().downcast_ref::<ParleyBlock>().unwrap().glyph_runs().to_vec();
+        runs.iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+            .collect::<Vec<f32>>()
+    };
+    assert_eq!(advance(&mut p, "a\u{1F600}"), vec![5.0, 9.0], "😀 from the colour face");
+    assert_eq!(advance(&mut p, "\u{263A}")[0], 5.0, "☺ (text presentation) stays");
+    assert_eq!(
+        advance(&mut p, "\u{263A}\u{FE0F}")[0],
+        9.0,
+        "☺ + VS16 takes the colour face"
+    );
+}

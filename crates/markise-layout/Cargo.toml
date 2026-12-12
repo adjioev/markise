@@ -17,6 +17,7 @@ epaint.workspace = true
 ahash.workspace = true
 unicode-segmentation.workspace = true
 unicode-bidi.workspace = true
+unicode-properties.workspace = true
 memchr.workspace = true
 
 [dev-dependencies]

@@ -27,7 +27,7 @@ markise-engine = { path = "crates/markise-engine" }
 markise-ui-egui = { path = "crates/markise-ui-egui" }
 memchr = "2.7"
 unicode-width = "0.2"
-unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category", "emoji"] }
 emojis = "0.9"
 similar = "3.2"
 html-escape = "0.3"
