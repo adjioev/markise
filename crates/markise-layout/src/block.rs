@@ -2979,6 +2979,9 @@ pub fn layout_item(
                 st.line_height = st.size * 1.45;
                 let mut body_job = StyledText::single(lines_text(text, &lines), st.text_style());
                 body_job.source_map = Some(Arc::new(lines_map(&lines, origin)));
+                if let Some(c) = p.focus.and_then(|f| f.compose.as_ref()) {
+                    crate::compose::apply(&mut body_job, c);
+                }
                 let g = shaper.shape(&body_job, wrapped(width - 2.0 * bx.padding));
                 inner += 4.0 + g.size().y;
                 body = Some(g);

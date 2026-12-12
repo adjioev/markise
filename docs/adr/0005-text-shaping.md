@@ -4,7 +4,8 @@ Status: **proposed** (2026-10-26; revised after two review passes the same day; 
 S1–S5 and T1 done 2026-10-27**, results in §7 and recommended changes marked *[T0]*; **T2
 seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implemented 2026-12-12**, see
 *[T3]* notes in §3.1, §4.1 and §5; **T4 implemented 2026-12-12**, see *[T4]* notes in §4.1 and
-§5; **T5 implemented 2026-12-12**, see *[T5]* notes in §3, §4.1, §4.2 and §5). Supersedes
+§5; **T5 implemented 2026-12-12**, see *[T5]* notes in §3, §4.1, §4.2 and §5; **T7 implemented
+2026-12-12**, see *[T7]* notes in §4.3, §4.4 and §5). Supersedes
 the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
@@ -782,6 +783,26 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
   layout but not `DocPos`); model rebuild/resegmentation keeps the caret; selection across an
   image, a table and a code block; goal x preserved across an indented list and a horizontally
   scrolled code block; wrap-end and bidi-boundary affinity.
+- *[T7, 2026-12-12] Status.* The caret model was already format- and shaper-neutral since the
+  T2 seam (ADR 0006 §2.3: `DocPos`, item-relative `FragmentId` and source maps, moves in
+  `markise-layout/src/caret.rs` on `TextBlock` geometry), so T7 adds no parley-only editing code:
+  the parley path edits through the same code as epaint. T7 proves it with the §4.3 tests on
+  **both** shapers (`markise-engine/tests/it/caret_model.rs` over a headless surface for either
+  shaper, `tests/it/shaped.rs`): the same arrow/word/line positions on both shapers; entering a
+  styled span reveals its markers without moving the position; empty paragraph and empty cell;
+  cell to cell and leaving the table (and back); the code chunk boundary at line 48 (up/down
+  and left/right cross `CodeChunk(0)`/`CodeChunk(1)`); text–image–text stepping; a model rebuild
+  keeps the caret; selection rectangles in a paragraph, a table and a code block of one
+  selection; goal x across an indented list; wrap-end affinity (upstream row end, downstream
+  next row start); a bidi run boundary stepped once per grapheme, with a caret place for both
+  affinities on parley. Decisions:
+  - **Arrows stay logical** (source order, one stop per grapheme cluster) on both paths; visual
+    bidi movement is deferred (issue #274). Selection rectangles are already visual (T5
+    UAX #9 tests).
+  - Code blocks wrap, so "a horizontally scrolled code block" has no case today; the goal-x
+    test uses an indented list only.
+  - An image that is not loaded has no geometry, so its paragraph shows no selection highlight
+    until the picture arrives (unchanged, both paths).
 
 ### 4.4 IME composition
 
@@ -833,6 +854,53 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
   then a frame without IME events → cancel, selection text intact; `Ending` then `Preedit("x")`
   resumes; focus loss and document switch while composing; a selection spanning two paragraphs
   and a table cell (suppressed in all three fragments, single edit on commit).
+- *[T7, 2026-12-12] Implemented, on both shapers.* The state machine lives on the session
+  (`markise-engine/src/editor/ime.rs`, UI-free); the display is applied to the
+  **backend-neutral shaping input** (`markise-layout/src/compose.rs`): the replaced selection's
+  rendered bytes are cut from the `StyledText` and its source map, and the preedit is inserted
+  at the anchor as an underlined run with a `Synthetic` map piece, before the text is shaped.
+  So the same code shows a composition on the epaint path (the default) and on the parley path;
+  nothing is shaper-specific. Details and decisions:
+  - **Where it is applied**: in the inline builder's job output (paragraphs, headings, list
+    items, quotes, table cells, callout titles) and per code chunk (code blocks and the source
+    boxes of math, diagrams and front matter), so justification, row splitting and link marks
+    see the spliced text. Every item the composition touches gets it through
+    `ItemFocus::compose` (also items without the caret) and a changed cache key; other items
+    keep theirs (test `t7_composition_does_not_change_the_layout_of_other_items`). A preedit
+    update re-measures only the anchor's item.
+  - **No fragment for the anchor** (an empty paragraph, an empty table cell, the virtual
+    paragraph): the document view draws the preedit itself at the caret, shaped by the active
+    shaper, underlined, on the page background (`DocViewer::preedit_overlay`).
+  - **Positions are not tracked through edits**: any edit of the document while composing (a
+    reload, a menu command) drops the composition (`rev` check) instead of transforming its
+    anchor through live marks; while composing, keys are the IME's, so the document view itself
+    makes no edit.
+  - **Final cancel window**: an `Ending` composition is cancelled at the end of the first frame
+    *after* the clearing one that delivered no IME event (the view asks for that frame), or by a
+    non-IME key or pointer press; a commit in the same frame as the clearing preedit (the order
+    winit uses) or in the next one is accepted. Focus loss and a view-mode switch cancel in
+    either phase and ask the platform to end its composition (`should_interrupt_composition`).
+  - **Caret**: the IME caret (`IMEOutput::cursor_rect`, the candidate window) is at the end of
+    egui's `active_range_chars` in the preedit, else at its end; the blinking caret is drawn
+    there too. The selection highlight is not drawn while a composition replaces it.
+  - `ImeEvent::Enabled`/`Disabled` are deprecated in egui 0.37 and never sent by egui-winit
+    0.37; they are ignored, so the S2 sequence `… → Disabled → Commit` is tested without the
+    `Disabled` step.
+  - Not changed: Source mode and the source pane keep their own text-field IME handling; field
+    editors (code language, block forms) keep theirs.
+  - Tests: `markise-engine/tests/it/ime.rs` (each on both shapers): commit replaces the
+    selection in one undo step; commit in the clearing frame; a quiet frame after clearing
+    cancels with the selection and display intact and no undo step; `Ending` then a preedit
+    resumes at the same anchor; other input cancels only after clearing; focus loss / document
+    switch; an edit under the composition drops it; a selection over two paragraphs and a table
+    cell is hidden in every fragment (header row included), preedit in the first, one edit and
+    one undo step; preedit in a list item, heading, table cell and code block with the IME caret
+    after the anchor on the same row; the active range moves the IME caret; an empty paragraph
+    (overlay) still commits. `markise-ui-egui/tests/it/editing.rs` `t7_ime_*` (kittest, the real
+    app, both shapers): the IME caret follows the preedit, Enter/Backspace while composing are
+    not commands, one undo step, a cancel keeps the selection, a mode switch cancels.
+  - **Real-IME gate (macOS)**: not run by the agent; the manual checklist is in the PR of T7
+    (#280 or later in the stack) for the owner.
 - **Gate**: those tests plus **manual real-IME tests before M2 acceptance**: macOS Japanese
   (Kotoeri), Simplified Chinese Pinyin, Korean; Windows (MS-IME) and Linux (IBus or Fcitx) before
   release. The web build's text agent is checked in the wasm smoke (T6). *[T6]* Done with injected
@@ -980,6 +1048,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
 | | *[T6 status 2026-12-12]* | done (see *[T6]* in §4.6): `apps/markise-wasm-smoke` with five `wasm-bindgen-test` browser tests (bundled faces from bytes, WOFF `@font-face` from bytes with GSUB ligature, Thai dictionary breaks, atlas raster + upload + one mesh per page, eframe web runner + IME text agent into a text field painted on the parley path); Linux/FreeBSD discovery from the font folders with explicit generic and per-script fallback tables, fontconfig as the opt-in `fontconfig` feature; per-script fallback families on the app's parley path on every OS; tests `script_fallback_tables_are_well_formed_t6`, `linux_folder_index_serves_generics_and_script_fallbacks_t6` (Linux CI), `script_fallback_families_reach_the_parley_chain_t6` | **Gate**: the five browser tests pass in headless Chrome on the Linux CI runner (SwiftShader WebGL; job `wasm smoke`, PR #279) and locally in a Chromium-based browser (`NO_HEADLESS=1`). CI cost: 3.5 min first run (runner install 67 s), 2 min 17 s with the cached runner and no Cargo cache (build 72 s, browser 7 s). Debug test wasm 85 MB (not a product build). No hot path changed: script families join a chain only after a missing glyph asked for the fallback, so the T5 bench numbers stand (not re-run). Not measured: Linux discovery time on a real desktop. Deferred (issue #274): Han unification by locale, fontconfig rules without the feature, canvas pixels, real browser IMEs, the app itself on wasm, coverage-based fallback on the app's parley path. Review round 1 (PR #279): hardened folder walk with on-demand family loads, XDG folders, coverage-based script fallback on the folder path (tests `*_t6_r1`); round 2: Latin-coverage generic families, characters left by the fallback budget retried, Unix-only XDG test (tests `*_t6_r2`). Default stays epaint |
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
+| | *[T7 status 2026-12-12]* | done (see *[T7]* in §4.3 and §4.4): no parley-only editing code was needed (the T2 seam's caret model edits both paths); IME composition (state machine on the session, display on the backend-neutral shaping input, so it applies to **both** shapers, overlay for empty paragraphs/cells), IME caret at the preedit; §4.3 tests and §4.4 injected-event tests on both shapers, kittest IME tests on both shapers | **NFR-4**: `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load 10–15), new section "typing in the middle of the 10 MB document": 1000 keystroke frames (letters, Backspace, Enter, arrows, IME preedits, IME commits) through the real app frame (input, edit, layout, paint, tessellation), epaint / parley: p50 0.58 / 0.75 ms, **p99 6.05 / 6.84 ms**, max 8.77 / 8.09 ms (budget p99 < 16 ms: OK both); IME preedit frames p99 0.91 / 1.21 ms, IME commit frames p99 5.39 / 6.30 ms. Same run, T6 → T7 epaint / parley: open 1 MB 11.7 / 12.5 (T5) → 11.7 / 12.9 ms; open 10 MB 72.6 / 74.8 → 73.3 / 72.1 ms; wheel p99 1.34 / 2.28 → 1.48 / 2.83 ms; scrollbar jump p99 4.17 / 9.14 → 4.06 / 10.53 ms (still #274; loaded machine); NFR-10 idle 0 both. **Real-IME gate on macOS: pending** (owner, checklist in the PR). Deferred (issue #274): visual bidi arrow movement, preedit inside Source mode's own editor, a composition kept through edits (live marks). Default stays epaint |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |
 

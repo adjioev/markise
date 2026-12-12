@@ -5,6 +5,8 @@
 //!   the viewport, paint, tessellation). GPU upload/present is not included (no window).
 //! - NFR-5: per-frame CPU time while wheel-scrolling through the 10 MB document (p50/p99/max);
 //!   also a "jump" series (scrollbar drags to random positions).
+//! - NFR-4 (ADR 0005 T7): keystroke → frame while typing in the middle of the 10 MB document
+//!   (letters, Backspace, Enter, arrows, IME preedits and commits), per kind and overall.
 //! - NFR-6 / NFR-7: resident memory after opening (process RSS, headless: no GPU driver).
 //! - NFR-10: repaints requested after the document settled with no input.
 //!
@@ -113,6 +115,96 @@ fn child(path: &Path) {
         frame(&ctx, &mut app, vec![ev]);
     }
     println!("{after_open} {}", rss_mb());
+}
+
+fn key(k: egui::Key) -> Event {
+    Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+fn preedit(s: &str) -> Event {
+    Event::Ime(egui::ImeEvent::Preedit {
+        text: s.into(),
+        active_range_chars: None,
+    })
+}
+
+/// One step of the NFR-4 keystroke script: its kind and the events of its frame. Letters,
+/// Backspace, Enter, arrows and IME compositions (three preedit frames, then the clearing
+/// preedit and the commit in one frame, as winit delivers them).
+fn keystroke(i: usize) -> (&'static str, Vec<Event>) {
+    let ime = ["に", "にほ", "にほん"];
+    match i % 50 {
+        45..=47 => ("ime preedit", vec![preedit(ime[i % 50 - 45])]),
+        48 => (
+            "ime commit",
+            vec![preedit(""), Event::Ime(egui::ImeEvent::Commit("日本".into()))],
+        ),
+        29 => ("enter", vec![key(egui::Key::Enter)]),
+        n if n % 10 == 9 => ("backspace", vec![key(egui::Key::Backspace)]),
+        n if n % 13 == 12 => ("arrow", vec![key(egui::Key::ArrowDown)]),
+        n if n % 7 == 6 => ("arrow", vec![key(egui::Key::ArrowLeft)]),
+        _ => (
+            "letter",
+            vec![Event::Text(((b'a' + (i % 26) as u8) as char).to_string())],
+        ),
+    }
+}
+
+/// NFR-4: keystroke → frame (input, edit, layout, paint, tessellation) in the middle of the
+/// 10 MB document, p99 < 16 ms; per kind and overall.
+fn type_10mb(ctx: &Context, app: &mut MarkiseApp) {
+    let at = {
+        let v = app.viewer().unwrap();
+        let text = v.ed.session.text();
+        let mut p = text.len() / 2;
+        while !text.is_char_boundary(p) || !text[p..].starts_with(|c: char| c.is_ascii_lowercase()) {
+            p += 1;
+        }
+        p
+    };
+    let v = app.viewer().unwrap();
+    let item = v.model().item_at_offset(at);
+    v.ed.view.scroll_to_item(item.saturating_sub(1));
+    frame(ctx, app, vec![]);
+    let p = Pos2::new(W * 0.5, H * 0.3);
+    let click = |pressed| Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(ctx, app, vec![Event::PointerMoved(p), click(true), click(false)]);
+    for _ in 0..3 {
+        frame(ctx, app, vec![]);
+    }
+    let len0 = app.viewer().unwrap().ed.session.text().len();
+    let mut kinds: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    let mut all = Vec::new();
+    for i in 0..1000 {
+        let (kind, events) = keystroke(i);
+        let (t, _) = frame(ctx, app, events);
+        let ms = t.as_secs_f64() * 1e3;
+        kinds.entry(kind).or_default().push(ms);
+        all.push(ms);
+    }
+    let grew = app.viewer().unwrap().ed.session.text().len() as isize - len0 as isize;
+    println!("typing in the middle of the 10 MB document, 1000 keystroke frames (document Δ{grew} B):");
+    for (kind, mut v) in kinds {
+        let n = v.len();
+        let (p50, p99, max) = (pct(&mut v, 0.5), pct(&mut v, 0.99), pct(&mut v, 1.0));
+        println!("  {kind:<12} n={n:<4} p50 {p50:.2} ms, p99 {p99:.2} ms, max {max:.2} ms");
+    }
+    let (p50, p99, max) = (pct(&mut all, 0.5), pct(&mut all, 0.99), pct(&mut all, 1.0));
+    println!(
+        "keystroke → frame 10 MB: p50 {p50:.2} ms, p99 {p99:.2} ms, max {max:.2} ms (NFR-4 p99 < 16 ms) -> {}",
+        if p99 < 16.0 { "OK" } else { "OVER" }
+    );
 }
 
 fn main() {
@@ -250,4 +342,8 @@ fn main() {
     println!(
         "idle after input stops: animation frames until settled {settled}, repaints requested afterwards {requested} (NFR-10 wants 0)"
     );
+
+    // ---- typing in the 10 MB document (NFR-4, ADR 0005 T7; after the idle check: the
+    // focused caret blinks)
+    type_10mb(&ctx, &mut app);
 }
