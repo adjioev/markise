@@ -230,11 +230,11 @@ fn face_slope(s: FaceSlope) -> FontStyle {
 /// `FontTweak::tab_size`; ADR 0005 T5), not to a tab stop.
 pub const TAB_SPACES: f32 = 4.0;
 
-/// Extra advance of one tab (layout units), added to its letter spacing.
+/// The letter spacing of one tab (layout units): its style's spacing plus the widening.
 #[derive(Clone, Copy, Debug)]
 struct TabWidening {
     byte: usize,
-    extra: f32,
+    spacing: f32,
 }
 
 impl TextEngine {
@@ -270,13 +270,13 @@ impl TextEngine {
     }
 
     /// How much each tab of `text` must grow to advance [`TAB_SPACES`] spaces: the advance of a
-    /// space in the tab's style, measured once per style. The growth is letter spacing on the
+    /// space in the tab's style, measured once per style; styles come from one walk over the
+    /// runs ([`StyledText::tab_style_ids`]). The growth is letter spacing on the
     /// tab alone, so the tab stays one cluster and the caret after it is after its whole width.
     fn tab_widenings(&mut self, text: &StyledText, scale: f32) -> Vec<TabWidening> {
         let mut space = std::collections::HashMap::new();
         let mut out = Vec::new();
-        for (byte, _) in text.text.match_indices('\t') {
-            let id = text.style_id_at(byte);
+        for (byte, id) in text.tab_style_ids() {
             let advance = match space.get(&id) {
                 Some(a) => *a,
                 None => {
@@ -285,8 +285,8 @@ impl TextEngine {
                     a
                 }
             };
-            let extra = (TAB_SPACES - 1.0) * advance;
-            out.push(TabWidening { byte, extra });
+            let spacing = text.styles[id].letter_spacing + (TAB_SPACES - 1.0) * advance;
+            out.push(TabWidening { byte, spacing });
         }
         out
     }
@@ -388,8 +388,7 @@ impl TextEngine {
             }
         }
         for t in tabs {
-            let spacing = text.style_at(t.byte).letter_spacing + t.extra;
-            b.push(StyleProperty::LetterSpacing(spacing), t.byte..t.byte + 1);
+            b.push(StyleProperty::LetterSpacing(t.spacing), t.byte..t.byte + 1);
         }
         for o in &text.inline_objects {
             b.push_inline_box(InlineBox {

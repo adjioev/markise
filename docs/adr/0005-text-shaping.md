@@ -748,6 +748,9 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
     - VS15 could still give a colour emoji: the colour face stood in front of the monochrome
       emoji faces for every cluster. Text-presentation clusters now move it behind them (§4.1
       *[T5]*); on macOS `✈︎` and `✈` came from Apple Color Emoji before.
+  - *Review round 2 (Codex, PR #278):* tab widening scanned the style runs backwards per tab
+    (O(tabs × runs) per piece); one forward walk over the resolved runs now gives every tab its
+    style (`StyledText::tab_style_ids`, same output), `heavy_suite_tab_styles_scale_linearly_with_tabs_and_runs`.
 
 ### 4.3 Document caret model (M2)
 

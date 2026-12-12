@@ -1107,3 +1107,40 @@ fn face_loaded_on_a_worker_registers_without_file_access() {
     let l = eng.layout(&StyledText::plain("fix", style("Worker")), None, 1.0);
     assert_eq!(runs(&l)[0].0, eng.fonts.face_blob_id(id));
 }
+
+// ---------------------------------------------------------------- tabs (ADR 0005 T5)
+
+/// Tabs among overlapping style runs (later runs win): each tab advances TAB_SPACES spaces of
+/// its own style plus that style's letter spacing once, as before the tabs' styles came from
+/// one walk over the runs (PR #278 review).
+#[test]
+fn tabs_among_overlapping_runs_widen_by_their_own_style() {
+    let (mut eng, _) = engine_with(vec![FaceRule::new("Latin", vec![bytes(&latin())])]);
+    let mut big = style("Latin");
+    big.size = 20.0;
+    big.letter_spacing = 1.0;
+    // x \t y \t \t z \t
+    let mut text = StyledText::plain("x\ty\t\tz\t", style("Latin"));
+    let big_id = text.push_run(2..6, big);
+    text.runs.push((5..4, 0)); // reversed: byte 4 back to style 0
+    text.runs.push((6..99, big_id)); // clamped to the text
+    let l = eng.layout(&text, None, 1.0);
+    let tab_advances: Vec<(usize, f32)> = l
+        .clusters()
+        .into_iter()
+        .filter(|c| text.text[c.text_range.clone()] == *"\t")
+        .map(|c| (c.text_range.start, c.advance))
+        .collect();
+    // a space of the test font is 500/1000 em: 5 at size 10, 10 at size 20
+    let expected = [
+        (1, 4.0 * 5.0),
+        (3, 4.0 * 10.0 + 1.0),
+        (4, 4.0 * 5.0),
+        (6, 4.0 * 10.0 + 1.0),
+    ];
+    assert_eq!(tab_advances.len(), expected.len(), "{tab_advances:?}");
+    for ((at, got), (want_at, want)) in tab_advances.iter().zip(expected) {
+        assert_eq!(*at, want_at);
+        assert!((got - want).abs() < 0.01, "tab at {at}: {got} vs {want}");
+    }
+}
