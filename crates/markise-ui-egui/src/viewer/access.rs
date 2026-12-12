@@ -55,38 +55,52 @@ pub(super) struct AccessFrame<'a> {
 }
 
 impl DocViewer {
-    /// Handles this frame's accessibility actions on the surface and its text nodes (against
-    /// the last frame's tree). Returns `true` when the selection changed.
+    /// Takes this frame's accessibility requests for the surface and the nodes it exposed out of
+    /// the input, before the surface widget is created: egui would otherwise apply the surface's
+    /// scroll requests to its own scroll areas, and a run's `ScrollIntoView` to its placeholder
+    /// rectangle.
+    pub(super) fn take_access_requests(&self, ui: &Ui, id: Id) -> Vec<ActionRequest> {
+        let doc = id.accesskit_id();
+        let ours = |r: &ActionRequest| match r.action {
+            Action::SetTextSelection | Action::ScrollDown | Action::ScrollUp => r.target_node == doc,
+            Action::ScrollIntoView => self.access.owns(r.target_node),
+            _ => false,
+        };
+        let mut taken = Vec::new();
+        ui.ctx().input_mut(|i| {
+            i.events.retain(|e| match e {
+                Event::AccessKitActionRequest(r) if ours(r) => {
+                    taken.push(r.clone());
+                    false
+                }
+                _ => true,
+            })
+        });
+        taken
+    }
+
+    /// Handles the accessibility requests taken this frame (against the last frame's tree).
+    /// Returns `true` when the selection changed.
     pub(super) fn access_actions(
         &mut self,
         ui: &Ui,
-        id: Id,
+        requests: &[ActionRequest],
         vh: f32,
         parley: Option<&mut ParleyText>,
         images: &dyn Images,
     ) -> bool {
-        let requests: Vec<ActionRequest> = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    Event::AccessKitActionRequest(r) => Some(r.clone()),
-                    _ => None,
-                })
-                .collect()
-        });
-        if requests.is_empty() || self.access.exposed.is_empty() {
+        if requests.is_empty() {
             return false;
         }
-        let doc = id.accesskit_id();
         let mut moved = false;
         with_shaper(ui.ctx(), parley, |sh| {
-            for r in &requests {
+            for r in requests {
                 match (r.action, &r.data) {
-                    (Action::SetTextSelection, Some(ActionData::SetTextSelection(sel))) if r.target_node == doc => {
+                    (Action::SetTextSelection, Some(ActionData::SetTextSelection(sel))) => {
                         moved |= self.select_from_access(sel, sh, images);
                     }
-                    (Action::ScrollDown, _) if r.target_node == doc => self.ed.view.scroll_by(vh * 0.9),
-                    (Action::ScrollUp, _) if r.target_node == doc => self.ed.view.scroll_by(-vh * 0.9),
+                    (Action::ScrollDown, _) => self.ed.view.scroll_by(vh * 0.9),
+                    (Action::ScrollUp, _) => self.ed.view.scroll_by(-vh * 0.9),
                     (Action::ScrollIntoView, _) => self.scroll_node_into_view(r.target_node, vh),
                     _ => {}
                 }
@@ -119,10 +133,11 @@ impl DocViewer {
 
     /// Scrolls an exposed item (or the item of an exposed run) into view when it is outside.
     fn scroll_node_into_view(&mut self, node: accesskit::NodeId, vh: f32) {
-        let slot = self.access.find_run(node).map(|(s, _)| s).or_else(|| {
-            let ex = &self.access.exposed;
-            ex.iter().position(|e| e.node.accesskit_id() == node)
-        });
+        let slot = self
+            .access
+            .find_run(node)
+            .map(|(s, _)| s)
+            .or_else(|| self.access.find_item(node));
         let Some(e) = slot.map(|s| &self.access.exposed[s]) else {
             return;
         };
@@ -268,6 +283,7 @@ impl DocViewer {
         let mut block = child(ui, e.node, f.id, role, bounds);
         ui.ctx().accesskit_node_builder(e.node, |n| {
             n.set_bounds(ak_rect(bounds));
+            n.add_action(Action::ScrollIntoView);
             if let Some(l) = level {
                 n.set_level(l);
             }
@@ -281,6 +297,16 @@ impl DocViewer {
 }
 
 impl AccessState {
+    /// An item or run node exposed in the last frame.
+    fn owns(&self, node: accesskit::NodeId) -> bool {
+        self.find_run(node).is_some() || self.find_item(node).is_some()
+    }
+
+    /// The exposed item whose node is `node`.
+    fn find_item(&self, node: accesskit::NodeId) -> Option<usize> {
+        self.exposed.iter().position(|e| e.node.accesskit_id() == node)
+    }
+
     /// The exposed item and run of a run node.
     fn find_run(&self, node: accesskit::NodeId) -> Option<(usize, usize)> {
         self.exposed
@@ -442,6 +468,7 @@ fn run_node(parent: &mut Ui, e: &Exposed, k: usize, origin: Pos2) {
 /// The text run properties of `run` placed at `origin` (screen points).
 fn fill_run(n: &mut accesskit::Node, run: &AccessRun, origin: Pos2) {
     n.set_role(Role::TextRun);
+    n.add_action(Action::ScrollIntoView);
     n.set_text_direction(if run.rtl {
         TextDirection::RightToLeft
     } else {

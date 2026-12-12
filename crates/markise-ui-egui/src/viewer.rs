@@ -674,6 +674,8 @@ impl DocViewer {
         let rect = ui.available_rect_before_wrap();
         let id = ui.scope_id().with("markise-viewer");
         let page_rect = Rect::from_min_max(rect.min, pos2(rect.right() - SCROLLBAR_W, rect.bottom()));
+        // (before the surface widget: egui would apply its scroll requests to scroll areas)
+        let access_requests = self.take_access_requests(ui, id);
         let resp = ui.interact(page_rect, id, Sense::click_and_drag());
         self.last_surface = Some((id, rect));
         let painter = ui.painter_at(rect);
@@ -834,7 +836,7 @@ impl DocViewer {
         }
 
         // ---- input: accessibility actions (a screen reader moving the caret, scrolling)
-        let mut follow = self.access_actions(ui, id, vh, parley.as_deref_mut(), &*images);
+        let mut follow = self.access_actions(ui, &access_requests, vh, parley.as_deref_mut(), &*images);
         if follow {
             out.edited = true;
         }
