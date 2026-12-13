@@ -256,8 +256,7 @@ fn the_controls_do_not_cover_the_diagram() {
         .iter()
         .position(|i| matches!(i.kind, markise_layout::ItemKind::Diagram { .. }))
         .unwrap();
-    let mut fonts = markise_layout::testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = markise_layout::testing::parley();
     let v = a.viewer().unwrap();
     let l = v.ed.view.layout(idx, &mut f, &markise_layout::block::NoImages);
     let row = l.diagram_controls.expect("a row reserved under the scene");

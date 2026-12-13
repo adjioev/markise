@@ -1,9 +1,8 @@
-//! ADR 0005 T3: kittest screenshots of the real app per shaper. The same document (headings, a
-//! wrapped paragraph with emphasis, lists and a quote) is drawn once through epaint galleys and
-//! once through the parley path's glyph atlas, rasterised in software, and compared row by row:
-//! both must draw the same text lines, each at the same distance from the previous one (within
-//! a point), with a similar amount of ink. The PNGs are written to `<target>/tmp/text_shots/`
-//! for a look by eye.
+//! ADR 0005 T3: kittest screenshots of the real app. A document (headings, a wrapped paragraph
+//! with emphasis, lists and a quote) is drawn through the glyph atlas, rasterised in software
+//! and checked row by row: every text line is drawn, in order, with ink. (Until T9 the lines
+//! were also compared with the epaint path's.) The PNGs are written to
+//! `<target>/tmp/text_shots/` for a look by eye.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::TextureId;
 use egui_kittest::{Harness, TestRenderer};
-use markise_ui_egui::{AppOptions, MarkiseApp, TextBackend};
+use markise_ui_egui::{AppOptions, MarkiseApp};
 
 use crate::common;
 
@@ -52,11 +51,10 @@ impl TestRenderer for SoftRenderer {
     }
 }
 
-/// How a screenshot is taken: text backend and whether the app may use system fonts (off:
-/// egui's bundled fonts only, the same on every platform).
+/// How a screenshot is taken: whether the app may use system fonts (off: egui's bundled fonts
+/// only, the same on every platform).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShotSetup {
-    pub backend: TextBackend,
     pub system_fonts: bool,
 }
 
@@ -66,7 +64,6 @@ fn app(setup: ShotSetup, doc: &str, textures: &Textures, dir: &tempfile::TempDir
     std::fs::write(&path, doc).unwrap();
     let app = MarkiseApp::new(AppOptions {
         open: vec![path],
-        text_backend: setup.backend,
         system_fonts: setup.system_fonts,
         ..common::no_watch()
     });
@@ -122,12 +119,6 @@ struct Band {
     ink: f32,
 }
 
-impl Band {
-    fn center(&self) -> f32 {
-        (self.top + self.bottom) as f32 * 0.5
-    }
-}
-
 /// Bands of rows whose ink exceeds a pixel's worth, merging gaps of up to two rows.
 fn bands(ink: &[f32]) -> Vec<Band> {
     let mut out: Vec<Band> = Vec::new();
@@ -156,14 +147,6 @@ pub(crate) fn out_dir() -> PathBuf {
     dir
 }
 
-fn render(backend: TextBackend) -> (Raster, Harness<'static, MarkiseApp>) {
-    let setup = ShotSetup {
-        backend,
-        system_fonts: false,
-    };
-    render_doc(setup, DOC, &format!("{backend:?}.png").to_lowercase())
-}
-
 /// `doc` drawn as `setup` says, saved as `name` in [`out_dir`].
 pub(crate) fn render_doc(setup: ShotSetup, doc: &str, name: &str) -> (Raster, Harness<'static, MarkiseApp>) {
     let textures = Textures::default();
@@ -175,36 +158,19 @@ pub(crate) fn render_doc(setup: ShotSetup, doc: &str, name: &str) -> (Raster, Ha
 }
 
 #[test]
-fn both_shapers_draw_the_same_lines_with_similar_ink_t3() {
-    let (epaint, _) = render(TextBackend::Epaint);
-    let (parley, h) = render(TextBackend::Parley);
-    let stats = h.state().glyph_atlas_stats().expect("parley path");
+fn document_lines_are_drawn_through_the_glyph_atlas_t3() {
+    let setup = ShotSetup { system_fonts: false };
+    let (shot, h) = render_doc(setup, DOC, "document.png");
+    let stats = h.state().glyph_atlas_stats();
     assert!(stats.glyphs > 20 && stats.mono_pages >= 1, "{stats:?}");
-    let (a, b) = (bands(&row_ink(&epaint)), bands(&row_ink(&parley)));
-    let report = format!("epaint {a:?}\nparley {b:?}");
-    assert!(a.len() >= 10, "too few lines drawn:\n{report}");
-    assert_eq!(a.len(), b.len(), "line count differs:\n{report}");
-    // the first line within a point; then every line pitch (distance to the previous line)
-    // within a point: a row that mixes fonts may be a pixel or two taller on the parley path,
-    // whose line box follows CSS (the tallest ascent plus the tallest descent), and that offset
-    // must not fail every later line
-    assert!(
-        (a[0].center() - b[0].center()).abs() <= PPP,
-        "first line moved:\n{report}"
-    );
-    for i in 1..a.len() {
-        let pitch = |bands: &[Band]| bands[i].center() - bands[i - 1].center();
-        assert!(
-            (pitch(&a) - pitch(&b)).abs() <= PPP,
-            "line {i} pitch differs:\n{report}"
-        );
+    let lines = bands(&row_ink(&shot));
+    let report = format!("{lines:?}");
+    // 13 text lines and rules; the wrapped paragraph is two
+    assert!(lines.len() >= 10, "too few lines drawn:\n{report}");
+    for w in lines.windows(2) {
+        assert!(w[1].top > w[0].bottom, "lines overlap:\n{report}");
     }
-    for (x, y) in a.iter().zip(&b) {
-        // ink within a third of the other path's
-        let ratio = y.ink / x.ink;
-        assert!(
-            (0.75..=1.33).contains(&ratio),
-            "ink ratio {ratio:.2} at {x:?} / {y:?}:\n{report}"
-        );
+    for l in &lines {
+        assert!(l.ink > 20.0, "a line with hardly any ink {l:?}:\n{report}");
     }
 }

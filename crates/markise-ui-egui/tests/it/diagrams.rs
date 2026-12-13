@@ -50,8 +50,7 @@ fn rendered(a: &mut MarkiseApp) -> bool {
         .position(|i| matches!(i.kind, markise_layout::ItemKind::Diagram { .. }))
         .unwrap();
     let v = a.viewer().unwrap();
-    let mut fonts = markise_layout::testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = markise_layout::testing::parley();
     let l = v.ed.view.layout(idx, &mut f, &markise_layout::block::NoImages);
     l.prims.iter().any(|p| matches!(p, Prim::Path { .. }))
 }

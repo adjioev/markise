@@ -517,7 +517,7 @@ impl MarkiseApp {
         }
         let theme = &self.theme;
         let images = &mut self.images;
-        let mut parley = self.parley.as_mut();
+        let parley = &mut self.parley;
         let font_gen = self.font_gen;
         let look = crate::dialog::Look::get(ctx);
         let id = egui::Id::unique("markise-full-view");
@@ -572,9 +572,7 @@ impl MarkiseApp {
                         let laid = match layout {
                             Some((k, l)) if *k == key => l.clone(),
                             _ => {
-                                let l = Arc::new(with_shaper(ctx, parley.as_deref_mut(), |sh| {
-                                    diagram_scene_layout(sh, theme, sc, scale)
-                                }));
+                                let l = Arc::new(with_shaper(parley, |sh| diagram_scene_layout(sh, theme, sc, scale)));
                                 *layout = Some((key, l.clone()));
                                 *layouts += 1;
                                 l

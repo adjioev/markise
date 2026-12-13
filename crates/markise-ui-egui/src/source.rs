@@ -172,7 +172,7 @@ impl SourceEditor {
         ui: &mut Ui,
         viewer: &mut DocViewer,
         theme: &Theme,
-        mut parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         prefs: &SourceSettings,
         editable: bool,
     ) -> SourceOutput {
@@ -314,7 +314,7 @@ impl SourceEditor {
             let events = ui.input(|i| i.events.clone());
             let keymap = viewer.keymap().clone();
             let platform = viewer.platform();
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            with_shaper(parley, |sh| {
                 for e in events {
                     follow |= self.handle_event(e, viewer, &keymap, platform, sh, editable, vh);
                 }
@@ -356,7 +356,7 @@ impl SourceEditor {
             };
             self.last_press = Some((now, pt, count));
             let cp = to_content(pt, viewer);
-            if let Some(pos) = with_shaper(&ctx, parley.as_deref_mut(), |sh| viewer.ed.source_hit(cp, sh)) {
+            if let Some(pos) = with_shaper(parley, |sh| viewer.ed.source_hit(cp, sh)) {
                 let unit = match count {
                     2 => Unit::Word,
                     3 => Unit::Line,
@@ -397,7 +397,7 @@ impl SourceEditor {
                         ctx.request_repaint();
                     }
                     let cp = to_content(pt, viewer);
-                    if let Some(pos) = with_shaper(&ctx, parley.as_deref_mut(), |sh| viewer.ed.source_hit(cp, sh)) {
+                    if let Some(pos) = with_shaper(parley, |sh| viewer.ed.source_hit(cp, sh)) {
                         let r = self.unit_range(viewer, pos, unit);
                         let sel = if pos.offset < anchor.start {
                             Selection::range(anchor.end, if unit == Unit::Char { pos.offset } else { r.start })
@@ -415,9 +415,7 @@ impl SourceEditor {
         }
 
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
-                viewer.ed.source_scroll_to_caret(vh, sh)
-            });
+            with_shaper(parley, |sh| viewer.ed.source_scroll_to_caret(vh, sh));
         }
         out.edited = viewer.ed.session.revision().counter != rev0;
         out.moved = out.edited || viewer.ed.source.as_ref().map(|p| p.sel.clone()) != sel0;
@@ -431,16 +429,14 @@ impl SourceEditor {
             self.smooth.follow(a, false);
         }
         self.smooth.follow_x(self.hscroll, false);
-        let mut visible = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
-            viewer.ed.source_frame(vh, vh * 0.5, sh)
-        });
+        let mut visible = with_shaper(parley, |sh| viewer.ed.source_frame(vh, vh * 0.5, sh));
         // (layout moves the anchor on once estimated heights become real)
         if let Some(a) = source_anchor(viewer) {
             self.smooth.follow(a, true);
         }
         self.smooth.follow_x(self.hscroll, true);
         out.laid_out = viewer.ed.source.as_ref().map_or(0, |p| p.view.laid_out.len());
-        let (caret_rect, line_rect) = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+        let (caret_rect, line_rect) = with_shaper(parley, |sh| {
             (viewer.ed.source_caret_rect(sh), viewer.ed.source_line_rect(sh))
         });
         let scroll_y64 = viewer.ed.source.as_ref().map_or(0.0, |p| p.view.scroll_y());
@@ -522,7 +518,7 @@ impl SourceEditor {
                 if pos.y > rect.bottom() || pos.y + ln.height < rect.top() {
                     continue;
                 }
-                paint_text_block(&tp, ui, &ln.text, pos, parley.as_deref_mut());
+                paint_text_block(&tp, ui, &ln.text, pos, parley);
             }
         }
         // SE-2: spaces and tabs only with "Show Whitespace"; the hard-break mark always (faint)

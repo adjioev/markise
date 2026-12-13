@@ -368,7 +368,7 @@ fn a_card_insets_its_content() {
     use markise_layout::block::NoImages;
     let mut t = T::at("outs‸ide\n\n:::note\n\ninside\n\n:::\n");
     let x = |t: &mut T| {
-        let mut f = t.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut t.fonts;
         t.ed.caret_rect(&mut f, &NoImages).unwrap().min.x
     };
     let a = x(&mut t);
@@ -480,7 +480,7 @@ fn card_frames_run_through_virtual_paragraphs() {
         let i = (0..m.items.len())
             .rfind(|&i| m.item_start(i) <= at)
             .expect("an item at the caret");
-        let mut f = t.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut t.fonts;
         let l = t.ed.view.layout(i, &mut f, &NoImages);
         let vc = l.virtual_caret.expect("the virtual paragraph is laid out");
         let v: Vec<(f32, f32)> = l

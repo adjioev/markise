@@ -7,7 +7,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use epaint::text::Fonts;
 use markise_doc::{DocPos, DocumentFormat, Params, Selection};
 use markise_engine::editor::{EditorSession, EditorView, HistoryLimits, ManualClock};
 use markise_layout::source::{SourceParams, SourceView};
@@ -17,7 +16,7 @@ use markise_theme::Theme;
 
 struct S {
     ed: EditorView,
-    fonts: Fonts,
+    fonts: markise_layout::ParleyShaper,
     clock: ManualClock,
 }
 
@@ -32,7 +31,7 @@ impl S {
         ed.open_source(SourceParams::default(), 500.0, 1.0);
         let mut s = S {
             ed,
-            fonts: testing::fonts(),
+            fonts: testing::parley(),
             clock,
         };
         s.frame();
@@ -40,7 +39,7 @@ impl S {
     }
 
     fn frame(&mut self) {
-        let mut f = self.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut self.fonts;
         self.ed.source_frame(600.0, 300.0, &mut f);
     }
 
@@ -50,7 +49,7 @@ impl S {
 
     fn run_p(&mut self, id: &str, p: Params) {
         {
-            let mut f = self.fonts.with_pixels_per_point(1.0);
+            let mut f = &mut self.fonts;
             let r = self.ed.source_execute(id, &p, &mut f, 600.0);
             if let Err(e) = r {
                 assert!(
@@ -211,7 +210,7 @@ fn tab_indents_lines_and_inserts_the_indent_unit() {
 fn format_commands_are_disabled_in_the_source_pane() {
     let mut s = S::new("word\n");
     s.ed.source_set_selection(Selection::range(0, 4));
-    let mut f = s.fonts.with_pixels_per_point(1.0);
+    let mut f = &mut s.fonts;
     let r = s.ed.source_execute("format.strong", &Params::new(), &mut f, 600.0);
     assert!(r.is_err());
     assert_eq!(s.ed.session.text(), "word\n");

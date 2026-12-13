@@ -124,11 +124,7 @@ mod tests {
         // the live view pairs the tags into key caps: the chords show, the tags do not
         let shown = markise_layout::testing::Shown::new(std::sync::Arc::new(markise_md::parse(TEXT)));
         let mut view = shown.view(markise_theme::Theme::light(), 900.0, 1.0);
-        let mut fonts = egui::epaint::text::Fonts::new(
-            markise_layout::testing::text_options(),
-            crate::fonts::definitions(false),
-        );
-        let mut sh = fonts.with_pixels_per_point(1.0);
+        let mut sh = markise_layout::ParleyShaper::from_font_definitions(&crate::fonts::definitions(false));
         let text: String = view
             .frame(100_000.0, 0.0, &mut sh, &markise_layout::block::NoImages)
             .iter()

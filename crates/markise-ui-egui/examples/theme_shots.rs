@@ -10,7 +10,7 @@
 //!
 //! `MARKISE_SHOT_FONTS=<dir>`: font files the built-in themes reference by `@font-face` but do
 //! not ship are copied from `<dir>` (by file name) into the extracted themes first, so the
-//! shots show the themes with their own fonts (ADR 0005 T4 gate; with `MARKISE_TEXT=parley`).
+//! shots show the themes with their own fonts (ADR 0005 T4 gate).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -202,8 +202,6 @@ fn shoot_with(doc: &Path, config: &Path, sel: Selection, appearance: Appearance,
     let mut app = MarkiseApp::new(AppOptions {
         open: vec![doc.to_path_buf()],
         system_fonts: true,
-        // `MARKISE_TEXT=parley`: shots of the parley text path (ADR 0005 T2)
-        text_backend: markise_ui_egui::TextBackend::from_env(),
         config: ConfigDir::Dir(config.to_path_buf()),
         // `==mark==` on, so the theme's highlight style is visible; diagrams on (ADR 0009)
         parse: markise_md::ParseOptions {
@@ -293,7 +291,7 @@ fn shoot_with(doc: &Path, config: &Path, sel: Selection, appearance: Appearance,
         std::thread::sleep(Duration::from_millis(15));
     }
     println!("{} ({:?}) -> {}", app.theme().name, appearance, out.display());
-    let skipped = ctx.fonts_mut(|f| markise_layout::block::undrawable_generated(app.theme(), f));
+    let skipped = app.undrawable_generated();
     if !skipped.is_empty() {
         println!("  generated content not drawn: {skipped:?}");
     }

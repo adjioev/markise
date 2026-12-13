@@ -388,3 +388,22 @@ pub trait TextShaper {
         0
     }
 }
+
+/// A borrowed shaper shapes like the shaper itself (tests and tools hold one by `&mut`).
+impl<T: TextShaper + ?Sized> TextShaper for &mut T {
+    fn shape(&mut self, text: &StyledText, width: Option<f32>) -> Arc<dyn TextBlock> {
+        (**self).shape(text, width)
+    }
+
+    fn has_glyphs(&mut self, style: &TextStyle, s: &str) -> bool {
+        (**self).has_glyphs(style, s)
+    }
+
+    fn lacks_glyphs(&mut self, block: &dyn TextBlock) -> bool {
+        (**self).lacks_glyphs(block)
+    }
+
+    fn generation(&self) -> u64 {
+        (**self).generation()
+    }
+}

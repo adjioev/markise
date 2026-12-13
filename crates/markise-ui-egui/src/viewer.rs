@@ -620,7 +620,7 @@ impl DocViewer {
     pub fn run(
         &mut self,
         ctx: &egui::Context,
-        parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         id: &str,
         params: &Params,
     ) -> Result<(), markise_engine::editor::command::CommandError> {
@@ -642,7 +642,7 @@ impl DocViewer {
             ));
         }
         let images = markise_layout::block::NoImages;
-        let r = with_shaper(ctx, parley, |sh| self.ed.execute(id, params, sh, &images, 600.0));
+        let r = with_shaper(parley, |sh| self.ed.execute(id, params, sh, &images, 600.0));
         self.ed.refresh_focus();
         self.blink_from = ctx.input(|i| i.time);
         if id == "review.addComment" {
@@ -659,7 +659,7 @@ impl DocViewer {
         ui: &mut Ui,
         images: &mut TextureStore,
         theme: &Theme,
-        mut parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         editable: bool,
     ) -> ViewerOutput {
         let mut out = ViewerOutput::default();
@@ -836,7 +836,7 @@ impl DocViewer {
         }
 
         // ---- input: accessibility actions (a screen reader moving the caret, scrolling)
-        let mut follow = self.access_actions(ui, &access_requests, vh, parley.as_deref_mut(), &*images);
+        let mut follow = self.access_actions(&access_requests, vh, parley, &*images);
         if follow {
             out.edited = true;
         }
@@ -844,7 +844,7 @@ impl DocViewer {
         if focused {
             let events = ui.input(|i| i.events.clone());
             let mut ran = false;
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            with_shaper(parley, |sh| {
                 if let Some(t) = self.typed_for_library.take()
                     && editable
                 {
@@ -962,7 +962,7 @@ impl DocViewer {
                 self.view_press = target.map(|d| (d, p));
                 self.last_press = None;
             }
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            with_shaper(parley, |sh| {
                 if on_target {
                     return;
                 }
@@ -1012,7 +1012,7 @@ impl DocViewer {
                         self.ed.view.scroll_by((p.y - rect.bottom()).min(40.0));
                         ctx.request_repaint();
                     }
-                    with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+                    with_shaper(parley, |sh| {
                         if let Some(pos) = self.hit_screen(p, rect.top(), sh, &*images) {
                             let (a, b) = self.unit_range(pos, d.unit, sh, &*images);
                             let (s0, s1) = d.anchor;
@@ -1055,9 +1055,7 @@ impl DocViewer {
             self.blink_from = now;
         }
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
-                self.ed.scroll_to_caret(vh, sh, &*images)
-            });
+            with_shaper(parley, |sh| self.ed.scroll_to_caret(vh, sh, &*images));
         }
 
         // keyboard scrolling, the scrollbar or a caret / find reveal in this frame took over
@@ -1068,13 +1066,8 @@ impl DocViewer {
         let visible = {
             let view = &mut self.ed.view;
             let imgs: &TextureStore = images;
-            match parley.as_deref_mut() {
-                Some(p) => {
-                    p.shaper.set_scale(ppp);
-                    view.frame(vh, vh * 0.5, &mut p.shaper, imgs)
-                }
-                None => ctx.fonts_mut(|f| view.frame(vh, vh * 0.5, f, imgs)),
-            }
+            parley.shaper.set_scale(ppp);
+            view.frame(vh, vh * 0.5, &mut parley.shaper, imgs)
         };
         // (layout moves the anchor on once estimated heights become real)
         self.smooth.follow(self.ed.view.source_anchor(), true);
@@ -1091,7 +1084,7 @@ impl DocViewer {
         if !searching_selection
             && (focused || editable)
             && self.ed.session.composition().is_none()
-            && with_shaper(&ctx, parley.as_deref_mut(), |sh| self.ed.fix_selection(sh, &*images))
+            && with_shaper(parley, |sh| self.ed.fix_selection(sh, &*images))
         {
             self.ed.refresh_focus();
             ctx.request_repaint();
@@ -1137,15 +1130,7 @@ impl DocViewer {
         }
         for v in &visible {
             let origin = pos2(left, rect.top() + v.y);
-            paint_layout(
-                &painter,
-                ui,
-                &v.layout,
-                origin,
-                images,
-                &mut requests,
-                parley.as_deref_mut(),
-            );
+            paint_layout(&painter, ui, &v.layout, origin, images, &mut requests, parley);
         }
         for src in requests {
             images.request(&ctx, &src);
@@ -1154,7 +1139,7 @@ impl DocViewer {
         {
             let imgs: &TextureStore = images;
             let mut sh = |f: &mut dyn FnMut(&mut dyn TextShaper, &dyn markise_layout::Images)| {
-                with_shaper(&ctx, parley.as_deref_mut(), |s| f(s, imgs))
+                with_shaper(parley, |s| f(s, imgs))
             };
             self.code_tools_ui(ui, &visible, rect, left, theme, focused, editable, &mut out, &mut sh);
             self.image_tools_ui(ui, &visible, rect, left, theme, imgs, &mut out);
@@ -1174,7 +1159,7 @@ impl DocViewer {
         if let Some((rev, matches, active)) = self.find_matches.clone()
             && rev == self.ed.session.revision().counter
         {
-            let rects = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            let rects = with_shaper(parley, |sh| {
                 let model = self.ed.view.model().clone();
                 let mut out = Vec::new();
                 for v in &visible {
@@ -1215,7 +1200,7 @@ impl DocViewer {
             let range = sel.range();
             let fill = color(theme.chrome.selection_bg).gamma_multiply(0.55);
             // rectangles first: painting inside `fonts_mut` would deadlock on the context lock
-            let rects = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            let rects = with_shaper(parley, |sh| {
                 let model = self.ed.view.model().clone();
                 let mut out = Vec::new();
                 for v in &visible {
@@ -1238,8 +1223,8 @@ impl DocViewer {
         if focused {
             let since = now - self.blink_from;
             let on = since >= BLINK_FOR || ((since / BLINK_HALF) as u64).is_multiple_of(2);
-            let preedit = self.preedit_overlay(&ctx, parley.as_deref_mut(), &*images);
-            let caret = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            let preedit = self.preedit_overlay(parley, &*images);
+            let caret = with_shaper(parley, |sh| {
                 self.ed
                     .preedit_caret_rect(sh, &*images)
                     .or_else(|| self.ed.caret_rect(sh, &*images))
@@ -1253,7 +1238,7 @@ impl DocViewer {
                 let r = match &preedit {
                     Some(block) => {
                         self.access.overlay = Some((block.clone(), pos2(r.center().x, r.top())));
-                        self.paint_preedit_overlay(&painter, ui, block, r, theme, parley.as_deref_mut())
+                        self.paint_preedit_overlay(&painter, ui, block, r, theme, parley)
                     }
                     None => r,
                 };
@@ -1289,7 +1274,7 @@ impl DocViewer {
             visible: &visible,
             editable,
         };
-        self.publish_access(ui, &frame, parley.as_deref_mut(), &*images);
+        self.publish_access(ui, &frame, parley, &*images);
         // the I-beam only while the pointer is over the surface itself (not over the sidebar,
         // the toolbar or a window on top of it: `hovered` honours layers; issue #36)
         if resp.hovered() && !self.pointer_on_block_handle {
@@ -1380,8 +1365,7 @@ impl DocViewer {
     /// surface): where dropped files are inserted.
     pub fn offset_at_screen(
         &mut self,
-        ctx: &egui::Context,
-        parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         images: &dyn markise_layout::Images,
         p: Pos2,
     ) -> Option<usize> {
@@ -1390,7 +1374,7 @@ impl DocViewer {
             return None;
         }
         let top = self.last_top;
-        with_shaper(ctx, parley, |sh| self.hit_screen(p, top, sh, images)).map(|d| d.offset)
+        with_shaper(parley, |sh| self.hit_screen(p, top, sh, images)).map(|d| d.offset)
     }
 
     /// The front-matter toggle or a Cmd/Ctrl-clicked link is under `p` (the press is not a
@@ -1851,7 +1835,7 @@ impl DocViewer {
         ui: &mut Ui,
         resp: &egui::Response,
         rect: Rect,
-        mut parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         images: &TextureStore,
         out: &mut ViewerOutput,
     ) {
@@ -1859,9 +1843,7 @@ impl DocViewer {
         if resp.secondary_clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
-            let pos = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
-                self.hit_screen(p, rect.top(), sh, images)
-            });
+            let pos = with_shaper(parley, |sh| self.hit_screen(p, rect.top(), sh, images));
             if let Some(pos) = pos {
                 let sel = self.ed.session.selection().primary();
                 let r = sel.range();
@@ -1952,7 +1934,7 @@ impl DocViewer {
             let idle = self.drag.is_none() && !ui.input(|i| i.pointer.any_down());
             let found = match pointer {
                 Some(p) if idle && resp.hovered() => {
-                    let pos = with_shaper(&ctx, parley, |sh| self.hit_screen(p, rect.top(), sh, images));
+                    let pos = with_shaper(parley, |sh| self.hit_screen(p, rect.top(), sh, images));
                     pos.and_then(|pos| self.suggestion_at(pos.offset)).map(|m| (m, p))
                 }
                 _ => None,
@@ -2101,8 +2083,7 @@ impl DocViewer {
     /// paragraph, table cell or the virtual paragraph).
     fn preedit_overlay(
         &mut self,
-        ctx: &egui::Context,
-        parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         images: &dyn markise_layout::Images,
     ) -> Option<Arc<dyn markise_layout::TextBlock>> {
         let preedit = self.ed.session.composition()?.preedit.clone();
@@ -2110,7 +2091,7 @@ impl DocViewer {
             return None;
         }
         let theme = self.ed.view.theme().clone();
-        with_shaper(ctx, parley, |sh| {
+        with_shaper(parley, |sh| {
             if self.ed.preedit_caret_rect(sh, images).is_some() {
                 return None;
             }
@@ -2134,7 +2115,7 @@ impl DocViewer {
         block: &Arc<dyn markise_layout::TextBlock>,
         at: Rect,
         theme: &Theme,
-        parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
     ) -> Rect {
         let origin = pos2(at.center().x, at.top());
         let caret = block.caret_rect(markise_layout::text::LocalPos::down(self.preedit_caret_byte()));
@@ -2292,16 +2273,9 @@ pub(crate) fn loaded_image(images: &dyn markise_layout::Images, src: &str) -> Op
     }
 }
 
-/// Runs `f` with the text shaper of the active backend.
-pub(crate) fn with_shaper<R>(
-    ctx: &egui::Context,
-    parley: Option<&mut ParleyText>,
-    f: impl FnOnce(&mut dyn TextShaper) -> R,
-) -> R {
-    match parley {
-        Some(p) => f(&mut p.shaper),
-        None => ctx.fonts_mut(|fonts| f(fonts)),
-    }
+/// Runs `f` with the document text's shaper.
+pub(crate) fn with_shaper<R>(parley: &mut ParleyText, f: impl FnOnce(&mut dyn TextShaper) -> R) -> R {
+    f(&mut parley.shaper)
 }
 
 /// The engine keymap's chord of an egui key press.
@@ -2563,21 +2537,16 @@ fn paint_dashed(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke, d: f32, g
     }
 }
 
-/// Paints one shaped text block (epaint galley or parley block) with its anchor at `pos`.
+/// Paints one shaped text block with its anchor at `pos`.
 pub(crate) fn paint_text_block(
     painter: &egui::Painter,
     ui: &Ui,
     text: &Arc<dyn markise_layout::TextBlock>,
     pos: Pos2,
-    parley: Option<&mut ParleyText>,
+    parley: &mut ParleyText,
 ) {
-    if let Some(galley) = text.galley() {
-        // Re-request the galley: egui's galley cache returns the same Arc while the font atlas
-        // is unchanged, and a freshly rasterised one after an atlas rebuild.
-        let g = painter.layout_job((*galley.job).clone());
-        painter.galley(pos, g, Color32::PLACEHOLDER);
-    } else if let (Some(block), Some(p)) = (text.as_any().downcast_ref::<ParleyBlock>(), parley) {
-        p.paint(ui.ctx(), painter, block, pos);
+    if let Some(block) = text.as_any().downcast_ref::<ParleyBlock>() {
+        parley.paint(ui.ctx(), painter, block, pos);
     }
 }
 
@@ -2588,7 +2557,7 @@ pub(crate) fn paint_layout(
     origin: Pos2,
     images: &mut TextureStore,
     requests: &mut Vec<String>,
-    mut parley: Option<&mut ParleyText>,
+    parley: &mut ParleyText,
 ) {
     let off = origin.to_vec2();
     let clip_rect = painter.clip_rect();
@@ -2600,7 +2569,7 @@ pub(crate) fn paint_layout(
                 if !r.intersects(clip_rect) {
                     continue;
                 }
-                paint_text_block(painter, ui, text, *pos + off, parley.as_deref_mut());
+                paint_text_block(painter, ui, text, *pos + off, parley);
             }
             Prim::Rect {
                 rect,

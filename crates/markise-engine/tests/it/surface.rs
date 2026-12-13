@@ -5,7 +5,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use epaint::text::Fonts;
 use markise_doc::{DocPos, DocumentFormat, FormatDoc, Params, Selection};
 use markise_engine::editor::{EditorSession, EditorView, HistoryLimits, ManualClock, TxKind};
 use markise_layout::block::NoImages;
@@ -15,7 +14,7 @@ use markise_theme::Theme;
 
 struct T {
     ed: EditorView,
-    fonts: Fonts,
+    fonts: markise_layout::ParleyShaper,
     clock: ManualClock,
 }
 
@@ -28,7 +27,7 @@ impl T {
         let view = View::new(session.doc_arc().clone(), model, Theme::light(), 600.0, 1.0);
         let mut t = T {
             ed: EditorView::new(session, view, None),
-            fonts: testing::fonts(),
+            fonts: testing::parley(),
             clock,
         };
         t.frame();
@@ -37,7 +36,7 @@ impl T {
 
     fn frame(&mut self) {
         self.ed.refresh_focus();
-        let mut f = self.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut self.fonts;
         self.ed.view.frame(800.0, 400.0, &mut f, &NoImages);
     }
 
@@ -47,7 +46,7 @@ impl T {
 
     fn run_p(&mut self, id: &str, p: Params) {
         {
-            let mut f = self.fonts.with_pixels_per_point(1.0);
+            let mut f = &mut self.fonts;
             let r = self.ed.execute(id, &p, &mut f, &NoImages, 800.0);
             if let Err(e) = r {
                 assert!(
@@ -406,7 +405,7 @@ fn typing_edits_the_shared_document_in_place() {
 fn click_hit_testing_maps_points_to_source_offsets() {
     let mut t = T::new("first paragraph\n\nsecond **bold** paragraph");
     let vis = {
-        let mut f = t.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut t.fonts;
         t.ed.view.frame(800.0, 400.0, &mut f, &NoImages)
     };
     let second = &vis[1];
@@ -416,7 +415,7 @@ fn click_hit_testing_maps_points_to_source_offsets() {
     });
     let r = r.unwrap();
     let len = t.ed.session.text().len();
-    let mut f = t.fonts.with_pixels_per_point(1.0);
+    let mut f = &mut t.fonts;
     let mut g = t.ed.geometry(&mut f, &NoImages);
     // far left of the second paragraph → its first stop; far right → its end
     let p = g.hit(1, epaint::pos2(r.min.x - 50.0, r.center().y)).unwrap();
@@ -534,7 +533,7 @@ fn pointer_hits_land_on_grapheme_stops() {
     let src = "a\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}b\u{1F1E9}\u{1F1EA}c e\u{301}x";
     let mut t = T::new(src);
     let stops: Vec<usize> = src.grapheme_indices(true).map(|(i, _)| i).chain([src.len()]).collect();
-    let mut f = t.fonts.with_pixels_per_point(1.0);
+    let mut f = &mut t.fonts;
     let mut g = t.ed.geometry(&mut f, &NoImages);
     let (_, r) = g.caret_rect(DocPos::new(0)).unwrap();
     let mut seen = std::collections::BTreeSet::new();
@@ -627,13 +626,13 @@ fn selection_moves_to_a_stop_when_its_stops_disappear() {
     t.ed.edit(|s| s.set_selection(Selection::caret(6)));
     t.frame();
     {
-        let mut f = t.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut t.fonts;
         assert!(!t.ed.fix_selection(&mut f, &NoImages), "a stop while expanded");
     }
     t.ed.view.toggle_expanded(0); // collapsed: no stops in the block any more
     t.frame();
     let changed = {
-        let mut f = t.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut t.fonts;
         t.ed.fix_selection(&mut f, &NoImages)
     };
     assert!(changed);
@@ -642,7 +641,7 @@ fn selection_moves_to_a_stop_when_its_stops_disappear() {
         src.len() - 4,
         "the first stop after the block (`body`)"
     );
-    let mut f = t.fonts.with_pixels_per_point(1.0);
+    let mut f = &mut t.fonts;
     assert!(!t.ed.fix_selection(&mut f, &NoImages), "stable");
 }
 

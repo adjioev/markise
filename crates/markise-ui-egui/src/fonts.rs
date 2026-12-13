@@ -751,10 +751,8 @@ pub struct FontRequest {
     pub sidebar: Vec<String>,
     pub locals: Vec<(String, String)>,
     pub scripts: std::collections::BTreeMap<String, String>,
-    /// The theme's `@font-face` rules (loaded only for the parley path).
+    /// The theme's `@font-face` rules (loaded for the document text's font plan).
     pub faces: Vec<FontFace>,
-    /// Also build the parley path's font plan ([`ResolvedFonts::parley`], ADR 0005 T4).
-    pub parley: bool,
 }
 
 impl FontRequest {
@@ -777,7 +775,6 @@ impl FontRequest {
             locals,
             scripts: Default::default(),
             faces: theme.fonts.faces.clone(),
-            parley: false,
         }
     }
 
@@ -806,7 +803,7 @@ pub struct ResolvedFonts {
     pub chosen: Vec<(&'static str, Vec<String>)>,
     /// Stack names that are not installed (or are `@font-face` files, not loaded yet).
     pub missing: Vec<String>,
-    /// Theme fonts of the parley path (empty unless [`FontRequest::parley`]).
+    /// Theme fonts of the document text (parley, ADR 0005 T4).
     pub parley: ParleyFontPlan,
 }
 
@@ -955,9 +952,7 @@ pub fn resolve_with(req: &FontRequest, idx: &SystemFonts) -> ResolvedFonts {
         mono: mono.unwrap_or_default(),
         sidebar,
     };
-    if req.parley {
-        out.parley = parley_plan(req, idx, &mut out.missing);
-    }
+    out.parley = parley_plan(req, idx, &mut out.missing);
     out
 }
 
@@ -1104,7 +1099,7 @@ pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
         resolve_with(req, SystemFonts::global())
     };
     r.defaults = load_defaults(fallback);
-    if req.parley && fallback {
+    if fallback {
         add_script_fallbacks(&mut r.parley, SystemFonts::global());
     }
     r
@@ -1271,10 +1266,28 @@ mod tests {
         out.into_iter().collect()
     }
 
+    /// Characters of `text` the document's parley shaper cannot draw in `role`.
+    fn missing_in_document(
+        sh: &mut markise_layout::ParleyShaper,
+        role: markise_layout::FontRole,
+        text: &str,
+    ) -> String {
+        use markise_layout::TextShaper;
+        let style = markise_layout::TextStyle::new(14.0, 20.0, role, egui::Color32::BLACK);
+        let mut buf = [0u8; 4];
+        let mut out: Vec<char> = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control() && !sh.has_glyphs(&style, c.encode_utf8(&mut buf)))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out.into_iter().collect()
+    }
+
     /// Issue #131: with only the bundled fonts (no system font installed — the worst case on
     /// any platform), every character of the welcome tutorial and of the ⌘? cheat sheet (both
     /// platforms; labels, chords, group titles) and every macOS menu shortcut hint has a glyph,
-    /// in the document's families (body, bold, headings, source view) and in egui's UI fonts.
+    /// in the document's roles (body, bold, headings, source view; parley) and in egui's UI fonts.
     #[test]
     fn tutorial_cheat_sheet_and_menu_hints_have_no_missing_glyphs() {
         use markise_engine::editor::command::Registry;
@@ -1297,21 +1310,13 @@ mod tests {
             }
         }
         text.extend(markise_text::keys::SYMBOLS);
+        let mut doc = markise_layout::ParleyShaper::from_font_definitions(&for_parley(&definitions(false), false));
+        for role in markise_layout::FontRole::ALL {
+            assert_eq!(missing_in_document(&mut doc, role, &text), "", "{role:?}");
+        }
         let mut fonts = egui::epaint::text::Fonts::new(Default::default(), definitions(false));
-        let families = [
-            markise_layout::FAMILY_BODY,
-            markise_layout::FAMILY_BOLD,
-            markise_layout::FAMILY_HEADING,
-            markise_layout::FAMILY_HEADING_BOLD,
-            markise_layout::FAMILY_MONO,
-            markise_layout::FAMILY_MONO_BOLD,
-        ]
-        .map(|n| FontFamily::Name(n.into()));
-        for fam in families
-            .iter()
-            .chain(&[FontFamily::Proportional, FontFamily::Monospace])
-        {
-            assert_eq!(missing(&mut fonts, fam, &text), "", "{fam:?}");
+        for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+            assert_eq!(missing(&mut fonts, &fam, &text), "", "{fam:?}");
         }
         // the symbols come from the bundled face, not from emoji fonts
         let chars = fonts
@@ -1377,16 +1382,19 @@ mod tests {
             #[cfg(not(target_os = "macos"))]
             return;
         }
-        let mut fonts =
-            egui::epaint::text::Fonts::new(Default::default(), definitions_with(&defaults, &FontSet::default()));
+        let defs = definitions_with(&defaults, &FontSet::default());
+        let mut fonts = egui::epaint::text::Fonts::new(Default::default(), defs.clone());
         for fam in [
             FontFamily::Name(markise_layout::FAMILY_SIDEBAR.into()),
-            FontFamily::Name(markise_layout::FAMILY_HEADING_BOLD.into()),
-            FontFamily::Name(markise_layout::FAMILY_BODY.into()),
             FontFamily::Proportional,
             FontFamily::Monospace,
         ] {
             assert_eq!(missing(&mut fonts, &fam, "🧪 Lab 🧠 🫠"), "", "{fam:?}");
+        }
+        // the document's text (parley)
+        let mut doc = markise_layout::ParleyShaper::from_font_definitions(&for_parley(&defs, false));
+        for role in [markise_layout::FontRole::HeadingBold, markise_layout::FontRole::Body] {
+            assert_eq!(missing_in_document(&mut doc, role, "🧪 Lab 🧠 🫠"), "", "{role:?}");
         }
         // egui's own fonts alone lack it: this is what the platform's face is for
         let mut bundled = egui::epaint::text::Fonts::new(Default::default(), definitions(false));
@@ -1534,8 +1542,7 @@ mod tests {
         std::fs::write(theme_dir.path().join("t.css"), css).unwrap();
         let path = theme_dir.path().join("t.css");
         let imported = markise_theme::import_theme_file(&path, &Default::default()).unwrap();
-        let mut req = FontRequest::of(imported.variant(false));
-        req.parley = true;
+        let req = FontRequest::of(imported.variant(false));
         let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
         let r = resolve_with(&req, &idx);
         let plan = &r.parley;
@@ -1548,9 +1555,6 @@ mod tests {
         assert_eq!(plan.installed[0].faces.len(), 2, "regular and bold");
         let heading = plan.heading.as_ref().expect("heading stack");
         assert_eq!(heading[0], PlanEntry::Theme("Heavy".into()));
-        // without the parley flag no theme face is read
-        req.parley = false;
-        assert!(resolve_with(&req, &idx).parley.is_empty());
     }
 
     /// ADR 0005 T6: the parley path's per-script fallback loads the first installed family of

@@ -68,7 +68,7 @@ fn report(name: &str, mut v: Vec<Duration>) -> Duration {
 }
 
 fn run(label: &str, text: String) -> Duration {
-    let mut fonts = testing::fonts();
+    let mut fonts = testing::parley_at(2.0);
     let format: Arc<dyn DocumentFormat> = Arc::new(MarkdownFormat::default());
     let t = Instant::now();
     let mut ed = EditorView::open(format, text, Theme::light(), 700.0);
@@ -78,7 +78,7 @@ fn run(label: &str, text: String) -> Duration {
     );
     let at = caret_near(ed.session.text(), 0.5);
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         ed.set_caret(DocPos::new(at), false);
         ed.refresh_focus();
         ed.scroll_to_caret(VH, &mut f, &NoImages);
@@ -144,7 +144,7 @@ fn run(label: &str, text: String) -> Duration {
     let mut all = Vec::new();
     let mut cpu = Vec::new();
     for (kind, id, p) in &script {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let c0 = thread_cpu();
         let t0 = Instant::now();
         let _ = ed.execute(id, p, &mut f, &NoImages, VH);

@@ -14,7 +14,6 @@ use markise_layout::block::FontSet;
 use markise_layout::text::{FontRole, ParleyBlock, ParleyFontPlan, StyledText, TextStyle};
 use markise_layout::{TextBlock, TextShaper};
 use markise_text::GlyphRun;
-use markise_ui_egui::TextBackend;
 use markise_ui_egui::fonts::{DefaultFaces, definitions_with, load_defaults};
 use markise_ui_egui::text_paint::ParleyText;
 use markise_ui_egui::text_paint::raster::{RasterLook, Rasterizer, is_color_glyph};
@@ -262,13 +261,10 @@ fn copy_out(name: &str) {
 fn platform_gate_screenshot_t5() {
     let want = expected();
     let name = format!("gate-{}.png", want.os);
-    let setup = ShotSetup {
-        backend: TextBackend::Parley,
-        system_fonts: true,
-    };
+    let setup = ShotSetup { system_fonts: true };
     let (shot, h) = render_doc(setup, GATE_DOC, &name);
     copy_out(&name);
-    let stats = h.state().glyph_atlas_stats().expect("parley path");
+    let stats = h.state().glyph_atlas_stats();
     let colourful = colourful_pixels(&shot);
     eprintln!(
         "platform gate [{}]: screenshot {name}: {stats:?}, {colourful} colour pixels",
