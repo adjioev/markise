@@ -189,6 +189,9 @@ impl SourceEditor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, color(theme.page_bg));
         let ctx = ui.ctx().clone();
+        // shape and rasterise for this display before any input or layout of the frame (the
+        // window may have moved to a display of another density)
+        parley.shaper.set_scale(ctx.pixels_per_point());
         let now = ctx.input(|i| i.time);
         let started = Instant::now();
         let vh = rect.height();

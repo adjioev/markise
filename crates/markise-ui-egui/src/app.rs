@@ -773,6 +773,11 @@ impl MarkiseApp {
         markise_layout::block::undrawable_generated(&self.theme, &mut self.parley.shaper)
     }
 
+    /// Pixels per point the document text is shaped and rasterised for (diagnostics, tests).
+    pub fn document_text_scale(&self) -> f32 {
+        self.parley.shaper.scale()
+    }
+
     /// Counters of the document text's glyph atlas.
     pub fn glyph_atlas_stats(&self) -> crate::text_paint::AtlasStats {
         self.parley.atlas.stats()
