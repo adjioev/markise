@@ -683,3 +683,61 @@ fn text_presentation_prefers_the_monochrome_emoji_face_t5() {
         "😀 (emoji presentation) stays colour"
     );
 }
+
+/// `n` words, every other one a decorated run (Source mode: inline code and marks).
+fn decorated_runs(words: &str) -> StyledText {
+    let mut t = StyledText::default();
+    for (i, w) in words.split(' ').enumerate() {
+        let mut st = style();
+        if i % 2 == 1 {
+            st.background = Color32::YELLOW;
+            st.underline = true;
+        }
+        t.append(w, 0.0, st.clone());
+        t.append(" ", 0.0, style());
+    }
+    t
+}
+
+/// Codex P2 on PR #282: decorations were rebuilt every frame, each decorated run walking every
+/// cluster of its lines (quadratic in the runs per line). They are measured once per layout in
+/// one walk: shaping a paragraph and reading its decorations scales linearly with its runs.
+#[test]
+#[ignore = "heavy: adversarial scaling; cargo xtask heavy"]
+fn heavy_suite_run_decorations_scale_linearly_t9_r1() {
+    let generate = |n: usize| "word ".repeat(n / 5).trim_end().to_string();
+    markise_corpus::assert_scales_linearly("decorated runs", generate, &|words| {
+        let mut sh = testing::parley();
+        let b = sh.shape(&decorated_runs(words), None);
+        let pb = b.as_any().downcast_ref::<ParleyBlock>().unwrap();
+        assert!(!pb.decorations().is_empty());
+    });
+}
+
+/// The decorations of many runs on one row, measured in one walk, are each run's own spans.
+#[test]
+fn decorations_of_many_runs_match_their_ink_spans_t9_r1() {
+    let t = decorated_runs(&"word ".repeat(40));
+    let mut sh = testing::parley();
+    let b = sh.shape(&t, Some(300.0));
+    let pb = b.as_any().downcast_ref::<ParleyBlock>().unwrap();
+    let fills: Vec<f32> = pb
+        .decorations()
+        .iter()
+        .filter_map(|d| match d {
+            markise_layout::text::Decoration::Fill { rect, .. } => Some(rect.min.x),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<f32> = pb
+        .styled_runs()
+        .iter()
+        .filter(|r| r.style.background != Color32::TRANSPARENT)
+        .flat_map(|r| b.ink_spans(&r.range))
+        .map(|sp| sp.x0)
+        .collect();
+    assert_eq!(fills.len(), want.len());
+    for (a, w) in fills.iter().zip(&want) {
+        assert!((a - w).abs() < 0.01, "{fills:?} vs {want:?}");
+    }
+}

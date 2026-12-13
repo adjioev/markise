@@ -613,6 +613,7 @@ impl ParleyShaper {
         let layout = self.engine.layout(&mt, width, self.scale);
         let mut block = ParleyBlock::new(layout, paints, text.halign);
         block.input_runs = text.runs.clone();
+        block.decorations = block.measure_decorations();
         block
     }
 }
@@ -716,6 +717,12 @@ impl RunDeco {
     }
 }
 
+/// The index of the range of sorted, disjoint `ranges` that holds `byte`.
+fn range_index(ranges: &[Range<usize>], byte: usize) -> Option<usize> {
+    let i = ranges.partition_point(|r| r.end <= byte);
+    ranges.get(i).filter(|r| r.contains(&byte)).map(|_| i)
+}
+
 /// The spaces that hang past a soft wrap (CSS `white-space: normal`): ordinary spaces and tabs.
 const HANGING_SPACES: [char; 2] = [' ', '\t'];
 
@@ -812,6 +819,8 @@ pub struct ParleyBlock {
     map: Option<Arc<super::SourceMap>>,
     /// The style runs of the shaping input ([`ParleyBlock::styled_runs`]).
     input_runs: Vec<TextRun>,
+    /// Run backgrounds and lines, measured once when the block is shaped.
+    decorations: Vec<Decoration>,
 }
 
 impl std::fmt::Debug for ParleyBlock {
@@ -855,6 +864,7 @@ impl ParleyBlock {
             runs: OnceLock::new(),
             map: None,
             input_runs: Vec::new(),
+            decorations: Vec::new(),
         }
     }
 
@@ -899,17 +909,23 @@ impl ParleyBlock {
         self.line_dy_px(run.line) - (shift * self.layout.scale()).round()
     }
 
-    /// The run backgrounds, underlines and strikethroughs of the block, row by row.
-    pub fn decorations(&self) -> Vec<Decoration> {
-        let mut out = Vec::new();
-        for d in self
+    /// The run backgrounds, underlines and strikethroughs of the block, row by row (measured
+    /// when the block was shaped).
+    pub fn decorations(&self) -> &[Decoration] {
+        &self.decorations
+    }
+
+    /// [`ParleyBlock::decorations`] of the decorated input runs, in one walk over the clusters.
+    fn measure_decorations(&self) -> Vec<Decoration> {
+        let decos: Vec<RunDeco> = self
             .input_runs
             .iter()
             .filter_map(|r| RunDeco::of(r.range.clone(), &r.style))
-        {
-            for sp in self.ink_spans(&d.range) {
-                d.push_shapes(&sp, &mut out);
-            }
+            .collect();
+        let ranges: Vec<Range<usize>> = decos.iter().map(|d| d.range.clone()).collect();
+        let mut out = Vec::new();
+        for (k, sp) in self.spans_of_ranges(&ranges) {
+            decos[k].push_shapes(&sp, &mut out);
         }
         out
     }
@@ -922,6 +938,60 @@ impl ParleyBlock {
     /// Whether a glyph run uses `.notdef` (a character no font could draw).
     pub fn has_notdef(&self) -> bool {
         self.glyph_runs().iter().any(|r| r.glyphs.iter().any(|g| g.id == 0))
+    }
+
+    /// Ink spans of several sorted, disjoint byte ranges in one walk over the clusters of the
+    /// lines they touch: `(index into ranges, span)`, row by row. Whitespace hanging past a
+    /// soft wrap and control characters have no ink.
+    fn spans_of_ranges(&self, ranges: &[Range<usize>]) -> Vec<(usize, InkSpan)> {
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            return Vec::new();
+        };
+        let lines = self.lines_touching(&(first.start..last.end));
+        let hang = self.hanging_starts(lines.clone());
+        let mut out = Vec::new();
+        let mut cur: Option<(usize, usize, InkSpan)> = None;
+        for c in self.clusters_of(lines.clone()) {
+            let hanging = hang.get(c.line - lines.start).is_some_and(|&h| c.byte >= h);
+            let k = range_index(ranges, c.byte).filter(|_| !c.ch.is_control() && !hanging);
+            if let Some((ck, line, sp)) = cur
+                && (k != Some(ck) || line != c.line)
+            {
+                out.push((ck, sp));
+                cur = None;
+            }
+            let Some(k) = k else { continue };
+            cur = Some(match cur {
+                Some((ck, line, sp)) => (
+                    ck,
+                    line,
+                    InkSpan {
+                        x1: c.x + c.advance,
+                        ..sp
+                    },
+                ),
+                None => (k, c.line, self.span_start(&c)),
+            });
+        }
+        if let Some((ck, _, sp)) = cur {
+            out.push((ck, sp));
+        }
+        out
+    }
+
+    /// A span of one cluster: its row's baseline and font extents.
+    fn span_start(&self, c: &Cluster) -> InkSpan {
+        let s = self.layout.scale();
+        let l = &self.lines[c.line];
+        let (ascent, descent) = (l.ascent / s, l.descent / s);
+        InkSpan {
+            x0: c.x,
+            x1: c.x + c.advance,
+            baseline: self.rows[c.line].baseline / s,
+            ascent,
+            descent: descent * 0.8,
+            stroke: ((ascent + descent) * 0.06).clamp(1.0, 2.5),
+        }
     }
 
     /// Clusters of the lines in `lines` (see [`TextBlock::clusters`]).
@@ -1062,51 +1132,10 @@ impl TextBlock for ParleyBlock {
     }
 
     fn ink_spans(&self, range: &Range<usize>) -> Vec<InkSpan> {
-        let s = self.layout.scale();
-        let mut out = Vec::new();
-        let mut cur: Option<(usize, InkSpan)> = None;
-        let lines = self.lines_touching(range);
-        let hang = self.hanging_starts(lines.clone());
-        for c in self.clusters_of(lines.clone()) {
-            let hanging = hang.get(c.line - lines.start).is_some_and(|&h| c.byte >= h);
-            let hit = range.contains(&c.byte) && !c.ch.is_control() && !hanging;
-            if let Some((line, sp)) = cur
-                && (!hit || line != c.line)
-            {
-                out.push(sp);
-                cur = None;
-            }
-            if !hit {
-                continue;
-            }
-            let l = &self.lines[c.line];
-            let (ascent, descent) = (l.ascent / s, l.descent / s);
-            let stroke = ((ascent + descent) * 0.06).clamp(1.0, 2.5);
-            cur = Some(match cur {
-                Some((line, sp)) => (
-                    line,
-                    InkSpan {
-                        x1: c.x + c.advance,
-                        ..sp
-                    },
-                ),
-                None => (
-                    c.line,
-                    InkSpan {
-                        x0: c.x,
-                        x1: c.x + c.advance,
-                        baseline: self.rows[c.line].baseline / s,
-                        ascent,
-                        descent: descent * 0.8,
-                        stroke,
-                    },
-                ),
-            });
-        }
-        if let Some((_, sp)) = cur {
-            out.push(sp);
-        }
-        out
+        self.spans_of_ranges(std::slice::from_ref(range))
+            .into_iter()
+            .map(|(_, sp)| sp)
+            .collect()
     }
 
     fn hit(&self, pos: Pos2) -> LocalPos {
@@ -1174,6 +1203,7 @@ impl TextBlock for ParleyBlock {
             + self.lines.len() * std::mem::size_of::<markise_text::LineInfo>()
             + self.rows.len() * std::mem::size_of::<Row>()
             + self.input_runs.capacity() * std::mem::size_of::<TextRun>()
+            + self.decorations.capacity() * std::mem::size_of::<Decoration>()
     }
 
     fn as_any(&self) -> &dyn Any {
