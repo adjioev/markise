@@ -4,8 +4,7 @@
 //! links and every [`MAX_RUN_CHARS`] characters), each with its value, character lengths,
 //! character positions and widths, word starts and bounds. [`ItemAccess::describe`] builds them
 //! from the [`TextBlock`](crate::text::TextBlock) geometry of a [`BlockLayout`] — lines and
-//! clusters, which both shapers answer — so the result is the same model on the epaint and the
-//! parley path. Caret and selection map to (run, character) through the fragment source maps
+//! clusters, which the shaper answers (backend-neutral). Caret and selection map to (run, character) through the fragment source maps
 //! ([`crate::caret::text_pos`]) and back ([`crate::caret::rendered_pos`]).
 //!
 //! A *character* is a cluster of the shaper (epaint: one `char`; parley: a grapheme cluster),

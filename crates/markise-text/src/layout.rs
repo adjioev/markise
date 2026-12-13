@@ -232,8 +232,8 @@ fn face_slope(s: FaceSlope) -> FontStyle {
     }
 }
 
-/// A tab advances this many spaces of its font, as on the epaint path (egui's
-/// `FontTweak::tab_size`; ADR 0005 T5), not to a tab stop.
+/// A tab advances this many spaces of its font, like egui's `FontTweak::tab_size` (ADR 0005
+/// T5), not to a tab stop.
 pub const TAB_SPACES: f32 = 4.0;
 
 /// The letter spacing of one tab (layout units): its style's spacing plus the widening.

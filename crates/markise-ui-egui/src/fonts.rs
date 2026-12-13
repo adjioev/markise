@@ -1108,7 +1108,7 @@ pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
 /// The parley path's per-script fallback (ADR 0005 §4.6, T6): for each script row of this
 /// platform's table ([`markise_text::script_fallback`]) the first installed family, loaded into
 /// `plan` (all its style faces; mapped when they live in the OS-protected folder). The CJK rows
-/// are skipped: the CJK face of [`DefaultFaces`] serves them, as on the epaint path. Loaded with
+/// are skipped: the CJK face of [`DefaultFaces`] serves them, as in window chrome. Loaded with
 /// the CJK and symbol fallback, i.e. once a document shows a character no loaded face has.
 pub fn add_script_fallbacks(plan: &mut ParleyFontPlan, idx: &SystemFonts) {
     use markise_text::script_fallback::{CJK_SCRIPTS, platform_table};

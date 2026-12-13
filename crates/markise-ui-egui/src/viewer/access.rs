@@ -5,7 +5,7 @@
 //! plus the items holding the selection ends: one node per item (paragraph, heading with its
 //! level, list item, quote, code, table with rows and cells), link nodes inside them, and one
 //! text run per visual line from [`ItemAccess`] (character lengths, positions, widths, word
-//! starts and bounds from the `TextBlock` geometry, the same on both shapers). The surface node
+//! starts and bounds from the `TextBlock` geometry). The surface node
 //! carries the caret and selection as its text selection, is a multi-line text input when the
 //! document is editable (a document otherwise) and takes `SetTextSelection`, `ScrollUp` and
 //! `ScrollDown`; text nodes take `ScrollIntoView`. Node ids derive from the item's source

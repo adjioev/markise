@@ -80,8 +80,8 @@ fn role_weight(role: FontRole) -> f32 {
 impl RoleFamilies {
     /// Registers every face of `defs` in `store` twice without copying the font bytes — as a
     /// regular (weight 400) and as a bold (weight 700) family of its own — and returns the roles
-    /// in epaint's fallback order, so both backends use the same fonts. A face in a bold role's
-    /// chain is registered at 700 so a bold request never emboldens it again (epaint parity).
+    /// in the definitions' fallback order (the order window chrome uses too). A face in a bold
+    /// role's chain is registered at 700 so a bold request never emboldens it again.
     pub fn from_font_definitions(defs: &FontDefinitions, store: &mut FontStore) -> Self {
         let registered = register_egui_faces(defs, store);
         let mut roles: [Vec<Family>; 6] = Default::default();
@@ -571,7 +571,7 @@ impl ParleyShaper {
 
     /// Applies a fallback resolver choice to `style`. With theme fonts the theme's families stay
     /// in front (CSS matching gives them every cluster they cover) and nothing is rescaled; a
-    /// script font from Preferences replaces the stack as on the epaint path.
+    /// script font from Preferences replaces the stack.
     fn apply_choice(&self, style: &mut MtStyle, run: &TextStyle, choice: &super::fallback::Choice) {
         let Some(defs) = &self.font_defs else { return };
         let Some(names) = defs.families.get(&FontFamily::Name(choice.family.clone().into())) else {

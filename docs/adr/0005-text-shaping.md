@@ -6,8 +6,9 @@ seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implement
 *[T3]* notes in §3.1, §4.1 and §5; **T4 implemented 2026-12-12**, see *[T4]* notes in §4.1 and
 §5; **T5 implemented 2026-12-12**, see *[T5]* notes in §3, §4.1, §4.2 and §5; **T7 implemented
 2026-12-12**, see *[T7]* notes in §4.3, §4.4 and §5; **T8 implemented 2026-12-12**, see *[T8]* notes
-in §4.5 and §5). Supersedes
-the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
+in §4.5 and §5; **T9 implemented 2026-12-13**: the epaint text path and the `MARKISE_TEXT` switch
+are removed, parley is the only document text path, see *[T9]* notes in §4 and §5). Supersedes
+the "revisit before M2" item of ADR 0002 (ADR 0002 is marked superseded for text shaping). Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
 
@@ -312,6 +313,13 @@ rasterised, 0 evictions, 1.9 MiB uploaded in total, 256 KiB CPU, 1 MiB GPU).
 3. **epaint galleys stay as the implementation and runtime rollback** of the new seam until the
    gates of T8 pass (editing/IME prototype, accessibility, platforms, memory, scrolling).
    Window chrome keeps egui text (TH-9).
+   *[T9, 2026-12-13]* Done: the epaint galley backend (`EpaintShaper`/`EpaintBlock`,
+   `TextBlock::galley`), the `MARKISE_TEXT` switch and `AppOptions::text_backend` are removed;
+   the parley shaper is the only `TextShaper` and the app always holds it (bundled fonts until
+   the theme worker's first fonts arrive). Still on egui's own (epaint) text: window chrome —
+   menus, toolbar, dialogs and Preferences, the sidebar (files, outline), status bar, Quick
+   Open, comment cards, the code block language field and copy button, block forms. The
+   rollback is now a revert of the T9 change, not a switch.
 4. When implemented, update `99-open-questions.md`: **C3** changes from "declaration order" to
    CSS Fonts 4 semantics (§4.1); TH-1/TH-2 closed by T4; new C-items for the Linux font policy
    (§4.6) and `complex-scripts`.
@@ -504,6 +512,9 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
   - Known differences kept: a row that mixes fonts (inline code in a paragraph) is up to a
     point taller on parley, whose line box follows CSS; headings sit a pixel lower at 2×.
     *(T4 decided the row height, below: such rows are no longer taller.)*
+  - *[T9]* The scrollbar-jump p99 is fixed (§5 T9 row); `valign` is removed (the baseline
+    shift replaced it in T5); of egui's `FontTweak`s only `tab_size` matters (they belong to
+    the font definitions that also serve window chrome).
   - Still open, tracked in issue #274: scrollbar-jump p99 (below), `valign`, `FontTweak`s,
     the mixed-font row height decision, colour emoji (T5), theme fonts instead of egui's font
     definitions (T4), quad batching, page growth, hinting of synthetic bold, glyphs above
@@ -1150,6 +1161,7 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
 | | *[T8 status 2026-12-12]* | done (see *[T8]* in §4.5), shaper-independent (both paths): text runs with character lengths, positions, widths, word starts and bounds from `TextBlock` lines and clusters; caret and selection as the surface's text selection, kept in sync with editing and IME; block roles (heading + level, paragraph, list item, quote, code, math, table rows / column headers / cells), link nodes; the visible items plus the selection ends' items; `SetTextSelection`, `ScrollUp`/`ScrollDown`, `ScrollIntoView`. Tests: `markise-layout/tests/it/access.rs` and kittest `markise-ui-egui/tests/it/accessibility.rs`, both shapers | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load ~10), T7 → T8 without an accessibility client, epaint / parley: open 1 MB 12.0 / 13.0 → 12.6 / 12.2 ms; open 10 MB 72.8 / 74.0 → 70.8 / 75.1 ms; wheel p99 1.48 / 2.53 → 1.36 / 2.61 ms; scrollbar jump p99 4.35 / 10.44 → 4.16 / 10.69 ms (still #274); keystroke → frame p99 6.48 / 6.69 → 5.98 / 6.55 ms; NFR-10 idle 0 both. **With an accessibility client** (new section: a pair of fresh 10 MB documents typed into the same way, without → with): keystroke p50 0.58 → 0.66 / 0.73 → 0.83 ms, **p99 5.74 → 5.79 / 6.68 → 6.42 ms** (NFR-4 < 16 ms: OK both), max 9.13 → 7.95 / 10.51 → 9.86 ms; IME preedit frames p99 0.90 → 1.27 / 1.34 → 1.45 ms; wheel scrolling p99 1.49 / 2.77 ms; 130–170 AccessKit nodes per frame. The platform adapter's own work (tree diffing in AccessKit's macOS/Windows/Unix adapters) is not in the headless numbers. **VoiceOver gate: pending** (owner, checklist in the PR). Deferred (issue #274): reading past the exposed items without moving the caret (placeholder nodes / exposure on demand), list grouping and markers, task states, image alt text, TOC and generated labels as text, exact positions on mixed-direction lines, text attributes, ids stable across edits above an item, NVDA/Orca. Review round 1 (PR #281): clusters cut at code point boundaries, scroll actions taken before egui's widget, `ScrollIntoView` advertised, an assistive technology's selection ends a composition, preedits exposed wherever shown (tests `*_t8_r1`). Default stays epaint |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |
+| | *[T9 status 2026-12-13]* | done: `EpaintShaper`/`EpaintBlock`/`TextBlock::galley`, `TextBackend`, `AppOptions::text_backend` and `MARKISE_TEXT` removed; the app always holds the parley shaper (bundled fonts until the first font install) and the theme worker always builds the parley plan (`FontRequest::parley` gone); `TextStyle::valign` removed. Run backgrounds, underlines and strikethroughs of a `TextStyle` (Source mode tokens, IME preedit underline), which only the epaint path drew, are painted from `ParleyBlock::decorations`. Fixes found on the way: `View` cache keys carry the shaper generation (height lookups without a shaper — model changes, reloads — never found parley layouts), math struts sized for centred line boxes (rows with fitting inline math no longer grow), `overflow-wrap: break-word` (a word wider than the column breaks, as on epaint), lines holding only an inline box get an empty text range (parley reports `usize::MAX`), ink spans skip whitespace hanging past a soft wrap. Shaper-parameterised tests run once on parley; parity checks against epaint dropped (layout items, screenshots, arrow walks), the behaviour checks kept. Window chrome keeps egui's text (§4 point 3). Full suite: `cargo test --workspace` | **#274 jump p99 fixed**: the slow jumps laid out table-of-contents segments, where every entry's link asked for ink spans and each call walked every cluster of the 48-line chunk; ink spans now walk only the touched lines and are computed only for marks that use them: jump p99 ~10.6 → ~4.9 ms (S4 8 ms OK). `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load 66–83, medians of 3 interleaved runs), main (epaint) / T8 epaint default / **T9 parley**: open 1 MB 15.6 / 14.4 / **14.2** ms; open 10 MB 77.8 / 78.2 / **79.6** ms; wheel p99 1.96 / 2.67 / **2.61** ms; jump p99 5.22 / 7.49 / **4.91** ms (p50 1.72 / 1.76 / **0.65**); keystroke → frame p99 (10 MB) – / 6.46 / **7.21** ms, with an accessibility client – / 6.98 / **7.80** ms (NFR-4 < 16 ms OK); NFR-10 idle 0 all; RSS (fresh headless process) 1 MB open/scrolled 28/88 / 29/88 / **31/79** MB, 10 MB 65/108 / 65/109 / **66/99** MB, bench process after scrolling 182 / 183 / **170** MB (layout cache ~15 / ~15 / ~12 MB); glyph atlas 1 mono page, 0 evictions. Not meaningfully worse than main; wheel p99 +0.6 ms and keystroke p99 +0.8 ms are the parley path's known per-frame cost (atlas quads) and stay far inside the budgets. **Merge waits for the owner's real-IME (T7) and VoiceOver (T8) checks** |
 
 ## 6. Spike plan (T0) with go/no-go thresholds
 
