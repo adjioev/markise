@@ -202,12 +202,13 @@ fn plan_families(stack: &[PlanEntry], store: &FontStore) -> Vec<Family> {
 }
 
 /// The paragraph's `line-height` as a factor of its font size (CSS "strut"): that of its first
-/// non-monospace run; `None` for text that is all monospace (a code block keeps its own).
+/// non-monospace text run (not an inline formula's placeholder, whose line height is the
+/// formula's room); `None` for text that is all monospace (a code block keeps its own).
 fn strut_factor(text: &StyledText) -> Option<f32> {
     let r = text
         .runs
         .iter()
-        .find(|r| !is_mono(r.style.role) && r.style.size > 0.0)?;
+        .find(|r| !is_mono(r.style.role) && !r.style.keep_together && r.style.size > 0.0)?;
     Some(r.style.line_height / r.style.size)
 }
 
@@ -1374,5 +1375,20 @@ mod tests {
                 assert!(want.iter().any(|w| (w.1 - sp.x0).abs() < 0.01), "{range:?}: {sp:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_formula_strut_is_not_the_paragraphs_line_height_reference_t9_r2() {
+        // a paragraph that starts with an inline formula: its 1 pt strut (line height = the
+        // formula's room) must not become the factor inline code inherits
+        let mut strut = TextStyle::new(1.0, 154.0, FontRole::Body, Color32::BLACK);
+        strut.keep_together = true;
+        let body = TextStyle::new(16.0, 25.6, FontRole::Body, Color32::BLACK);
+        let code = TextStyle::new(14.0, 25.6, FontRole::Mono, Color32::BLACK);
+        let mut t = StyledText::single("\u{a0}", strut);
+        t.append(" words ", 0.0, body.clone());
+        t.append("code", 0.0, code.clone());
+        assert_eq!(strut_factor(&t), Some(1.6));
+        assert_eq!(line_factor(&code, strut_factor(&t)), Some(1.6));
     }
 }
