@@ -646,6 +646,8 @@ struct Style {
     /// Background grows by this much around the text (inline code padding).
     expand_bg: f32,
     transform: TextTransform,
+    /// Wraps as one unit ([`TextStyle::keep_together`]: an inline formula's placeholder).
+    keep_together: bool,
 }
 
 impl Style {
@@ -663,6 +665,7 @@ impl Style {
             letter_spacing: 0.0,
             expand_bg: 0.0,
             transform: TextTransform::None,
+            keep_together: false,
         }
     }
 
@@ -678,6 +681,7 @@ impl Style {
             underline: self.underline,
             strike: self.strike,
             baseline_shift: self.shift,
+            keep_together: self.keep_together,
             letter_spacing: self.letter_spacing,
         }
     }
@@ -960,11 +964,11 @@ impl<'a> InlineBuilder<'a> {
     }
 
     /// Reserves room for a rendered inline formula: an invisible no-break-space *strut* whose
-    /// line height makes the row tall enough for the formula, then a no-break space of the
-    /// text's own style preceded by the formula's width as leading space. No-break spaces offer
-    /// no line break between the two, so the leading space never lands at a row start (where it
-    /// would be dropped). The bitmap is placed over the pair on the baseline of the second space
-    /// (the text baseline) in [`Out::text`].
+    /// line height makes the row tall enough for the formula and whose letter spacing is the
+    /// formula's width, then a no-break space of the text's own style. No-break spaces offer no
+    /// line break between the two and the pair is never broken inside
+    /// ([`TextStyle::keep_together`]), so it wraps as one unit. The bitmap is placed over the
+    /// pair on the baseline of the second space (the text baseline) in [`Out::text`].
     ///
     /// Line boxes centre each run in its line height (CSS half-leading), so a strut taller than
     /// the text grows its row by the same amount above and below: a formula with excess ascent
@@ -991,9 +995,14 @@ impl<'a> InlineBuilder<'a> {
         strut.shift = 0.0;
         strut.letter_spacing = 0.0;
         strut.line_height = strut_lh;
+        strut.keep_together = true;
         let mut space = strut.clone();
         space.size = st.size;
         space.line_height = st.line_height;
+        // the formula's width is the strut's letter spacing, not a leading inline box: the
+        // pair then has no break opportunity inside and wraps as one unit (an inline box is
+        // one); the no-break space itself is about a fifth of an em wide
+        strut.letter_spacing = (w - st.size * 0.2).max(0.0);
         let a = self.job.text.len() as u32;
         self.append("\u{a0}", 0.0, &strut);
         self.struts.push(Strut {
@@ -1002,8 +1011,7 @@ impl<'a> InlineBuilder<'a> {
             extra_above,
             extra_below,
         });
-        // the no-break space itself is about a fifth of an em wide
-        self.append("\u{a0}", (w - st.size * 0.2).max(0.0), &space);
+        self.append("\u{a0}", 0.0, &space);
         let b = self.job.text.len() as u32;
         self.map.push(a..b, src.clone(), PieceKind::Atom);
         self.links

@@ -330,6 +330,11 @@ impl TextEngine {
                     StyleProperty::Brush(StyleBrush(id)),
                     StyleProperty::Underline(style.underline),
                     StyleProperty::Strikethrough(style.strikethrough),
+                    StyleProperty::OverflowWrap(if style.break_words {
+                        OverflowWrap::BreakWord
+                    } else {
+                        OverflowWrap::Normal
+                    }),
                     StyleProperty::LetterSpacing(style.letter_spacing),
                     StyleProperty::WordSpacing(style.word_spacing),
                     StyleProperty::LineHeight(match style.line_height {
@@ -386,7 +391,8 @@ impl TextEngine {
             b.push_default(StyleProperty::FontSize(s0.size));
         }
         // a word wider than the line breaks inside (CSS `overflow-wrap: break-word`) instead of
-        // overflowing a narrow column (long URLs, code spans, table cells)
+        // overflowing a narrow column (long URLs, code spans, table cells); runs may opt out
+        // (`TextStyle::break_words`)
         b.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
         match text.base_dir {
             BaseDir::Auto => {}

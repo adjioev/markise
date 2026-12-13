@@ -480,6 +480,7 @@ impl ParleyShaper {
             strikethrough: s.strike,
             letter_spacing: s.letter_spacing,
             line_height: line_factor(s, strut),
+            break_words: !s.keep_together,
             ..MtStyle::default()
         }
     }
@@ -714,6 +715,9 @@ impl RunDeco {
         }
     }
 }
+
+/// The spaces that hang past a soft wrap (CSS `white-space: normal`): ordinary spaces and tabs.
+const HANGING_SPACES: [char; 2] = [' ', '\t'];
 
 /// Height of a strikethrough above the baseline as a share of the ascent (about half the
 /// x-height of common faces).
@@ -964,7 +968,9 @@ impl ParleyBlock {
                 if i == last || row.ends_with('\n') {
                     b
                 } else {
-                    a + row.trim_end().len()
+                    // only breakable spaces hang; a no-break space is content (an inline
+                    // formula's placeholder ends with two)
+                    a + row.trim_end_matches(HANGING_SPACES).len()
                 }
             })
             .collect()

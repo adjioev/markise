@@ -99,6 +99,10 @@ pub struct TextStyle {
     pub features: Vec<Feature>,
     /// BCP 47 language tag (affects shaping and Han fallback).
     pub locale: Option<Arc<str>>,
+    /// A word wider than the line may break inside (CSS `overflow-wrap: break-word`, the
+    /// default); off keeps the run's clusters on one line (`normal`, e.g. a placeholder pair
+    /// that must wrap as one unit).
+    pub break_words: bool,
 }
 
 impl Default for TextStyle {
@@ -117,6 +121,7 @@ impl Default for TextStyle {
             line_height: None,
             features: Vec::new(),
             locale: None,
+            break_words: true,
         }
     }
 }

@@ -121,6 +121,9 @@ pub struct TextStyle {
     /// CSS `vertical-align` baseline shift in points, positive up (superscript, subscript,
     /// footnote references), applied when painting; row heights do not change.
     pub baseline_shift: f32,
+    /// The run's clusters never break inside a word wider than the line (the placeholder of an
+    /// inline formula wraps as one unit); other text may (`overflow-wrap: break-word`).
+    pub keep_together: bool,
     /// `letter-spacing` in points.
     pub letter_spacing: f32,
 }
@@ -138,6 +141,7 @@ impl TextStyle {
             underline: false,
             strike: false,
             baseline_shift: 0.0,
+            keep_together: false,
             letter_spacing: 0.0,
         }
     }

@@ -554,3 +554,52 @@ fn inline_display_math_keeps_display_style_in_the_text_flow() {
         "{r:?}"
     );
 }
+
+/// Codex P1 on #282: a formula that ends a wrapped row is still drawn. Its placeholder is two
+/// no-break spaces; the whitespace that hangs past a soft wrap must not swallow them.
+#[test]
+fn a_formula_ending_a_wrapped_row_is_drawn_t9_r1() {
+    for width in [160.0, 210.0] {
+        let mut f = testing::parley();
+        let mut v = view("before $x$ followingwords here\n", width);
+        let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
+        let m = math_prims(&vis[0].layout.prims);
+        assert_eq!(m.len(), 1, "at {width}: {:?}", vis[0].layout.prims);
+    }
+}
+
+/// Codex P1 on #282: the placeholder pair and the width it reserves wrap as one unit, so a
+/// formula wider than the column is drawn inside the column, after the text before it moved
+/// up a row, not centred on a split placeholder.
+#[test]
+fn a_wide_formula_stays_in_the_column_and_on_one_row_t9_r1() {
+    let width = 600.0;
+    let mut f = testing::parley();
+    let mut v = view("before $wide$ after\n", width);
+    let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
+    let l = &vis[0].layout;
+    let m = math_prims(&l.prims);
+    assert_eq!(m.len(), 1, "{:?}", l.prims);
+    let (rect, _, _) = m[0];
+    // the ink (inside the bitmap's 2 px padding) inside the column
+    let (ink_x0, ink_x1) = (rect.min.x + 2.0, rect.max.x - 2.0);
+    assert!(ink_x0 >= -0.5 && ink_x1 <= width + 0.5, "inside the column: {rect:?}");
+    let Some(Prim::Text { pos, text, .. }) = l.prims.iter().find(|p| matches!(p, Prim::Text { .. })) else {
+        panic!("no text")
+    };
+    // no row without text between "before" and the formula
+    for line in text.lines() {
+        assert!(line.size.y > 1.0, "an empty row: {:?}", text.lines());
+    }
+    // the formula sits on the row after "before", left-aligned in the column
+    let s = text.text();
+    let b = text.ink_spans(&(0..6)).pop().unwrap();
+    let a = text.ink_spans(&(s.find("after").unwrap()..s.len())).pop().unwrap();
+    let base = rect.min.y + 22.0 * rect.height() / 34.0;
+    assert!(base > pos.y + b.baseline + 1.0, "below the row of before: {rect:?}");
+    assert!(
+        pos.y + a.baseline >= base - 1.0,
+        "after on or below the formula: {rect:?}"
+    );
+    assert!(ink_x0 <= 2.5, "starts the row: {rect:?}");
+}
