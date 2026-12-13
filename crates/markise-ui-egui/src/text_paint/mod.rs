@@ -19,7 +19,7 @@ use markise_layout::ParleyShaper;
 use markise_layout::text::{ParleyBlock, ParleyFontPlan};
 
 pub use atlas::{AtlasLimits, AtlasStats, Entry, GlyphAtlas, PAGE_SIZE};
-pub use paint::paint_block;
+pub use paint::{paint_backgrounds, paint_block, paint_foreground};
 pub use raster::RasterLook;
 
 /// The document text of the viewer: parley shaper plus glyph atlas.
@@ -58,5 +58,17 @@ impl ParleyText {
     /// Paints `block` with its anchor at `origin` (points).
     pub fn paint(&mut self, ctx: &egui::Context, painter: &egui::Painter, block: &ParleyBlock, origin: Pos2) {
         paint_block(&mut self.atlas, ctx, painter, block, origin, self.monocolor_emoji);
+    }
+
+    /// [`ParleyText::paint`] without the run backgrounds (painted before with
+    /// [`paint_backgrounds`], under the caller's highlights).
+    pub fn paint_foreground(
+        &mut self,
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        block: &ParleyBlock,
+        origin: Pos2,
+    ) {
+        paint_foreground(&mut self.atlas, ctx, painter, block, origin, self.monocolor_emoji);
     }
 }

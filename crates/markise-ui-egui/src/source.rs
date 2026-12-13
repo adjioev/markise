@@ -34,7 +34,7 @@ use markise_theme::Theme;
 
 use crate::smooth_scroll::{self, SmoothScroll};
 use crate::text_paint::ParleyText;
-use crate::viewer::{BLINK_FOR, DocViewer, chord_of, paint_text_block, with_shaper};
+use crate::viewer::{BLINK_FOR, DocViewer, chord_of, paint_text_backgrounds, paint_text_foreground, with_shaper};
 
 const SCROLLBAR_W: f32 = 10.0;
 const BLINK_HALF: f64 = 0.53;
@@ -481,6 +481,10 @@ impl SourceEditor {
             let r = Rect::from_min_max(pos2(text_clip.left(), top), pos2(text_clip.right(), top + lr.height()));
             painter.rect_filled(r, 0.0, color(theme.meta_text).gamma_multiply(0.08));
         }
+        // token backgrounds (inline code, marks) → find matches and selection → glyphs
+        for (ln, pos) in shown_lines(&visible, text_left, rect) {
+            paint_text_backgrounds(&tp, &ln.text, pos);
+        }
         if let Some((rev, matches, active)) = &viewer.find_matches
             && *rev == viewer.ed.session.revision().counter
             && let Some(p) = viewer.ed.source.as_ref()
@@ -512,14 +516,8 @@ impl SourceEditor {
                 tp.rect_filled(r.translate(vec2(text_left, rect.top())), 0.0, fill);
             }
         }
-        for v in &visible {
-            for ln in &v.layout.lines {
-                let pos = pos2(text_left, rect.top() + v.y + ln.y);
-                if pos.y > rect.bottom() || pos.y + ln.height < rect.top() {
-                    continue;
-                }
-                paint_text_block(&tp, ui, &ln.text, pos, parley);
-            }
+        for (ln, pos) in shown_lines(&visible, text_left, rect) {
+            paint_text_foreground(&tp, ui, &ln.text, pos, parley);
         }
         // SE-2: spaces and tabs only with "Show Whitespace"; the hard-break mark always (faint)
         self.paint_whitespace(
@@ -827,6 +825,21 @@ pub fn diff_patches(old: &str, new: &str) -> markise_doc::PatchSet {
             .collect()
     };
     markise_doc::PatchSet::new(ps).unwrap_or_else(|_| markise_doc::PatchSet::empty())
+}
+
+/// The shaped lines of `visible` that intersect the pane `rect`, with where each is drawn.
+fn shown_lines(
+    visible: &[SourceVisible],
+    text_left: f32,
+    rect: Rect,
+) -> impl Iterator<Item = (&markise_layout::SourceLine, Pos2)> {
+    visible.iter().flat_map(move |v| {
+        v.layout.lines.iter().filter_map(move |ln| {
+            let pos = pos2(text_left, rect.top() + v.y + ln.y);
+            let shown = pos.y <= rect.bottom() && pos.y + ln.height >= rect.top();
+            shown.then_some((ln, pos))
+        })
+    })
 }
 
 #[cfg(test)]

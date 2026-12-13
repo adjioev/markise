@@ -2550,6 +2550,27 @@ pub(crate) fn paint_text_block(
     }
 }
 
+/// The run backgrounds of a text block (Source mode tokens), for a caller that paints
+/// highlights over them and then the block with [`paint_text_foreground`].
+pub(crate) fn paint_text_backgrounds(painter: &egui::Painter, text: &Arc<dyn markise_layout::TextBlock>, pos: Pos2) {
+    if let Some(block) = text.as_any().downcast_ref::<ParleyBlock>() {
+        crate::text_paint::paint_backgrounds(painter, block, pos);
+    }
+}
+
+/// A text block without its run backgrounds (see [`paint_text_backgrounds`]).
+pub(crate) fn paint_text_foreground(
+    painter: &egui::Painter,
+    ui: &Ui,
+    text: &Arc<dyn markise_layout::TextBlock>,
+    pos: Pos2,
+    parley: &mut ParleyText,
+) {
+    if let Some(block) = text.as_any().downcast_ref::<ParleyBlock>() {
+        parley.paint_foreground(ui.ctx(), painter, block, pos);
+    }
+}
+
 pub(crate) fn paint_layout(
     painter: &egui::Painter,
     ui: &Ui,

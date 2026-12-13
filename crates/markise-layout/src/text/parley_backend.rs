@@ -1329,11 +1329,11 @@ mod tests {
             rect.min.y < two.baseline && rect.max.y > two.baseline,
             "{rect:?} around the baseline"
         );
-        let lines = decorated(|s| {
+        let lined = decorated(|s| {
             s.underline = true;
             s.strike = true;
-        })
-        .decorations();
+        });
+        let lines = lined.decorations();
         let ys: Vec<f32> = lines
             .iter()
             .map(|d| match d {
