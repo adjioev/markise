@@ -165,9 +165,27 @@ fn document_lines_are_drawn_through_the_glyph_atlas_t3() {
     assert!(stats.glyphs > 20 && stats.mono_pages >= 1, "{stats:?}");
     let lines = bands(&row_ink(&shot));
     let report = format!("{lines:?}");
-    assert!(lines.len() >= 10, "too few lines drawn:\n{report}");
-    for w in lines.windows(2) {
-        assert!(w[1].top > w[0].bottom, "lines overlap:\n{report}");
+    // the fixture in the measured strip (right half of the column, bundled fonts, 2×): the
+    // title's two rows, its rule, five rows of the wrapped paragraph, the "Duties" heading,
+    // its rule, then the first three list rows (the rest is below the strip)
+    assert_eq!(lines.len(), 13, "lines drawn:\n{report}");
+    let rules: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].bottom - lines[i].top <= 3)
+        .collect();
+    assert_eq!(rules, [2, 9], "rules under the headings:\n{report}");
+    // the paragraph's rows follow the theme's line pitch: their mean distance within a pixel
+    // of `line_px` (a row may sit a few pixels off by its ink: ascenders, descenders)
+    let pitch = h.state().theme().line_px() * PPP;
+    let centre = |b: &Band| (b.top + b.bottom) as f32 * 0.5;
+    let para = &lines[3..8];
+    let mean = (centre(&para[4]) - centre(&para[0])) / 4.0;
+    assert!(
+        (mean - pitch).abs() <= PPP,
+        "paragraph pitch {mean} vs {pitch}:\n{report}"
+    );
+    for w in para.windows(2) {
+        let d = centre(&w[1]) - centre(&w[0]);
+        assert!((d - pitch).abs() <= 4.0 * PPP, "row pitch {d} vs {pitch}:\n{report}");
     }
     // text lines have ink; a band two or three pixels high is a rule (under a heading)
     for l in lines.iter().filter(|l| l.bottom - l.top > 3) {
