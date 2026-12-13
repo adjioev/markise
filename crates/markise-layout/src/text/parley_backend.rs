@@ -920,15 +920,45 @@ impl ParleyBlock {
         self.glyph_runs().iter().any(|r| r.glyphs.iter().any(|g| g.id == 0))
     }
 
-    /// Per line: where the whitespace that hangs past a soft wrap starts (CSS: it is not
+    /// Clusters of the lines in `lines` (see [`TextBlock::clusters`]).
+    fn clusters_of(&self, lines: Range<usize>) -> Vec<Cluster> {
+        let s = self.layout.scale();
+        let text = self.layout.text();
+        self.layout
+            .line_clusters(lines)
+            .into_iter()
+            .map(|c| Cluster {
+                line: c.line,
+                byte: c.text_range.start,
+                ch: text[c.text_range.start..].chars().next().unwrap_or(' '),
+                x: self.dx.get(c.line).copied().unwrap_or(0.0) + c.x / s,
+                advance: c.advance / s,
+            })
+            .collect()
+    }
+
+    /// The lines whose text overlaps `range` (an empty range at the end of the block when none).
+    fn lines_touching(&self, range: &Range<usize>) -> Range<usize> {
+        let first = self.lines.iter().position(|l| l.text_range.1 > range.start);
+        let Some(first) = first else {
+            return self.lines.len()..self.lines.len();
+        };
+        let end = self.lines[first..]
+            .iter()
+            .position(|l| l.text_range.0 >= range.end)
+            .map_or(self.lines.len(), |n| first + n);
+        first..end.max(first + 1)
+    }
+
+    /// Per line of `lines`: where the whitespace that hangs past a soft wrap starts (CSS: it is not
     /// painted, so decorations stop at the last visible character); the line's end elsewhere.
-    fn hanging_starts(&self) -> Vec<usize> {
+    fn hanging_starts(&self, lines: Range<usize>) -> Vec<usize> {
         let text = self.layout.text();
         let last = self.lines.len().saturating_sub(1);
-        self.lines
+        self.lines[lines.clone()]
             .iter()
-            .enumerate()
-            .map(|(i, l)| {
+            .zip(lines)
+            .map(|(l, i)| {
                 let (a, b) = l.text_range;
                 let row = &text[a..b];
                 if i == last || row.ends_with('\n') {
@@ -1022,28 +1052,17 @@ impl TextBlock for ParleyBlock {
     }
 
     fn clusters(&self) -> Vec<Cluster> {
-        let s = self.layout.scale();
-        let text = self.layout.text();
-        self.layout
-            .clusters()
-            .into_iter()
-            .map(|c| Cluster {
-                line: c.line,
-                byte: c.text_range.start,
-                ch: text[c.text_range.start..].chars().next().unwrap_or(' '),
-                x: self.dx.get(c.line).copied().unwrap_or(0.0) + c.x / s,
-                advance: c.advance / s,
-            })
-            .collect()
+        self.clusters_of(0..self.lines.len())
     }
 
     fn ink_spans(&self, range: &Range<usize>) -> Vec<InkSpan> {
         let s = self.layout.scale();
         let mut out = Vec::new();
         let mut cur: Option<(usize, InkSpan)> = None;
-        let hang = self.hanging_starts();
-        for c in self.clusters() {
-            let hanging = hang.get(c.line).is_some_and(|&h| c.byte >= h);
+        let lines = self.lines_touching(range);
+        let hang = self.hanging_starts(lines.clone());
+        for c in self.clusters_of(lines.clone()) {
+            let hanging = hang.get(c.line - lines.start).is_some_and(|&h| c.byte >= h);
             let hit = range.contains(&c.byte) && !c.ch.is_control() && !hanging;
             if let Some((line, sp)) = cur
                 && (!hit || line != c.line)
@@ -1295,5 +1314,29 @@ mod tests {
             ys[1] < two.baseline && ys[1] > two.baseline - two.ascent,
             "strike through the glyphs: {ys:?}"
         );
+    }
+
+    #[test]
+    fn ink_spans_of_a_range_walk_only_its_lines_t9() {
+        // a TOC chunk asks for one link's span per entry: the spans come from the lines the
+        // range touches and equal what a walk over every cluster gives
+        let style = TextStyle::new(16.0, 24.0, FontRole::Body, Color32::BLACK);
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(6);
+        let b = crate::testing::parley().layout(&StyledText::single(text.clone(), style), Some(160.0));
+        assert!(b.line_count() > 4);
+        for range in [0..5, 30..90, 120..121, 0..text.len(), text.len()..text.len()] {
+            let all: Vec<Cluster> = b.clusters();
+            let want: Vec<(usize, f32)> = all
+                .iter()
+                .filter(|c| range.contains(&c.byte))
+                .map(|c| (c.line, c.x))
+                .collect();
+            let spans = b.ink_spans(&range);
+            let rows: std::collections::BTreeSet<usize> = want.iter().map(|w| w.0).collect();
+            assert_eq!(spans.len(), rows.len(), "{range:?}: {spans:?}");
+            for sp in &spans {
+                assert!(want.iter().any(|w| (w.1 - sp.x0).abs() < 0.01), "{range:?}: {sp:?}");
+            }
+        }
     }
 }

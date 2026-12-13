@@ -1380,3 +1380,23 @@ fn fallback_budget_leaves_characters_for_later_layouts_t6_r2() {
         assert_eq!(advances_of(&mut eng, &c.to_string(), "sans-serif"), [want], "{c:?}");
     }
 }
+
+/// ADR 0005 T9: a word wider than the line breaks inside (CSS `overflow-wrap: break-word`),
+/// so a long URL or code span stays in a narrow column; text ranges stay in bounds.
+#[test]
+fn a_word_wider_than_the_line_breaks_inside_t9() {
+    let f = TestFont::new("W").with_range(' ', '~', 500);
+    let (mut eng, _) = engine_with(vec![FaceRule::new("W", vec![bytes(&f)])]);
+    // 40 characters of 5 units: 200 units, in a 60-unit line
+    let word = "abcdefghij".repeat(4);
+    let l = eng.layout(&StyledText::plain(word.as_str(), style("W")), Some(60.0), 1.0);
+    let lines = l.lines();
+    assert!(lines.len() >= 4, "{} lines", lines.len());
+    for li in &lines {
+        assert!(li.advance <= 60.0 + 0.01, "{li:?}");
+        assert!(
+            li.text_range.0 <= li.text_range.1 && li.text_range.1 <= word.len(),
+            "{li:?}"
+        );
+    }
+}

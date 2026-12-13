@@ -561,8 +561,15 @@ impl TextLayout {
     /// hard line breaks are omitted. Ligature components share the ligature's advance evenly
     /// (parley's rule). Input for justification and decoration geometry.
     pub fn clusters(&self) -> Vec<ClusterInfo> {
+        self.line_clusters(0..self.layout.len())
+    }
+
+    /// [`TextLayout::clusters`] of the lines in `lines` only (decorations of a short range in a
+    /// long block need not walk every line).
+    pub fn line_clusters(&self, lines: Range<usize>) -> Vec<ClusterInfo> {
         let mut out = Vec::new();
-        for (li, line) in self.layout.lines().enumerate() {
+        let n = lines.end.saturating_sub(lines.start);
+        for (li, line) in self.layout.lines().enumerate().skip(lines.start).take(n) {
             let mut current: Option<(Range<usize>, std::iter::Peekable<_>)> = None;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(gr) = item else {

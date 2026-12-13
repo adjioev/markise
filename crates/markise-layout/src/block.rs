@@ -1613,7 +1613,8 @@ impl Out {
     fn text(&mut self, pos: Pos2, text: Arc<dyn TextBlock>, marks: Links, frag: FragmentId) {
         let mut after = Vec::new();
         for (range, mark) in &marks {
-            let spans = text.ink_spans(range);
+            // only the marks that draw or record something ask for their geometry
+            let spans = || text.ink_spans(range);
             match mark {
                 Mark::Box {
                     fill,
@@ -1622,7 +1623,7 @@ impl Out {
                     stroke,
                     ..
                 } => {
-                    for sp in spans {
+                    for sp in spans() {
                         let (c0, c1) = (self.col.0 - pos.x, self.col.1 - pos.x);
                         let rect = Rect::from_min_max(
                             pos2((sp.x0 - pad).max(c0.min(sp.x0)), sp.baseline - sp.ascent - pad * 0.5),
@@ -1637,7 +1638,7 @@ impl Out {
                     }
                 }
                 Mark::Strike(c) => {
-                    for sp in spans {
+                    for sp in spans() {
                         let y = sp.baseline - sp.ascent * 0.32;
                         after.push(Prim::Line {
                             a: pos + vec2(sp.x0, y),
@@ -1647,7 +1648,7 @@ impl Out {
                     }
                 }
                 Mark::Comment(c) => {
-                    if let Some(sp) = spans.first() {
+                    if let Some(sp) = spans().first().copied() {
                         let rect = Rect::from_min_max(
                             pos2(sp.x0, sp.baseline - sp.ascent),
                             pos2(sp.x1, sp.baseline + sp.descent),
@@ -1657,7 +1658,7 @@ impl Out {
                     }
                 }
                 Mark::Underline(c) => {
-                    for sp in spans {
+                    for sp in spans() {
                         let y = sp.baseline + (sp.descent * 0.35).max(1.5);
                         after.push(Prim::Line {
                             a: pos + vec2(sp.x0, y),
@@ -1668,7 +1669,7 @@ impl Out {
                 }
                 Mark::Link(_) => {
                     if let Some(c) = self.underline {
-                        for sp in spans {
+                        for sp in spans() {
                             let y = sp.baseline + (sp.ascent * 0.12).max(1.5);
                             self.prims.push(Prim::Line {
                                 a: pos + vec2(sp.x0, y),
@@ -1682,7 +1683,7 @@ impl Out {
                 Mark::Math { query, mbox, ppp } => {
                     // the placeholder pair never breaks: one span; its last glyph (the
                     // text-style space) carries the text baseline
-                    let Some(sp) = spans.last() else { continue };
+                    let Some(sp) = spans().last().copied() else { continue };
                     let base = text
                         .ink_spans(&(range.end.saturating_sub(2)..range.end))
                         .last()

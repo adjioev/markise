@@ -1,6 +1,8 @@
 # ADR 0002 — Text layout for the egui front end: epaint galleys for M1, custom shaping later
 
-Status: accepted for M1 (2026-10-26). Scope: `crates/markise-layout` (L2), `crates/markise-ui-egui`
+Status: accepted for M1 (2026-10-26); **text shaping superseded by ADR 0005** (T9, 2026-12-13:
+document text is shaped by parley through `markise-text` and painted from a glyph atlas; epaint
+galleys are no longer used for document text — see "Superseded" below). Scope: `crates/markise-layout` (L2), `crates/markise-ui-egui`
 (L6), `apps/markise`.
 
 ## Context
@@ -67,7 +69,18 @@ therefore not the bottleneck for M1's budgets; window/GPU start-up is (see "Meas
   themes (spec 03 §2 `@font-face`), ligatures, or caret movement by grapheme cluster. The
   `Shaper` seam plus `Prim` output keep that change inside `markise-layout`.
 
-## Consequences
+*[Superseded, ADR 0005 T9, 2026-12-13]* The revisit happened: ADR 0005 moved document text to
+parley + fontique (`markise-text`) behind the `TextShaper`/`TextBlock` seam, with a vello_cpu
+glyph atlas painted as egui meshes, and T9 removed the epaint galley backend and its
+`MARKISE_TEXT` switch. What stays from this ADR: items, segments and chunks, the per-item layout
+cache (its keys now carry the shaper's font generation), `Prim` output and viewport
+virtualisation. egui itself stays for windowing, widgets and painting; window chrome (menus,
+buttons, dialogs, preferences, the sidebar and outline, status bar, comment cards, the code
+block language field) keeps egui's own epaint text. The M1 consequences below describe the epaint
+era: bidi, complex scripts, ligatures, real styles, grapheme caret stops and underlines under the
+baseline are available since ADR 0005.
+
+## Consequences (M1, epaint era)
 
 - No bidi/complex-script support in M1 (listed as an open issue). Faux italics only.
 - Hit testing uses epaint's `char`-based cursor API (`BlockLayout::link_at`); M2's caret
