@@ -53,6 +53,7 @@ markise-ui-egui = 6
 markise = "app"
 markise-cli = "app"
 markise-web-helper = "app"
+markise-wasm-smoke = "app"
 markise-corpus = "testkit"
 markise-testfmt = "testkit"
 xtask = "tool"

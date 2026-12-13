@@ -5,6 +5,10 @@
 //!   the viewport, paint, tessellation). GPU upload/present is not included (no window).
 //! - NFR-5: per-frame CPU time while wheel-scrolling through the 10 MB document (p50/p99/max);
 //!   also a "jump" series (scrollbar drags to random positions).
+//! - NFR-4 (ADR 0005 T7): keystroke → frame while typing in the middle of the 10 MB document
+//!   (letters, Backspace, Enter, arrows, IME preedits and commits), per kind and overall.
+//! - ADR 0005 T8: the same typing and wheel scrolling with an accessibility client (egui
+//!   builds the AccessKit tree every frame); the platform adapter's own work is not included.
 //! - NFR-6 / NFR-7: resident memory after opening (process RSS, headless: no GPU driver).
 //! - NFR-10: repaints requested after the document settled with no input.
 //!
@@ -15,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, Event, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, TouchPhase, ViewportId, vec2};
 use markise_corpus::{Profile, generate_profile};
-use markise_ui_egui::{AppOptions, MarkiseApp, rss_mb};
+use markise_ui_egui::{AppOptions, MarkiseApp, TextBackend, rss_mb};
 
 const W: f32 = 1100.0;
 const H: f32 = 780.0;
@@ -28,9 +32,18 @@ fn raw(events: Vec<Event>) -> RawInput {
     }
 }
 
+/// AccessKit nodes in the last frame's tree update (0 without an accessibility client).
+static TREE_NODES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn frame(ctx: &Context, app: &mut MarkiseApp, events: Vec<Event>) -> (Duration, Duration) {
     let t = Instant::now();
     let mut out = ctx.run_ui(raw(events), |ui| app.ui(ui));
+    let nodes = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .map_or(0, |u| u.nodes.len());
+    TREE_NODES.store(nodes, std::sync::atomic::Ordering::Relaxed);
     out.textures_delta.clear(); // headless: no renderer to apply them to
     let _prims = ctx.tessellate(out.shapes, out.pixels_per_point);
     (t.elapsed(), out.viewport_output[&ViewportId::ROOT].repaint_delay)
@@ -51,11 +64,36 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() as f64 - 1.0) * p).round() as usize]
 }
 
+/// The parley path's glyph atlas after the scrolling runs (pages, glyphs, raster and upload work).
+fn print_atlas(s: &markise_ui_egui::text_paint::AtlasStats) {
+    println!(
+        "  glyph atlas: {} mono + {} colour pages, {} glyphs, {} rasterised, {} pages evicted, \
+         {} KiB uploaded, {} KiB CPU, {} KiB GPU",
+        s.mono_pages,
+        s.color_pages,
+        s.glyphs,
+        s.rasterised,
+        s.evicted_pages,
+        s.uploaded_bytes >> 10,
+        s.cpu_bytes >> 10,
+        s.gpu_bytes >> 10
+    );
+}
+
+/// App options of every run: the text backend comes from `MARKISE_TEXT` (`parley` or epaint),
+/// so both shapers are measured by the same bench (ADR 0005 T3 gate).
+fn bench_options() -> AppOptions {
+    AppOptions {
+        text_backend: TextBackend::from_env(),
+        ..AppOptions::default()
+    }
+}
+
 /// Starts an app, waits until the fonts are in, then opens `path` and measures to the first
 /// frame that paints the document.
 fn open(path: &Path) -> (Context, MarkiseApp, f64) {
     let ctx = Context::default();
-    let mut app = MarkiseApp::new(AppOptions::default());
+    let mut app = MarkiseApp::new(bench_options());
     frame(&ctx, &mut app, vec![]); // installs fonts
     frame(&ctx, &mut app, vec![]);
     let t = Instant::now();
@@ -90,6 +128,100 @@ fn child(path: &Path) {
     println!("{after_open} {}", rss_mb());
 }
 
+fn key(k: egui::Key) -> Event {
+    Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+fn preedit(s: &str) -> Event {
+    Event::Ime(egui::ImeEvent::Preedit {
+        text: s.into(),
+        active_range_chars: None,
+    })
+}
+
+/// One step of the NFR-4 keystroke script: its kind and the events of its frame. Letters,
+/// Backspace, Enter, arrows and IME compositions (three preedit frames, then the clearing
+/// preedit and the commit in one frame, as winit delivers them).
+fn keystroke(i: usize) -> (&'static str, Vec<Event>) {
+    let ime = ["に", "にほ", "にほん"];
+    match i % 50 {
+        45..=47 => ("ime preedit", vec![preedit(ime[i % 50 - 45])]),
+        48 => (
+            "ime commit",
+            vec![preedit(""), Event::Ime(egui::ImeEvent::Commit("日本".into()))],
+        ),
+        29 => ("enter", vec![key(egui::Key::Enter)]),
+        n if n % 10 == 9 => ("backspace", vec![key(egui::Key::Backspace)]),
+        n if n % 13 == 12 => ("arrow", vec![key(egui::Key::ArrowDown)]),
+        n if n % 7 == 6 => ("arrow", vec![key(egui::Key::ArrowLeft)]),
+        _ => (
+            "letter",
+            vec![Event::Text(((b'a' + (i % 26) as u8) as char).to_string())],
+        ),
+    }
+}
+
+/// NFR-4: keystroke → frame (input, edit, layout, paint, tessellation) in the middle of the
+/// 10 MB document, p99 < 16 ms; per kind and overall.
+fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
+    let at = {
+        let v = app.viewer().unwrap();
+        let text = v.ed.session.text();
+        let mut p = text.len() / 2;
+        while !text.is_char_boundary(p) || !text[p..].starts_with(|c: char| c.is_ascii_lowercase()) {
+            p += 1;
+        }
+        p
+    };
+    let v = app.viewer().unwrap();
+    let item = v.model().item_at_offset(at);
+    v.ed.view.scroll_to_item(item.saturating_sub(1));
+    frame(ctx, app, vec![]);
+    let p = Pos2::new(W * 0.5, H * 0.3);
+    let click = |pressed| Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(ctx, app, vec![Event::PointerMoved(p), click(true), click(false)]);
+    for _ in 0..3 {
+        frame(ctx, app, vec![]);
+    }
+    let len0 = app.viewer().unwrap().ed.session.text().len();
+    let mut kinds: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
+    let mut all = Vec::new();
+    for i in 0..1000 {
+        let (kind, events) = keystroke(i);
+        let (t, _) = frame(ctx, app, events);
+        let ms = t.as_secs_f64() * 1e3;
+        kinds.entry(kind).or_default().push(ms);
+        all.push(ms);
+    }
+    let grew = app.viewer().unwrap().ed.session.text().len() as isize - len0 as isize;
+    println!("typing in the middle of the 10 MB document{label}, 1000 keystroke frames (document Δ{grew} B):");
+    for (kind, mut v) in kinds {
+        let n = v.len();
+        let (p50, p99, max) = (pct(&mut v, 0.5), pct(&mut v, 0.99), pct(&mut v, 1.0));
+        println!("  {kind:<12} n={n:<4} p50 {p50:.2} ms, p99 {p99:.2} ms, max {max:.2} ms");
+    }
+    let (p50, p99, max) = (pct(&mut all, 0.5), pct(&mut all, 0.99), pct(&mut all, 1.0));
+    let nodes = TREE_NODES.load(std::sync::atomic::Ordering::Relaxed);
+    if nodes > 0 {
+        println!("  AccessKit tree: {nodes} nodes in the last frame's update");
+    }
+    println!(
+        "keystroke → frame 10 MB{label}: p50 {p50:.2} ms, p99 {p99:.2} ms, max {max:.2} ms (NFR-4 p99 < 16 ms) -> {}",
+        if p99 < 16.0 { "OK" } else { "OVER" }
+    );
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--list") {
         return; // `cargo test --benches` probes the harness
@@ -101,7 +233,11 @@ fn main() {
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
 
-    println!("M1 headless measurements (release, {})", std::env::consts::ARCH);
+    println!(
+        "M1 headless measurements (release, {}, text backend {:?})",
+        std::env::consts::ARCH,
+        TextBackend::from_env()
+    );
     for (label, path, budget, mem_budget) in [("1 MB", &one, 200.0, 80), ("10 MB", &ten, 1000.0, 300)] {
         let mut runs = Vec::new();
         for _ in 0..5 {
@@ -205,6 +341,9 @@ fn main() {
         cache.len(),
         cache.bytes() >> 20
     );
+    if let Some(atlas) = app.glyph_atlas_stats() {
+        print_atlas(&atlas);
+    }
 
     // ---- idle
     frame(&ctx, &mut app, vec![Event::PointerGone]);
@@ -217,5 +356,52 @@ fn main() {
     let requested = delays.iter().skip(settled).filter(|d| **d != Duration::MAX).count();
     println!(
         "idle after input stops: animation frames until settled {settled}, repaints requested afterwards {requested} (NFR-10 wants 0)"
+    );
+
+    // ---- typing in the 10 MB document (NFR-4, ADR 0005 T7; after the idle check: the
+    // focused caret blinks)
+    type_10mb(&ctx, &mut app, "");
+
+    drop(app);
+
+    // ---- ADR 0005 T8: typing with and without an accessibility client, each on a freshly
+    // opened document (a pair measured the same way), then wheel scrolling with one
+    for a11y in [false, true] {
+        let (ctx, mut app, _) = open(&ten);
+        if a11y {
+            ctx.enable_accesskit();
+        }
+        let label = if a11y {
+            " (fresh, accessibility client)"
+        } else {
+            " (fresh, no accessibility client)"
+        };
+        type_10mb(&ctx, &mut app, label);
+    }
+    let (ctx, mut app, _) = open(&ten);
+    ctx.enable_accesskit();
+    wheel_with_accesskit(&ctx, &mut app);
+}
+
+/// Wheel scrolling through the 10 MB document while egui builds the AccessKit tree.
+fn wheel_with_accesskit(ctx: &Context, app: &mut MarkiseApp) {
+    app.viewer().unwrap().ed.view.scroll_to_item(2000);
+    frame(ctx, app, vec![Event::PointerMoved(Pos2::new(W * 0.6, H * 0.5))]);
+    let mut times = Vec::new();
+    for _ in 0..600 {
+        let ev = Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -60.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Default::default(),
+        };
+        times.push(frame(ctx, app, vec![ev]).0.as_secs_f64() * 1e3);
+    }
+    let (p50, p99, max) = (pct(&mut times, 0.5), pct(&mut times, 0.99), pct(&mut times, 1.0));
+    let nodes = TREE_NODES.load(std::sync::atomic::Ordering::Relaxed);
+    println!(
+        "wheel scroll 10 MB with an accessibility client (fresh), 600 frames: p50 {p50:.2} ms, p99 {p99:.2} ms, \
+         max {max:.2} ms ({nodes} AccessKit nodes in the last frame)"
     );
 }

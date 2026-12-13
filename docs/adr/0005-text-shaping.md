@@ -2,7 +2,11 @@
 
 Status: **proposed** (2026-10-26; revised after two review passes the same day; **T0 spikes
 S1–S5 and T1 done 2026-10-27**, results in §7 and recommended changes marked *[T0]*; **T2
-seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5). Supersedes
+seam implemented 2026-10-27**, see *[T2]* notes in §4.1 and §5; **T3 implemented 2026-12-12**, see
+*[T3]* notes in §3.1, §4.1 and §5; **T4 implemented 2026-12-12**, see *[T4]* notes in §4.1 and
+§5; **T5 implemented 2026-12-12**, see *[T5]* notes in §3, §4.1, §4.2 and §5; **T7 implemented
+2026-12-12**, see *[T7]* notes in §4.3, §4.4 and §5; **T8 implemented 2026-12-12**, see *[T8]* notes
+in §4.5 and §5). Supersedes
 the "revisit before M2" item of ADR 0002 once accepted. Scope: new `crates/markise-text` (L2),
 `crates/markise-layout` (L2), `crates/markise-ui-egui` (L6). T1 added `crates/markise-text`
 (not wired into the app); spikes are isolated under `spikes/adr-0005/` (see its README).
@@ -242,6 +246,16 @@ synthesis) once into an egui texture, draw textured quads** — epaint's own app
   outline when the font has one, else take the next fallback face with sbix/CBDT/outline glyphs.
   With `monocolorEmoji`, the fallback chain prefers a monochrome emoji face and colour glyphs are
   drawn as plain outlines in the text colour.
+  *[T5] Implemented* (`markise-ui-egui/src/text_paint/raster.rs`): a colour glyph (COLRv0/v1,
+  sbix, CBDT) is drawn by vello_cpu in colour; when that leaves no ink (a paint graph it cannot
+  draw, a malformed table) the glyph's plain outline (skrifa, unhinted) is drawn in the text
+  colour instead. Taking the next fallback face per glyph after shaping is not done (the run is
+  already shaped with this face); a glyph with neither colour ink nor an outline stays blank.
+  `monocolorEmoji` (advanced setting, spec B2, read from `settings.json`, no UI) keeps the
+  colour face last in every chain (egui's monochrome emoji faces first) and draws a colour glyph
+  as its plain outline, or, for bitmap-only faces (sbix, CBDT), as the coverage of its colour
+  image, both in the text colour. Tests: a synthetic COLRv1 gradient glyph drawn red → blue, a
+  malformed one falling back to its outline, the outline under `monocolorEmoji`.
 - Quality: 4 horizontal subpixel bins, vertical pixel snapping, sizes in physical pixels (ppp is a
   cache-key input already), grayscale AA (egui composites premultiplied RGBA). Hinting off on
   macOS/HiDPI; light hinting optional at 1×.
@@ -267,8 +281,8 @@ delta against the epaint path on the same document and window (T3 gate). Planned
 
 | Item | Budget | Notes |
 |---|---|---|
-| Monochrome glyph atlas | 1024² RGBA = 4 MiB GPU + ≤ 4 MiB CPU staging. *[T0]* **start at 512²** (1 + 1 MiB), grow 512² → 1024² → 2048² on demand | egui textures are RGBA; LRU eviction by page first, growth to 2048² (16 + 16 MiB) only if eviction thrashes, and only within the §3.1 delta; CPU staging limited to dirty regions. S1 measured the 1024² page alone at ≈ 7–11 MB RSS (fails the budget with discovery: Δ +13.6…17.4 MB); with 512² Δ = +6.0…7.5 MB. S4: the whole 10 MB corpus used 6.3 % of a 1024² page at 1× (26 % at 2×) |
-| Colour emoji atlas | 512² RGBA = 1 MiB GPU + 1 MiB staging, max 1024² | emoji capped at 2× the text size in px |
+| Monochrome glyph atlas | 1024² RGBA = 4 MiB GPU + ≤ 4 MiB CPU staging. *[T0]* **start at 512²** (1 + 1 MiB), grow 512² → 1024² → 2048² on demand. *[T3]* **up to 4 pages of 512²**, each 1 MiB GPU + 256 KiB CPU (alpha only; RGBA only for the uploaded region); a full atlas reuses its least recently used page instead of growing | egui textures are RGBA; LRU eviction by page first, growth to 2048² (16 + 16 MiB) only if eviction thrashes, and only within the §3.1 delta; CPU staging limited to dirty regions. S1 measured the 1024² page alone at ≈ 7–11 MB RSS (fails the budget with discovery: Δ +13.6…17.4 MB); with 512² Δ = +6.0…7.5 MB. S4: the whole 10 MB corpus used 6.3 % of a 1024² page at 1× (26 % at 2×) |
+| Colour emoji atlas | 512² RGBA = 1 MiB GPU + 1 MiB staging, max 1024² | emoji capped at 2× the text size in px. *[T3]* up to 2 pages of 512² (1 + 1 MiB each) |
 | Font data | mapped, not owned | only touched pages count; fallback faces mapped on demand |
 | Shaped layouts (`TextBlock`s) | inside the existing 16 MB layout-cache bound | parley layouts may cost more per char than galleys: measure in T1, adjust the bound |
 | epaint's own font atlas | shrinks | document text leaves it; chrome text stays |
@@ -278,6 +292,13 @@ estimates. *[T0] S1 attribution (eframe window, one paragraph, macOS):* atlas pa
 MB, system discovery (fontique collection + face-name index scan) ≈ 2–4 MB, parley/fontique/ICU
 code and data + three decoded WOFF2 faces ≈ 3.5 MB. If the budget cannot be met, the atlas shrinks first (smaller pages, more eviction),
 then the layout cache.
+
+*[T3, 2026-12-12] Measured* (Apple M1 Max, macOS 26, release): the real app in a window with the 1 MB
+corpus, peak RSS over a 3 s idle run, three runs each: epaint 119–120 MB, parley 122 MB — **Δ ≈ +2–3
+MB** (gate ≤ 10 MB). Headless viewer bench (no GPU textures counted) after scrolling 60k pt: 1 MB
+corpus epaint 90 MB, parley 76 MB; 10 MB corpus 108 vs 97 MB. After 600 wheel frames and 200
+scrollbar jumps over the 10 MB corpus at 1× the atlas held **one** mono page (916 glyphs, 951
+rasterised, 0 evictions, 1.9 MiB uploaded in total, 256 KiB CPU, 1 MiB GPU).
 
 ## 4. Decision (proposed)
 
@@ -452,6 +473,160 @@ the font generation; `BlockLayout::cost` uses `TextBlock::cost`. The atlas has i
   or growth bound yet: **eviction and the §3.1 RSS gate are T3 acceptance criteria** before the
   parley path can be promoted beyond the developer switch.
 
+- *[T3, 2026-12-12] Implemented* (`markise-ui-egui/src/text_paint/{atlas,raster,mod}.rs`,
+  `markise-layout/src/text/parley_backend.rs`):
+  - **Bounded atlas** (§3.1): 512² pages, at most 4 mono + 2 colour; when a glyph does not fit,
+    the least recently used page that the current egui pass has not drawn from is cleared and
+    reused, and its glyphs are rasterised again on demand (regeneration). Only when every page
+    was drawn from in the pass does the atlas add a page past the limit; a surplus page that the
+    previous pass did not use is dropped at the next pass (a working set above the limit keeps
+    its pages instead of thrashing). Counters: pages, glyphs, rasterisations, evictions, bytes
+    uploaded, CPU/GPU bytes (`MarkiseApp::glyph_atlas_stats`, printed by the viewer bench).
+  - **Painted glyphs match the shaped geometry**: the raster takes the run's font blob and
+    collection index, size in pixels (layout scale), normalised variation coordinates and
+    synthesis. Fixed: synthetic oblique leaned left (skew sign; it now leans right like a real
+    italic) and synthetic bold was keyed but not drawn (now glifo's `FontEmbolden`, em/48 per
+    side, in font units because glifo expands unhinted outlines at units-per-em; emboldened and
+    skewed glyphs are not hinted).
+  - **Same look as epaint**: hinting and the coverage-to-alpha curve come from egui's
+    `TextOptions` of the theme (`text_look.rs`, issue #172), so `MARKISE_TEXT_GAMMA` and
+    `MARKISE_TEXT_HINTING` apply to both paths; a change of look empties the atlas.
+  - **Rows snapped to device pixels** as epaint does (row height rounded, rows stacked on whole
+    pixels, baseline on a whole pixel inside the row); lines, carets, selection, hits and the
+    painted glyphs all use the snapped rows.
+  - Tests: glyph-run snapshot of headings, a wrapped paragraph with emphasis, nested and ordered
+    lists and a quote (`markise-layout/tests/it/glyph_runs.rs`, egui's bundled fonts at 2×);
+    raster geometry (baseline, outline size, oblique, bold, coverage curve) and atlas eviction,
+    regeneration, trimming and uploads (`text_paint/tests.rs`); kittest screenshots of the real
+    app per shaper, rasterised in software and compared line by line
+    (`markise-ui-egui/tests/it/text_shots.rs`: same lines, line pitch within a point, ink ratio
+    measured 0.98–1.03).
+  - Known differences kept: a row that mixes fonts (inline code in a paragraph) is up to a
+    point taller on parley, whose line box follows CSS; headings sit a pixel lower at 2×.
+    *(T4 decided the row height, below: such rows are no longer taller.)*
+  - Still open, tracked in issue #274: scrollbar-jump p99 (below), `valign`, `FontTweak`s,
+    the mixed-font row height decision, colour emoji (T5), theme fonts instead of egui's font
+    definitions (T4), quad batching, page growth, hinting of synthetic bold, glyphs above
+    512 px (one atlas page; they were clipped at 341 px before T3 and are now skipped).
+
+- *[T4, 2026-12-12] Implemented* (`markise-text/src/{face,store,names}.rs`,
+  `markise-layout/src/text/{theme_fonts,parley_backend}.rs`, `markise-ui-egui/src/fonts.rs`,
+  `themes.rs`):
+  - **Importer → FontStore.** Each imported `@font-face` rule (`markise_theme::FontFace`, which
+    now records its theme folder as `root`) maps to a `FaceRule` (`local()` and file sources in
+    order; remote and `data:` sources are never loaded), weight range, italic, `unicode-range`.
+    The theme worker loads the rules (`LoadedFace::load`: file confined to the theme folder,
+    size cap, WOFF/WOFF2 unwrapped, validated, a collection face copied out) and the UI thread
+    only registers them (`FontStore::add_loaded`, no I/O; 24 µs for a plan of four faces). Load
+    failures go to the theme report.
+  - **CSS stacks per role.** The worker turns the theme's body, heading and mono stacks into a
+    `ParleyFontPlan` in CSS order: a family with a loaded `@font-face` face is matched by
+    `markise-text` per §4.1 (descriptors, reverse declaration order, `unicode-range`, cluster
+    support, synthesis only when the matched set lacks the style); an installed family is
+    resolved with ADR 0004's index and registered with up to four of its faces (nearest regular,
+    bold, italic, bold italic) so fontique matches weight and style; a generic family uses ADR
+    0004's platform lists and `sans-serif` ends the stack. Bold roles ask for weight 700.
+    The epaint chains follow as the fallback tail, each epaint face registered (without a copy)
+    once at weight 400 for regular roles and once at 700 for bold roles, so the tail never
+    emboldens a face the epaint path draws as is (the default theme uses the same faces as in T3).
+    This replaces T2/T3's bootstrap from egui's font definitions as the source of theme fonts;
+    the plan is built only when the parley path is selected (`ThemeManager::set_parley_fonts`).
+  - **One font index.** ADR 0004's scan of the platform font folders also fills the `local()`
+    index (`FaceNameIndex::insert`; full, PostScript and "family subfamily" names), so the
+    folders are read once. The scanner stays in `markise-ui-egui` (ttf-parser), feeding
+    `markise-text`'s index type, rather than moving down.
+  - **Row height (decision).** Themes give `line-height` as a number (the theme model stores a
+    factor), and CSS inherits a number as a number: inline code gets the paragraph's factor times
+    its own, smaller size, its line box is centred on its own glyphs and fits the paragraph's
+    row. The parley path does exactly that (a monospace run inside a paragraph takes the
+    paragraph's factor; an all-monospace text keeps its own), so a row with inline code is as
+    tall as a plain row — the same as in a browser and in the HTML export, and the same as the
+    epaint row (test `inline_code_does_not_grow_the_row_t4`, 1× and 2×; T3's absolute line
+    height made it 27 px against 26 px). Rows still follow the CSS line box, so inline content
+    that really overflows the strut grows its row as in CSS. Headings sitting a pixel lower at
+    2× (baseline rounding inside the snapped row) is kept.
+  - **Font misses.** Shaping on the parley path never touches files: theme faces and installed
+    families arrive as bytes from the theme worker, the epaint faces are already loaded or
+    mapped, and fontique's own system discovery is not used (no lazy family lookups). A
+    character no registered face covers is a miss: the layout reports it (`lacks_glyphs`), the
+    app asks the same theme worker for the fallback fonts (CJK, symbols; one worker thread, jobs in
+    order, a request equal to the last one is not sent again), and the font-generation bump relays the visible items, as on
+    the epaint path (ADR 0004 "lazy fallback fonts"). This is the bounded font-miss worker; a
+    per-script fallback beyond the epaint chain's faces is not looked up (T5/T6 with the
+    platform gate and the Linux policy). *[T6]* The same request now also loads the per-script
+    fallback families (§4.6).
+  - Tests: §4.1 cases still missing after T1 (variable `100 900` + static 700 face; an Arabic
+    word in one range stays one run; a face loaded on a worker registers and shapes with its
+    file gone) in `markise-text/tests/text.rs`; importer → FontStore → shaper
+    (`markise-layout/tests/it/theme_fonts.rs`: regular/bold/mono faces, no synthesis for a real
+    bold, synthesis for a missing one, missing and escaping files reported and falling back);
+    the gate — every built-in theme, light and dark, renders with its `@font-face` files when
+    they are present (synthetic files written at test time; drake: JetBrains Mono, lapis:
+    Cantarell / SourceHanSerifCN / JetBrainsMono, phycat: LXGW WenKai / CascadiaCode); the plan
+    keeps CSS order and the index scan fills the `local()` names (`markise-ui-egui` `fonts`).
+  - *Review round 1 (Codex, PR #276):* the epaint fallback resolver (ADR 0015) no longer
+    replaces a theme's stack: with theme fonts it is skipped when the stack's faces draw every
+    letter, digit and mark of the paragraph, and a choice it makes for a word the stack cannot
+    draw is appended behind the theme's families without rescaling (CSS matching still gives the
+    theme every cluster it covers); only a Preferences script font replaces the stack, as an
+    explicit user override. Installed faces for the plan are chosen by CSS face-set selection
+    (stretch, then style, then weight) for normal-width regular, bold, italic and bold-italic
+    requests instead of by absolute weight distance (weights 350/500/700: a 400 request needs
+    500; a condensed face no longer displaces the normal-width one); `SysFace` records the OS/2
+    width class.
+  - Not done here: the built-in themes still ship without their font files (OFL-1.1; the CJK
+    faces are tens of MB each) — they render with them when a user supplies the files or has
+    the `local()` fonts installed; `data:` sources; `@font-face` files on the epaint path;
+    epaint `FontTweak`s; colour emoji (T5).
+
+- *[T5, 2026-12-12] Implemented* (`markise-layout/src/{block,model/pieces}.rs`,
+  `markise-layout/src/text/{mod,parley_backend}.rs`, `markise-text/src/{layout,store}.rs`,
+  `markise-ui-egui/src/{fonts,text_paint/*}.rs`):
+  - **Remaining text kinds.** Tables, code blocks, the table of contents, footnotes and front
+    matter already went through the seam since T2; T5 checks them per kind against the epaint
+    path (`markise-layout/tests/it/remaining_text.rs`, 1× and 2×: same text primitives and row
+    counts, item heights within 3 pt, no `.notdef`). It found one gap: a **tab** in a code block
+    was `.notdef` on parley. A tab is now shaped as a space and widened to four spaces of its own
+    font by letter spacing on the tab alone (epaint's `FontTweak::tab_size`; one cluster, the
+    caret after it is after its whole width); a second shaping pass runs only for text with tabs.
+  - **Baseline shift instead of `valign`.** epaint's `valign` has no effect with an explicit
+    line height (it centres a smaller run in its row instead), so parity here means a visible
+    raise, as in CSS and the HTML export: the layout's `TextStyle` gains `baseline_shift`
+    (points, up): superscript and footnote references a third of the parent size up, subscript
+    a fifth down (`vertical-align: super` / `sub` in browsers). The parley painter applies it,
+    rounded to whole pixels (`ParleyBlock::run_dy_px`); rows, carets and selection keep the row
+    geometry (as epaint's rows do). Test: raise/drop within a pixel at 1× and 2×.
+  - **Colour emoji.** The platform's colour emoji face (`EMOJI_FACE`) is registered **without a
+    copy**: the whole file under the role aliases, every face with the alias's descriptors, so
+    its first face is matched first (`FontStore::register_interchangeable_faces`; only for files
+    whose faces share one glyph set). With colour emoji it moves in front of egui's monochrome
+    emoji faces in every parley chain (`fonts::for_parley`), and a grapheme cluster that asks
+    for emoji presentation (UTS #51: `Emoji_Presentation=Yes`, VS16, a flag, an emoji ZWJ
+    sequence; never with VS15) tries the colour face first, even when an earlier face covers it
+    — the Linux gate found DejaVu Sans drawing 😀 in monochrome. Text-presentation clusters
+    (VS15, or ☺ ✈ without VS16) keep their own order: the text faces, then egui's monochrome
+    emoji faces, the colour face behind them (review round 1, §4.2). Under `monocolorEmoji`
+    neither applies. COLRv1
+    and `monocolorEmoji`: §3 *[T5]*.
+  - **epaint `FontTweak` parity.** Only `tab_size` is matched. egui's bundled emoji faces carry
+    a size scale (0.81–0.88) and y offset that parley cannot apply per face (it scales per style
+    run): an emoji from egui's monochrome face is drawn about a fifth larger than on epaint.
+    Markise sets no tweak on document faces; with colour emoji the platform face (no tweak)
+    draws most emoji anyway. `thin_space_width` (U+2009/U+202F at half a space) is not matched.
+  - **Script fallback.** The parley path uses the epaint chain's tail for scripts the theme does
+    not cover: the platform CJK and symbol faces (loaded by the font-miss worker) and the colour
+    emoji face. That is what the platform gate checks; per-script lookup beyond those faces
+    (Thai, Devanagari, …) is T6 with the Linux policy (§4.6). *[T6]* Done: §4.6.
+  - **Platform gate (§5).** `markise-ui-egui/tests/it/platform_gate.rs`: with the OS's own fonts,
+    the colour emoji face is found and has its platform table kind (macOS sbix, Windows COLR,
+    Linux CBDT or COLRv1), a face / ZWJ family / flag / newer emoji shape as one glyph each, every
+    one is drawn in colour and in the text colour under `monocolorEmoji`, CJK text comes from
+    the platform CJK face, and the real app on the parley path paints colour emoji and CJK
+    (screenshot `gate-<os>.png`, colour atlas page used, colour pixels counted). CI runs it on
+    every OS of the matrix (Linux installs Noto Color Emoji and Noto CJK for that step) and
+    uploads the screenshots (`docs/ci.md`); a missing platform font is reported and skipped,
+    except on Linux, where the job requires them.
+
 **Font misses.** A fallback face that is not mapped yet, or a family not yet indexed, must not
 block the UI thread (async collection construction alone does not prevent later lazy lookups,
 mmaps and page faults). The shaper consults only faces already available; a miss enqueues the
@@ -536,6 +711,49 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
   fall in different pieces (UAX #9 N0); an RTL block whose later pieces start with neutrals or
   digits; an edit that flips the first strong character; inline markup spanning a cut (existing
   approximation, ADR 0002).
+- *[T5, 2026-12-12] Shipped in the documented degraded mode* (`markise-layout/src/model/pieces.rs`):
+  each piece is analysed alone with the **block's base direction**; option (b) (encoding the
+  whole line's levels with directional controls per piece) is not implemented, so levels,
+  bracket pairing and joining stop at a cut. What T5 does to keep that rare:
+  - **Cut positions** as above: a grapheme-cluster boundary right after a space, outside
+    explicit embeddings and isolates and outside matched bracket pairs (BD16 pairing of the
+    ASCII brackets, any matched pair, not only those holding strong characters — conservative).
+    Refinement: the piece ends at the last such cut within 4–8 KiB, else at the **first** one up
+    to 64 KiB (a smaller piece than a forced cut at 64 KiB), else at the forced cut (grapheme
+    boundary at or before 64 KiB; a single grapheme cluster longer than 64 KiB is never split,
+    its piece ends after it and is longer than 64 KiB). Inline-markup spans are not considered (ADR 0002
+    approximation). Lines up to 4 KiB are never cut, as before.
+  - **Base direction**: the block's first strong character (UAX #9 P2–P3, isolates skipped,
+    looked for within the first 64 KiB; none: LTR) is stored in each segment
+    (`Segment::Lines { rtl }`, part of the item hash) and passed to the shaper
+    (`StyledText::base_dir`); an unsegmented block keeps `Auto` (one layout finds it itself).
+    An edit that changes it rebuilds the leaf, re-keying every segment (bounded invalidation
+    (a)); other single-line edits keep the existing per-segment fast path.
+  - **Tests** (`markise-layout/tests/it/chunk_boundaries.rs`): a combining sequence, a ZWJ
+    family, regional-indicator flags, an Arabic word, nested isolates and a bracket pair
+    straddling 4 KiB are never split; at the 64 KiB forced cut graphemes stay whole and an
+    Arabic joining word **is** split (documents the loss); the later pieces of an RTL block that
+    start with digits are laid out RTL; an edit flipping the first strong character re-keys
+    every segment and equals a full rebuild; markup spanning a cut lays out on both backends.
+  - Deferred: option (b) levels per piece (S5 showed it feasible) and pre/post shaping context
+    at forced cuts (option a/c); the off-UI-thread whole-line analysis (TS-1) is moot until (b).
+  - *Review round 1 (Codex, PR #278):*
+    - Segmenting was quadratic (each piece rescanned the whole cut list: 13 / 144 / 817 ms for
+      1 / 4 / 10 MiB spaced lines, on the epaint path too). The piece end is now a binary search
+      over the ascending cuts; `heavy_suite_segmenting_a_spaced_line_scales_linearly` (16× the
+      line, < 40× the CPU work; 15.5× in debug, 122× before).
+    - Unmatched PDF/PDI drove the nesting depth negative, so a cut could land inside a later
+      isolate. Nesting is now a UAX #9 X1–X8 directional status stack (depth 125, overflow
+      counters): an unmatched terminator is ignored, PDF never closes an isolate, PDI closes the
+      embeddings inside its isolate.
+    - A forced cut split a grapheme cluster longer than 64 KiB (`a` + 40 000 × U+0301); such a
+      cluster is now kept whole (policy above).
+    - VS15 could still give a colour emoji: the colour face stood in front of the monochrome
+      emoji faces for every cluster. Text-presentation clusters now move it behind them (§4.1
+      *[T5]*); on macOS `✈︎` and `✈` came from Apple Color Emoji before.
+  - *Review round 2 (Codex, PR #278):* tab widening scanned the style runs backwards per tab
+    (O(tabs × runs) per piece); one forward walk over the resolved runs now gives every tab its
+    style (`StyledText::tab_style_ids`, same output), `heavy_suite_tab_styles_scale_linearly_with_tabs_and_runs`.
 
 ### 4.3 Document caret model (M2)
 
@@ -566,6 +784,26 @@ separates two notions and keeps paragraph-level analysis paragraph-wide:
   layout but not `DocPos`); model rebuild/resegmentation keeps the caret; selection across an
   image, a table and a code block; goal x preserved across an indented list and a horizontally
   scrolled code block; wrap-end and bidi-boundary affinity.
+- *[T7, 2026-12-12] Status.* The caret model was already format- and shaper-neutral since the
+  T2 seam (ADR 0006 §2.3: `DocPos`, item-relative `FragmentId` and source maps, moves in
+  `markise-layout/src/caret.rs` on `TextBlock` geometry), so T7 adds no parley-only editing code:
+  the parley path edits through the same code as epaint. T7 proves it with the §4.3 tests on
+  **both** shapers (`markise-engine/tests/it/caret_model.rs` over a headless surface for either
+  shaper, `tests/it/shaped.rs`): the same arrow/word/line positions on both shapers; entering a
+  styled span reveals its markers without moving the position; empty paragraph and empty cell;
+  cell to cell and leaving the table (and back); the code chunk boundary at line 48 (up/down
+  and left/right cross `CodeChunk(0)`/`CodeChunk(1)`); text–image–text stepping; a model rebuild
+  keeps the caret; selection rectangles in a paragraph, a table and a code block of one
+  selection; goal x across an indented list; wrap-end affinity (upstream row end, downstream
+  next row start); a bidi run boundary stepped once per grapheme, with a caret place for both
+  affinities on parley. Decisions:
+  - **Arrows stay logical** (source order, one stop per grapheme cluster) on both paths; visual
+    bidi movement is deferred (issue #274). Selection rectangles are already visual (T5
+    UAX #9 tests).
+  - Code blocks wrap, so "a horizontally scrolled code block" has no case today; the goal-x
+    test uses an indented list only.
+  - An image that is not loaded has no geometry, so its paragraph shows no selection highlight
+    until the picture arrives (unchanged, both paths).
 
 ### 4.4 IME composition
 
@@ -617,9 +855,71 @@ preedit: String, cursor: Option<Range<usize>>, phase: Composing | Ending }`.
   then a frame without IME events → cancel, selection text intact; `Ending` then `Preedit("x")`
   resumes; focus loss and document switch while composing; a selection spanning two paragraphs
   and a table cell (suppressed in all three fragments, single edit on commit).
+- *[T7, 2026-12-12] Implemented, on both shapers.* The state machine lives on the session
+  (`markise-engine/src/editor/ime.rs`, UI-free); the display is applied to the
+  **backend-neutral shaping input** (`markise-layout/src/compose.rs`): the replaced selection's
+  rendered bytes are cut from the `StyledText` and its source map, and the preedit is inserted
+  at the anchor as an underlined run with a `Synthetic` map piece, before the text is shaped.
+  So the same code shows a composition on the epaint path (the default) and on the parley path;
+  nothing is shaper-specific. Details and decisions:
+  - **Where it is applied**: in the inline builder's job output (paragraphs, headings, list
+    items, quotes, table cells, callout titles) and per code chunk (code blocks and the source
+    boxes of math, diagrams and front matter), so justification, row splitting and link marks
+    see the spliced text. Every item the composition touches gets it through
+    `ItemFocus::compose` (also items without the caret) and a changed cache key; other items
+    keep theirs (test `t7_composition_does_not_change_the_layout_of_other_items`). A preedit
+    update re-measures only the anchor's item.
+  - **No fragment for the anchor** (an empty paragraph, an empty table cell, the virtual
+    paragraph): the document view draws the preedit itself at the caret, shaped by the active
+    shaper, underlined, on the page background (`DocViewer::preedit_overlay`).
+  - **Positions are not tracked through edits**: any edit of the document while composing (a
+    reload, a menu command) drops the composition (`rev` check) instead of transforming its
+    anchor through live marks.
+  - **Delivered keys are the app's** *(review round 1, PR #280)*: egui-winit never delivers the
+    keys the platform IME consumes, so §4.4's "keys consumed by the IME are not commands" holds
+    without filtering. A key or text event that does reach the document view ends a composition
+    in either phase and is then handled normally: the platform can end a composition without an
+    empty preedit (macOS input-source switch; egui-winit drops winit's `Disabled`), and a stale
+    local composition must never swallow typing (test
+    `t7_r1_delivered_keys_and_text_end_a_stale_composition`, kittest, both shapers).
+  - **Final cancel window**: an `Ending` composition is cancelled at the end of the first frame
+    *after* the clearing one that delivered no IME event (the view asks for that frame), or by a
+    pointer press (a press while composing is left to the platform); a commit in the same frame as the clearing preedit (the order
+    winit uses) or in the next one is accepted. Focus loss and a view-mode switch cancel in
+    either phase and ask the platform to end its composition (`should_interrupt_composition`).
+  - **Virtual anchor** *(review round 1, PR #280)*: a composition at an editor-only virtual slot
+    (`DocPos::virt > 0`, e.g. the virtual paragraph after the last block) keeps that identity in
+    the display state (`CompositionLook::virtual_anchor`): it is not spliced into the fragment at
+    the same offset but drawn at the virtual caret, and the commit creates the paragraph (test
+    `t7_r1_preedit_at_the_virtual_paragraph_is_not_spliced_into_the_block_before`, both shapers).
+  - **Caret**: the IME caret (`IMEOutput::cursor_rect`, the candidate window) is at the end of
+    egui's `active_range_chars` in the preedit, else at its end; the blinking caret is drawn
+    there too. The selection highlight is not drawn while a composition replaces it. While
+    composing, the document caret (`EditorView::caret_rect`, which scrolling follows) is the
+    preedit caret, else the anchor, never the end of the replaced selection *(review round 2,
+    PR #280; test `t7_r2_scrolling_follows_the_preedit_not_the_selection_end`, both shapers)*.
+  - `ImeEvent::Enabled`/`Disabled` are deprecated in egui 0.37 and never sent by egui-winit
+    0.37; they are ignored, so the S2 sequence `… → Disabled → Commit` is tested without the
+    `Disabled` step.
+  - Not changed: Source mode and the source pane keep their own text-field IME handling; field
+    editors (code language, block forms) keep theirs.
+  - Tests: `markise-engine/tests/it/ime.rs` (each on both shapers): commit replaces the
+    selection in one undo step; commit in the clearing frame; a quiet frame after clearing
+    cancels with the selection and display intact and no undo step; `Ending` then a preedit
+    resumes at the same anchor; a pointer press cancels only after clearing, a delivered key in
+    either phase; focus loss / document
+    switch; an edit under the composition drops it; a selection over two paragraphs and a table
+    cell is hidden in every fragment (header row included), preedit in the first, one edit and
+    one undo step; preedit in a list item, heading, table cell and code block with the IME caret
+    after the anchor on the same row; the active range moves the IME caret; an empty paragraph
+    (overlay) still commits. `markise-ui-egui/tests/it/editing.rs` `t7_ime_*` (kittest, the real
+    app, both shapers): the IME caret follows the preedit, one undo step, a cancel keeps the selection, a mode switch cancels.
+  - **Real-IME gate (macOS)**: not run by the agent; the manual checklist is in the PR of T7
+    (#280) for the owner.
 - **Gate**: those tests plus **manual real-IME tests before M2 acceptance**: macOS Japanese
   (Kotoeri), Simplified Chinese Pinyin, Korean; Windows (MS-IME) and Linux (IBus or Fcitx) before
-  release. The web build's text agent is checked in the wasm smoke (T6).
+  release. The web build's text agent is checked in the wasm smoke (T6). *[T6]* Done with injected
+  browser composition events (§4.6); no real browser IME is driven.
 
 ### 4.5 Accessibility
 
@@ -629,6 +929,89 @@ caret and selection exposed as text selection, actions (set selection, scroll in
 ids derived from `FragmentId` (stable across frames and relayout), virtualised navigation
 (off-screen blocks represented by placeholder nodes or exposed on demand when the reader moves
 past the viewport). Tested with VoiceOver; NVDA and Orca before release.
+
+*[T8, 2026-12-12] Implemented — shaper-independent, so it serves **both** the epaint and the
+parley path:*
+
+- **Before T8** the document surface was one focusable egui widget without role, value or text:
+  a screen reader found an unnamed element and no text, caret or selection, on either shaper
+  (egui publishes text only for its own text widgets, from epaint galleys).
+- **Run model (`markise-layout/src/access.rs`, GUI-free).** `ItemAccess::describe` turns a
+  `BlockLayout` into text runs from `TextBlock::lines` and `TextBlock::clusters`, which both
+  shapers answer: one run per visual line of each source-mapped fragment, cut at links and every
+  255 characters (AccessKit stores word starts as `u8`; the parts are linked with
+  `next_on_line`), each with its value, character lengths, positions and widths in the line's
+  direction, word starts from the Unicode word boundaries the caret's word steps use, and
+  item-local bounds. A *character* is the shaper's cluster (epaint: a `char`; parley: a grapheme
+  cluster), i.e. the caret's step. The last line of a fragment and every hard break end with a
+  zero-width `\n` character (paragraph ends for the reader); the rows of a justified paragraph
+  and the segments of a large paragraph (§4.2) end one paragraph, not one per row or segment.
+  Empty paragraphs and the virtual paragraph get a `\n` run at their caret. Generated text
+  without source (list markers, labels, TOC entries) is not exposed as text.
+- **Caret and selection** map both ways through the fragment source maps
+  (`caret::text_pos` / `caret::rendered_pos`, the paths the caret model uses): `DocPos` → item
+  → fragment byte → (run, character), with the wrap affinity of §4.3 (Upstream stays at the end
+  of a wrapped line), and back. During an IME composition the preedit is part of the run text
+  (it is in the shaping input, §4.4) and the exposed caret is the IME caret inside it
+  (*review round 1*).
+- **Tree (`markise-ui-egui/src/viewer/access.rs`).** Built only while an accessibility client
+  is active (egui creates AccessKit nodes only then), in the frame after painting. The surface
+  node is a multi-line text input labelled *Document* (a read-only *document* when not editable:
+  Side by Side's rendered pane, review previews) with the selection as its text selection and
+  its scroll range. Under it, one node per exposed item — heading (with level), paragraph, list
+  item, block quote, code, math, table (rows; header cells as column headers, cells with column
+  indices) — link nodes (name = link text, URL = target) and the text runs, all with screen
+  bounds. Exposed items are the ones visible this frame (§4.5 "virtualised"; the half screen
+  laid out around the viewport is not exposed) plus the items of the selection ends, so the
+  caret and selection are
+  always in the tree. Descriptions are reused while an item's layout is unchanged. Node ids
+  derive from the surface id, the item's source position and the run's `FragmentId`, line and
+  part.
+- **Actions.** `SetTextSelection` on the surface sets the editor's selection (normalised to
+  caret stops); `ScrollUp` / `ScrollDown` page; `ScrollIntoView` on an item or run scrolls it
+  into view when it is outside. Focus is egui's.
+- Tests: `markise-layout/tests/it/access.rs` (both shapers: runs well formed and spelling the
+  rendered text, links as runs, caret round trip with wrap affinity, character boxes against
+  the caret geometry, long lines, empty anchors and segments);
+  `markise-ui-egui/tests/it/accessibility.rs` (kittest, the real app, both shapers, read back
+  with AccessKit's consumer library — what the platform adapters use: text and block roles,
+  caret and selection following editing, `SetTextSelection`, character bounds against the
+  painted caret, words and lines, IME preedit, a 3000-paragraph document exposing only the
+  laid-out items). kittest turns AccessKit on, so every UI test now also builds this tree and
+  passes egui's accessibility check (named links).
+- **VoiceOver gate: pending** (owner, manual checklist in the PR of T8). NVDA and Orca before
+  release.
+- *Review round 1 (Codex, PR #281):*
+  - **P1 — clusters cut inside a code point.** A cluster over 255 bytes was cut into AccessKit
+    characters every 255 bytes; AccessKit's consumer slices the value with these lengths. Cuts
+    now land on UTF-8 boundaries. Test `long_clusters_are_cut_at_char_boundaries_t8_r1`.
+  - **P2 — scroll actions never arrived.** egui applied the surface's `ScrollUp`/`ScrollDown`
+    to its own scroll areas when the surface widget was created. The surface now takes its
+    requests (and `ScrollIntoView` for the item and run nodes it exposed) out of the input
+    before that. Test `t8_r1_scroll_actions_page_the_document`.
+  - **P2 — `ScrollIntoView` not advertised.** Item and run nodes now support it (the macOS
+    adapter offers "scroll to visible" only then). Test `t8_r1_text_nodes_offer_scroll_into_view`.
+  - **P2 — a selection from an assistive technology kept the composition**, so a later commit
+    went to the old anchor. It now cancels the composition first, as a pointer press does
+    (§4.4), and asks the platform to interrupt it. Test
+    `t8_r1_selection_from_an_assistive_technology_ends_a_composition`.
+  - **P2 — preedits missing from the tree.** A fragment that maps only the preedit (a whole
+    plain paragraph selected, then composed) was dropped, and a preedit drawn as an overlay
+    (empty paragraph or cell, virtual paragraph) was absent. `ItemAccess::describe` takes the
+    shown preedit and keeps its fragment; the overlay's runs replace the item's caret-anchor
+    run; the exposed caret is the IME caret in the preedit. Test
+    `t8_r1_preedit_over_a_whole_paragraph_and_in_an_empty_one_is_exposed`.
+- Not done (issue #274): a reader moving past the exposed items without the caret (VoiceOver's
+  own cursor, "read all") stops at the last exposed run — the placeholder nodes or on-demand
+  exposure of the plan above; moving the caret or scrolling exposes the next items. Lists are
+  not grouped (no list node, item count or nesting level), list markers and task check states
+  are not exposed, images have no alt-text node, TOC entries and generated labels (callout
+  titles, list numbers) are not text. Character positions on a line that mixes directions
+  follow the line's direction (from its first and last characters), not each embedded run.
+  No text attributes (bold, italic, code), which AccessKit's adapters do not expose yet.
+  Markers revealed at the caret (live preview) are read as text while revealed. Item node ids
+  follow the item's source offset, so an edit above an item changes the ids of the items
+  after it (the caret's own item keeps its id).
 
 ### 4.6 Platform policy
 
@@ -643,6 +1026,105 @@ past the viewport). Tested with VoiceOver; NVDA and Orca before release.
   in a headless browser that loads fonts, shapes, paints through the atlas and exercises egui's
   IME text agent — compiling is not enough.
 
+*[T6, 2026-12-12] Implemented:*
+
+- **Linux / FreeBSD (decided as proposed).** `markise-text` no longer enables fontique's
+  `system` backend there. `FontStore` discovery loads the platform font folders (the
+  `FaceNameIndex` folders: `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts`,
+  `~/.fonts`) with fontique's path loader — each file is memory-mapped when a face of it is
+  first used, as fontique's own platform backends do (*replaced in review round 1 below*: own
+  hardened walk, XDG folders, families loaded on demand) — and sets what fontconfig used to answer
+  from explicit tables (`markise-text/src/{folder_fonts,script_fallback}.rs`): generic families
+  (`sans-serif`/`system-ui`: DejaVu Sans, Noto Sans, Liberation Sans, Cantarell, Ubuntu;
+  `serif`, `monospace`, `emoji`, `math` likewise) and per-script fallbacks (Arabic, Hebrew,
+  Thai, Lao, Khmer, Myanmar, Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu,
+  Kannada, Malayalam, Sinhala, Tibetan, Georgian, Armenian, Ethiopic; Han, kana and Hangul with
+  the Noto CJK faces first). The crate feature `fontconfig` restores fontique's fontconfig
+  backend (dlopen) for users who need their fontconfig rules; it is off by default, so no C
+  library is loaded. Users of this path: PDF/PNG export (`markise-pdf`) and `markise-text`
+  itself; the app's parley path never used fontique discovery (§4.1 "Font misses").
+  Not done: Han unification by locale (documents carry no language yet; Han gets the
+  Simplified Chinese face first), fontconfig's aliases and per-user rules (`fonts.conf`).
+- **Script fallback on the app's parley path, every platform.** The same tables, one per
+  platform (macOS: Thonburi, Kohinoor Devanagari, Geeza Pro, …; Windows: Leelawadee UI, Nirmala
+  UI, Segoe UI, …; Linux: Noto Sans Thai, Noto Sans Devanagari, …): when a document first shows
+  a character no loaded face has, the theme worker loads — with the CJK and symbol faces — the
+  first installed family of each non-CJK row (all its style faces; mapped from the OS-protected
+  folder, so a face costs only the pages drawn) into `ParleyFontPlan::scripts`. Every role's
+  chain tries them after the theme stack and the epaint chain, before the trailing generic
+  family. The epaint path is unchanged (it cannot shape these scripts anyway).
+- **wasm smoke.** `apps/markise-wasm-smoke` (wasm32 only; an empty library elsewhere) runs in a
+  headless browser with `wasm-bindgen-test` (`scripts/wasm-smoke.sh`, CI job `wasm smoke`,
+  `docs/ci.md`). Five tests: egui's bundled faces (bytes in the binary) as the Markise families
+  shape Latin text without `.notdef`; a WOFF 1.0 `@font-face` face from bytes
+  (`FaceSource::Bytes`) is CSS-matched and its GSUB `fi` ligature applied; Thai breaks inside a
+  spaceless run (`complex-scripts`, ICU4X dictionary data); the glyph atlas rasterises a block
+  with vello_cpu and uploads one page, painted as one textured mesh; eframe's web runner
+  (WebGL via glow) with its IME text agent — composition events on the agent's `<input>`
+  (`compositionstart`, `input` with `isComposing`, `compositionend`) reach an egui text field
+  as `Preedit`/`Commit`, and the committed text is shaped with `ParleyShaper` and painted
+  through the atlas in that frame. The atlas, rasteriser and painter are compiled from
+  `markise-ui-egui`'s `text_paint/{atlas,raster,paint}.rs` unchanged (painting moved out of
+  `text_paint/mod.rs` so these three files use no other module of the crate), because
+  `markise-ui-egui` does not build for wasm (file dialogs, file watching, trash, native menus).
+  Not covered: the Markise app and document layout in the browser, theme loading, real browser
+  IMEs (events are injected), pixels on the canvas (the test checks the atlas and the meshes,
+  not the WebGL output), browsers other than Chrome.
+- *Review round 1 (Codex, PR #279):*
+  - **P1 — folder discovery mapped every file.** fontique's path loader opened and
+    memory-mapped every entry of the scanned folders, unused files in writable user folders
+    included: a concurrent truncation could raise SIGBUS, a FIFO could block discovery, and
+    `face::open_file`'s regular-file check and owned snapshots were bypassed (PDF/PNG export on
+    Linux used this path with the default epaint shaper too). Discovery now walks the folders
+    itself (`names::font_files`: `.ttf`/`.otf`/`.ttc`/`.otc` entries that are regular files or
+    links to them, no FIFOs, sockets or devices, depth ≤ 5, linked folders not descended into,
+    as the `local()` name index always did) and reads each file once through `open_file`
+    (mapped only in the OS-protected `/usr/share/fonts`, an owned copy elsewhere) for its
+    family names and cmap coverage; the bytes are dropped. The same read feeds the `local()`
+    index. A family enters the fontique collection — read again through `open_file` and
+    validated, so a file changed since discovery is skipped — only when a layout needs it: the
+    first installed family of each generic list at discovery, named families of a style and
+    script fallbacks when a layout first shows them (`FontStore::prepare`,
+    `folder_fonts.rs`). This also loads script fallbacks only for the scripts documents use
+    (deferred before). Tests: `folder_discovery_skips_fifos_and_other_files_and_loads_on_demand_t6_r1`,
+    `folder_font_changed_after_discovery_does_not_crash_t6_r1` (both on every platform through
+    `FontStore::start_folder_discovery_in`).
+  - **P2 — XDG folders.** `FaceNameIndex::platform_dirs` on Linux/FreeBSD now follows
+    fontconfig's defaults and the XDG Base Directory variables: `$XDG_DATA_DIRS/*/fonts`
+    (default `/usr/local/share:/usr/share`) and the built-in `/usr/share/fonts`,
+    `/usr/local/share/fonts`, then `$XDG_DATA_HOME/fonts` (default `~/.local/share/fonts`) and
+    `~/.fonts`; relative values are ignored (`names::xdg_font_dirs`). Tests:
+    `xdg_font_dirs_follow_the_environment_t6_r1`, `platform_dirs_read_xdg_variables_t6_r1`
+    (Linux; serialised, the only environment-changing test of its binary).
+  - **P2 — fallback beyond the tables.** The tables stay the preference: the first installed
+    family of a script's row is that script's first fallback. Characters it does not cover —
+    or every character of a script with no row, and characters of no real script (Common,
+    Inherited), which parley resolves to the script of their run — go to the discovered family
+    covering most of them, from the cmap coverage recorded during discovery (no font is loaded
+    to decide; at most four new families per script and layout). Each (script, character) is
+    decided once. Test: `coverage_fallback_serves_unlisted_families_and_scripts_t6_r1`
+    (Noto Serif Thai alone serves Thai, a Cherokee face serves Cherokee, a symbol face serves ★,
+    the Noto Sans Thai row wins where it covers). The app's parley path still loads the table
+    rows only (`markise-ui-egui::fonts::add_script_fallbacks`); coverage there needs the ADR
+    0004 index to record coverage (issue #274).
+- *Review round 2 (Codex, PR #279):*
+  - **Windows CI:** `xdg_font_dirs_follow_the_environment_t6_r1` used Unix paths (absolute
+    from `/`, `:`-separated lists), which Windows does not treat as absolute; the test is now
+    Unix-only, like the XDG lookup it checks.
+  - **P2 — generic families without a table family.** With only unlisted families installed
+    (e.g. FreeSans, FreeSerif, FreeMono), `sans-serif`/`system-ui`, `serif` and `monospace`
+    had no family, and ASCII never reached coverage fallback. Such a generic now gets the
+    discovered family with the most printable ASCII, a family whose name fits the generic
+    (`Serif`, `Mono`/`Code`/`Courier`, neither) first among equals. ASCII is decided too
+    (under Latin; covered when a generic family has it, otherwise by coverage), with a
+    128-bit mask so ASCII text costs no hashing once decided. Test
+    `generic_families_fall_back_to_latin_coverage_t6_r2`.
+  - **P2 — budget-skipped characters were cached as done.** A character is recorded as
+    decided only when a fallback of its script has it, or when no loadable discovered family
+    has it; characters left over by the budget of four new families per script and layout stay
+    open for the next layout. Test `fallback_budget_leaves_characters_for_later_layouts_t6_r2`
+    (five single-symbol fonts).
+
 ## 5. Migration plan (small mergeable milestones)
 
 Each milestone keeps `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace` green,
@@ -656,11 +1138,17 @@ adds benches for what it introduces, and reports numbers against the NFRs.
 | T2 | Seam refactor in `markise-layout` (`TextShaper`/`TextBlock`/`FragmentId`); `EpaintShaper` only; no visible change | existing tests unchanged; link hits via `TextBlock` | kittest screenshots identical to main; viewer bench ±10 % |
 | | *[T2 status 2026-10-27]* | done: seam + `EpaintShaper`, plus an interim `ParleyShaper` and atlas painter behind `MARKISE_TEXT=parley` (above). Existing tests unchanged except how they reach the galley (`Prim::Text { text, .. }` + `text.galley()`); new seam tests run the same caret/hit/selection/wrap contract on both backends (`crates/markise-layout/tests/it/seam.rs`) | `theme_shots` (all 104 shots, every built-in theme light/dark) byte-identical to `main` on repeat runs (a cold first run once showed ≤ 1-level deltas in ~100 px of 6 shots that did not reproduce; harness nondeterminism, not seen on `main` reruns); viewer bench within noise on a loaded machine; warm-process probe of the 1 MB open: doc frame 4.8 → 5.0 ms (+3 %); app binary +4.9 MB (parley, fontique, ICU4X data, glifo) |
 | T3 | Glyph atlas + `ParleyShaper` behind a runtime switch (default epaint): paragraphs, headings, lists, quotes | glyph-run snapshots; atlas eviction/regeneration; kittest screenshots per shaper | NFR-3/5 benches pass on the parley path; RSS delta ≤ 10 MB (§3.1) |
+| | *[T3 status 2026-12-12]* | done (see *[T3]* in §4.1): bounded atlas with eviction/regeneration, faithful synthesis, egui's coverage curve and hinting, pixel-snapped rows; glyph-run snapshots, atlas tests, per-shaper kittest screenshots | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×), epaint / parley, before → after T3: open 1 MB 12.3 → 11.9 / 12.3 → 12.1 ms; open 10 MB 73.9 → 73.4 / 72.8 → 72.8 ms (NFR-2/3 OK); wheel p99 1.45 → 1.40 / 2.17 → 2.15 ms (NFR-5 OK at 120 fps); scrollbar jump p99 4.33 → 4.03 / 9.12 → 9.32 ms (60 fps OK, over S4's 8 ms: issue #274); NFR-10 idle 0 repaints both. Window start (warm, 1 MB): first frame 174–195 / 173–194 ms, document frame 200–221 / 200–220 ms. RSS Δ in a window +2–3 MB (§3.1). Default stays epaint |
 | T4 | Theme fonts on the parley path (§4.1), C3/TH-1/TH-2; ADR 0004 index reused (coordinate with the themes owner) | §4.1 matching tests; importer → FontStore integration | built-in themes render with their `@font-face` files when present |
+| | *[T4 status 2026-12-12]* | done (see *[T4]* in §4.1): `@font-face` faces loaded on the theme worker and CSS-matched, stacks in CSS order with installed families' real faces, epaint faces as the tail, one font-folder scan, row height decided (inline code takes the paragraph's line-height factor); §4.1 tests, importer → FontStore tests, built-in theme gate test, `theme_shots` with `MARKISE_SHOT_FONTS` | `cargo bench -p markise-ui-egui --bench viewer` (default theme, headless, Apple M1 Max, 1×), epaint / parley, T3 → T4: open 1 MB 11.9 → 11.9 / 12.1 → 12.3 ms; open 10 MB 73.4 → 73.0 / 72.8 → 72.0 ms; wheel p99 1.40 → 1.39 / 2.15 → 2.25 ms; scrollbar jump p99 4.03 → 4.15 / 9.32 → 9.22 ms (still #274); NFR-10 idle 0 both. `cargo bench -p markise-layout --bench layout -- theme-fonts`: installing a 4-face plan 24 µs; cold first screen of the 1 MB corpus at 2× 1.21 ms with bundled faces, 1.38 ms with theme faces (per-cluster CSS matching). Default stays epaint |
 | T5 | Remaining text on parley (tables, code, TOC, footnotes, front matter), chunk boundaries (§4.2: S5 design or the documented degraded mode), colour emoji incl. COLRv1 path and `monocolorEmoji` | per-kind tests; §4.2 boundary tests; UAX #9 selection-rect tests | **platform gate**: screenshot + fallback checks on macOS (sbix), Windows (Segoe UI Emoji COLR, YaHei) and Linux (Noto Color Emoji, Noto CJK) before parley becomes the default |
+| | *[T5 status 2026-12-12]* | done in the degraded mode of §4.2 (see *[T5]* in §3, §4.1, §4.2): per-kind tests (tables, code, TOC, footnotes, front matter vs epaint), tabs as four spaces, CSS baseline shift for superscript/subscript/footnote references, colour emoji (shared emoji face, COLRv1 via vello_cpu with outline fallback, `monocolorEmoji`), cut positions and block base direction for pieces, §4.2 boundary tests, UAX #9 selection-rect tests (LTR and RTL paragraphs), platform gate test with screenshots in CI | **Platform gate**: macOS run locally (Apple Color Emoji, sbix; Hiragino Sans GB; screenshot `gate-macos.png`); Windows and Linux from the `full-ci` run of PR #278 (artifacts `text-gate-<os>`). Bench, same machine and session, T4 → T5, epaint / parley: open 1 MB 12.8 → 11.7 / 13.1 → 12.5 ms; open 10 MB 74.5 → 72.6 / 73.0 → 74.8 ms; wheel p99 1.42 → 1.34 / 2.12 → 2.28 ms; scrollbar jump p99 4.18 → 4.17 / 9.44 → 9.14 ms (still #274); NFR-10 idle 0 both. `--bench layout -- theme-fonts` cold first screen 1.22 / 1.52 ms (bundled / theme faces) on both T4 and T5 today (the T4 row's 1.21 / 1.38 ms were a quieter machine). New `remaining-text` benches: cut positions of a 200 KiB line 1.13 ms (spaced) / 0.29 ms (no spaces, forced cuts); base direction of a 64 KiB neutral block 1.14 ms (only when its first strong character is that far in); 64 code lines with tabs 227 µs vs 191 µs with spaces. Default stays epaint until the jump p99 (#274) and the Windows/Linux gate are accepted |
 | T6 | wasm smoke (§4.6), Linux policy implemented | headless-browser test | fonts from bytes, shaping, atlas, IME agent work in the browser |
+| | *[T6 status 2026-12-12]* | done (see *[T6]* in §4.6): `apps/markise-wasm-smoke` with five `wasm-bindgen-test` browser tests (bundled faces from bytes, WOFF `@font-face` from bytes with GSUB ligature, Thai dictionary breaks, atlas raster + upload + one mesh per page, eframe web runner + IME text agent into a text field painted on the parley path); Linux/FreeBSD discovery from the font folders with explicit generic and per-script fallback tables, fontconfig as the opt-in `fontconfig` feature; per-script fallback families on the app's parley path on every OS; tests `script_fallback_tables_are_well_formed_t6`, `linux_folder_index_serves_generics_and_script_fallbacks_t6` (Linux CI), `script_fallback_families_reach_the_parley_chain_t6` | **Gate**: the five browser tests pass in headless Chrome on the Linux CI runner (SwiftShader WebGL; job `wasm smoke`, PR #279) and locally in a Chromium-based browser (`NO_HEADLESS=1`). CI cost: 3.5 min first run (runner install 67 s), 2 min 17 s with the cached runner and no Cargo cache (build 72 s, browser 7 s). Debug test wasm 85 MB (not a product build). No hot path changed: script families join a chain only after a missing glyph asked for the fallback, so the T5 bench numbers stand (not re-run). Not measured: Linux discovery time on a real desktop. Deferred (issue #274): Han unification by locale, fontconfig rules without the feature, canvas pixels, real browser IMEs, the app itself on wasm, coverage-based fallback on the app's parley path. Review round 1 (PR #279): hardened folder walk with on-demand family loads, XDG folders, coverage-based script fallback on the folder path (tests `*_t6_r1`); round 2: Latin-coverage generic families, characters left by the fallback budget retried, Unix-only XDG test (tests `*_t6_r2`). Default stays epaint |
 | T7 (M2) | Editing on the parley path: `DocPos`/fragments, moves, cross-fragment up/down, selection, IME (§4.3–4.4) | §4.3 and §4.4 tests; spec 02 §5.4/§10 scenarios | NFR-4 bench p99 < 16 ms in the 10 MB corpus; real-IME gate passed on macOS |
+| | *[T7 status 2026-12-12]* | done (see *[T7]* in §4.3 and §4.4): no parley-only editing code was needed (the T2 seam's caret model edits both paths); IME composition (state machine on the session, display on the backend-neutral shaping input, so it applies to **both** shapers, overlay for empty paragraphs/cells), IME caret at the preedit; §4.3 tests and §4.4 injected-event tests on both shapers, kittest IME tests on both shapers | **NFR-4**: `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load 10–15), new section "typing in the middle of the 10 MB document": 1000 keystroke frames (letters, Backspace, Enter, arrows, IME preedits, IME commits) through the real app frame (input, edit, layout, paint, tessellation), epaint / parley: p50 0.58 / 0.75 ms, **p99 6.05 / 6.84 ms**, max 8.77 / 8.09 ms (budget p99 < 16 ms: OK both); IME preedit frames p99 0.91 / 1.21 ms, IME commit frames p99 5.39 / 6.30 ms. Same run, T6 → T7 epaint / parley: open 1 MB 11.7 / 12.5 (T5) → 11.7 / 12.9 ms; open 10 MB 72.6 / 74.8 → 73.3 / 72.1 ms; wheel p99 1.34 / 2.28 → 1.48 / 2.83 ms; scrollbar jump p99 4.17 / 9.14 → 4.06 / 10.53 ms (still #274; loaded machine); NFR-10 idle 0 both. **Real-IME gate on macOS: pending** (owner, checklist in the PR). Deferred (issue #274): visual bidi arrow movement, preedit inside Source mode's own editor, a composition kept through edits (live marks). Default stays epaint |
 | T8 | Accessibility (§4.5) | AccessKit tree tests; screen-reader checks | VoiceOver usable for read, caret, select |
+| | *[T8 status 2026-12-12]* | done (see *[T8]* in §4.5), shaper-independent (both paths): text runs with character lengths, positions, widths, word starts and bounds from `TextBlock` lines and clusters; caret and selection as the surface's text selection, kept in sync with editing and IME; block roles (heading + level, paragraph, list item, quote, code, math, table rows / column headers / cells), link nodes; the visible items plus the selection ends' items; `SetTextSelection`, `ScrollUp`/`ScrollDown`, `ScrollIntoView`. Tests: `markise-layout/tests/it/access.rs` and kittest `markise-ui-egui/tests/it/accessibility.rs`, both shapers | `cargo bench -p markise-ui-egui --bench viewer` (headless, Apple M1 Max, 1×, shared machine at load ~10), T7 → T8 without an accessibility client, epaint / parley: open 1 MB 12.0 / 13.0 → 12.6 / 12.2 ms; open 10 MB 72.8 / 74.0 → 70.8 / 75.1 ms; wheel p99 1.48 / 2.53 → 1.36 / 2.61 ms; scrollbar jump p99 4.35 / 10.44 → 4.16 / 10.69 ms (still #274); keystroke → frame p99 6.48 / 6.69 → 5.98 / 6.55 ms; NFR-10 idle 0 both. **With an accessibility client** (new section: a pair of fresh 10 MB documents typed into the same way, without → with): keystroke p50 0.58 → 0.66 / 0.73 → 0.83 ms, **p99 5.74 → 5.79 / 6.68 → 6.42 ms** (NFR-4 < 16 ms: OK both), max 9.13 → 7.95 / 10.51 → 9.86 ms; IME preedit frames p99 0.90 → 1.27 / 1.34 → 1.45 ms; wheel scrolling p99 1.49 / 2.77 ms; 130–170 AccessKit nodes per frame. The platform adapter's own work (tree diffing in AccessKit's macOS/Windows/Unix adapters) is not in the headless numbers. **VoiceOver gate: pending** (owner, checklist in the PR). Deferred (issue #274): reading past the exposed items without moving the caret (placeholder nodes / exposure on demand), list grouping and markers, task states, image alt text, TOC and generated labels as text, exact positions on mixed-direction lines, text attributes, ids stable across edits above an item, NVDA/Orca. Review round 1 (PR #281): clusters cut at code point boundaries, scroll actions taken before egui's widget, `ScrollIntoView` advertised, an assistive technology's selection ends a composition, preedits exposed wherever shown (tests `*_t8_r1`). Default stays epaint |
 | T9 | Remove the epaint text path and the switch | full suite | only after T5–T8 gates; perf/RSS report; ADR 0002/0004 and NOTICE updated |
 
 ## 6. Spike plan (T0) with go/no-go thresholds
@@ -710,7 +1198,7 @@ Raw output, commands and caveats: `spikes/adr-0005/README.md` ("T0 spikes").
 |---|---|---|---|
 | S0 throughput | parley ≤ 3× epaint per shaped KiB | epaint 0.37 77.8 µs/KiB; parley fast path 1.59×; parley with CSS theme-face matching 2.33× | GO |
 | S0 first screen | 10 MB corpus cold < 10 ms | 1.32 ms (layout of the paragraphs filling 800 px at 2×) | GO |
-| S1 start | first interactive frame < 250 ms, store loading | warm 206–229 ms (epaint 188–216); cold first run 307 ms | GO warm; repeat cold in T3 |
+| S1 start | first interactive frame < 250 ms, store loading | warm 206–229 ms (epaint 188–216); cold first run 307 ms. *[T3]* real app, warm: 173–194 ms (epaint 174–195); cold not repeated (needs purged caches) | GO warm |
 | S1 paint | paragraph < 300 ms | warm 210–233 ms; cold first run 310 ms | GO warm |
 | S1 memory | RSS Δ ≤ 10 MB vs epaint | 1024² page +13.6…17.4 MB; **512² page +6.0…7.5 MB** | GO with a 512² initial page |
 | S1 faces | correct face per weight/range | regular 79 / digits 14 / bold 10 glyphs (expected), screenshots 1×/2× light/dark | GO |
@@ -725,7 +1213,8 @@ defects. **Recommended ADR changes ([T0] marks above):** vello_cpu as the only r
 swash); 512² initial atlas page; theme-face loading on a worker; S5 design per §4.2 (option b +
 off-thread analysis, upstream context API later); adopt ADR 0006 Q10 (`DocPos.virt`,
 item-relative `FragmentId`); keep `complex-scripts` as a feature (owner decision on +3.1 MB);
-move ADR 0004's font index into `markise-text` (T4).
+move ADR 0004's font index into `markise-text` (T4; *[T4]* done as one scan in ADR 0004's index
+that also fills `markise-text`'s `local()` index, see §4.1).
 
 ### 7.2 First round (2026-10-26)
 

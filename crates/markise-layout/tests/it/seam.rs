@@ -587,3 +587,182 @@ fn collection_face_index_is_kept_parley_t2() {
         );
     }
 }
+
+/// ADR 0005 T5: the colour emoji face is registered without a copy — a face of Apple Color
+/// Emoji's collection is some 190 MB — and its first face is the one matched.
+#[test]
+fn the_emoji_collection_is_shared_not_copied_t5() {
+    use epaint::text::{FontData, FontDefinitions};
+    let a = TestFont::new("Seam Emoji A").with_chars("ab", 500).build();
+    let b = TestFont::new("Seam Emoji B").with_chars("ab", 900).build();
+    let file: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = std::sync::Arc::new(ttc(&[a, b]));
+    let name = markise_layout::text::EMOJI_FACE;
+    let mut defs = FontDefinitions::empty();
+    defs.font_data
+        .insert(name.into(), std::sync::Arc::new(FontData::from_blob(file.clone(), 0)));
+    defs.families
+        .insert(FontFamily::Name(markise_layout::FAMILY_BODY.into()), vec![name.into()]);
+    let mut p = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let s = TextStyle::new(10.0, 12.0, FontRole::Body, Color32::BLACK);
+    let blk = p.shape(&StyledText::single("ab", s), None);
+    let runs = blk
+        .as_any()
+        .downcast_ref::<ParleyBlock>()
+        .unwrap()
+        .glyph_runs()
+        .to_vec();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].font.data().len(),
+        (*file).as_ref().len(),
+        "the whole file, shared"
+    );
+    assert_eq!(runs[0].font.index(), 0);
+    assert!(
+        runs[0].glyphs.iter().all(|g| (g.advance - 5.0).abs() < 0.01),
+        "{:?}",
+        runs[0].glyphs
+    );
+}
+
+/// Grapheme boundaries of `s`, including both ends.
+fn boundaries(s: &str) -> Vec<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut v: Vec<usize> = s.grapheme_indices(true).map(|(i, _)| i).collect();
+    v.push(s.len());
+    v
+}
+
+/// UAX #9 selection rectangles (ADR 0005 §6 S3, T5): for every range of a mixed-direction line,
+/// in an LTR and an RTL paragraph, the rectangles do not overlap and cover exactly the selected
+/// clusters; the whole line selects as one gap-free span.
+#[test]
+fn bidi_selection_rects_are_disjoint_and_exact_t5() {
+    use markise_layout::text::BaseDir;
+    let font = bidi_font().with_range('0', '9', 550);
+    let mut p = synthetic(&font);
+    let text = "hello אבג דהו 123 world";
+    for dir in [BaseDir::Ltr, BaseDir::Rtl] {
+        let mut st = StyledText::single(text, style());
+        st.base_dir = dir;
+        let b = p.shape(&st, None);
+        let cs = b.clusters();
+        let x_of = |byte: usize| cs.iter().find(|c| c.byte == byte).map(|c| c.x).unwrap();
+        let hello_first = x_of(0) < x_of(text.find("world").unwrap());
+        assert_eq!(hello_first, dir == BaseDir::Ltr, "{dir:?}: run order");
+        let line_w = b.lines()[0].size.x;
+        let bs = boundaries(text);
+        for (i, &a) in bs.iter().enumerate() {
+            for &e in &bs[i + 1..] {
+                let mut rects = b.selection_rects(LocalPos::down(a), LocalPos::down(e));
+                rects.sort_by(|r, q| r.min.x.total_cmp(&q.min.x));
+                for w in rects.windows(2) {
+                    assert!(w[1].min.x >= w[0].max.x - 0.5, "{dir:?} {a}..{e}: overlap {rects:?}");
+                }
+                let covered: f32 = rects.iter().map(|r| r.width()).sum();
+                let expect: f32 = cs.iter().filter(|c| c.byte >= a && c.byte < e).map(|c| c.advance).sum();
+                assert!(
+                    (covered - expect).abs() <= 1.0,
+                    "{dir:?} {a}..{e}: {covered} vs {expect}"
+                );
+            }
+        }
+        let all = b.selection_rects(LocalPos::down(0), LocalPos::down(text.len()));
+        let (x0, x1) = all.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), r| {
+            (lo.min(r.min.x), hi.max(r.max.x))
+        });
+        let covered: f32 = all.iter().map(|r| r.width()).sum();
+        assert!((x1 - x0 - covered).abs() <= 1.0, "{dir:?}: gaps in {all:?}");
+        assert!((covered - line_w).abs() <= 1.0, "{dir:?}: {covered} vs line {line_w}");
+    }
+}
+
+/// ADR 0005 T5 (found by the Linux gate: DejaVu Sans has monochrome 😀): with colour emoji,
+/// an emoji-presentation cluster takes the colour emoji face even when an earlier face of the
+/// chain covers it; text, and an emoji with VS15, stay with the text face.
+#[test]
+fn emoji_presentation_prefers_the_colour_face_t5() {
+    use epaint::text::{FontData, FontDefinitions};
+    let text_face = TestFont::new("Seam Text")
+        .with_chars("a\u{263A}\u{1F600}\u{FE0E}", 500)
+        .build();
+    let emoji = TestFont::new("Seam Emoji")
+        .with_chars("\u{1F600}\u{263A}\u{FE0F}", 900)
+        .build();
+    let name = markise_layout::text::EMOJI_FACE;
+    let mut defs = FontDefinitions::empty();
+    defs.font_data
+        .insert("text".into(), std::sync::Arc::new(FontData::from_owned(text_face)));
+    defs.font_data
+        .insert(name.into(), std::sync::Arc::new(FontData::from_owned(emoji)));
+    let chain = vec!["text".to_owned(), name.to_owned()];
+    defs.families
+        .insert(FontFamily::Name(markise_layout::FAMILY_BODY.into()), chain.clone());
+    defs.families.insert(FontFamily::Proportional, vec![name.into()]);
+    let mut p = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let s = TextStyle::new(10.0, 12.0, FontRole::Body, Color32::BLACK);
+    let advance = |p: &mut markise_layout::ParleyShaper, t: &str| {
+        let b = p.shape(&StyledText::single(t, s.clone()), None);
+        let runs = b.as_any().downcast_ref::<ParleyBlock>().unwrap().glyph_runs().to_vec();
+        runs.iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+            .collect::<Vec<f32>>()
+    };
+    assert_eq!(advance(&mut p, "a\u{1F600}"), vec![5.0, 9.0], "😀 from the colour face");
+    assert_eq!(advance(&mut p, "\u{263A}")[0], 5.0, "☺ (text presentation) stays");
+    assert_eq!(
+        advance(&mut p, "\u{263A}\u{FE0F}")[0],
+        9.0,
+        "☺ + VS16 takes the colour face"
+    );
+}
+
+/// PR #278 review: with colour emoji the colour face stands in front of egui's monochrome emoji
+/// face in every chain, so text presentation (VS15, or ☺ alone) took a colour glyph whenever
+/// the colour face maps the sequence (Apple Color Emoji does, `☺︎` on macOS) although a
+/// monochrome one exists. Text presentation keeps the monochrome face first.
+#[test]
+fn text_presentation_prefers_the_monochrome_emoji_face_t5() {
+    use epaint::text::{FontData, FontDefinitions};
+    let face = |f: TestFont| std::sync::Arc::new(FontData::from_owned(f.build()));
+    let text_face = TestFont::new("Seam Text").with_chars("a", 500);
+    let mono = TestFont::new("Seam Mono Emoji").with_chars("\u{263A}\u{1F600}", 700);
+    let colour = TestFont::new("Seam Colour Emoji")
+        .with_chars("\u{263A}\u{1F600}", 900)
+        .with_variation_sequence('\u{263A}', '\u{FE0E}', 900)
+        .colored();
+    let (name, mono_name) = (
+        markise_layout::text::EMOJI_FACE,
+        markise_layout::text::MONO_EMOJI_FACES[0],
+    );
+    let mut defs = FontDefinitions::empty();
+    defs.font_data.insert("text".into(), face(text_face));
+    defs.font_data.insert(mono_name.into(), face(mono));
+    defs.font_data.insert(name.into(), face(colour));
+    let chain = vec!["text".to_owned(), name.to_owned(), mono_name.to_owned()];
+    defs.families
+        .insert(FontFamily::Name(markise_layout::FAMILY_BODY.into()), chain.clone());
+    defs.families.insert(FontFamily::Proportional, chain);
+    let mut p = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let s = TextStyle::new(10.0, 12.0, FontRole::Body, Color32::BLACK);
+    let first_advance = |p: &mut markise_layout::ParleyShaper, t: &str| {
+        let b = p.shape(&StyledText::single(t, s.clone()), None);
+        let runs = b.as_any().downcast_ref::<ParleyBlock>().unwrap().glyph_runs().to_vec();
+        runs[0].glyphs[0].advance
+    };
+    assert_eq!(
+        first_advance(&mut p, "\u{263A}\u{FE0E}"),
+        7.0,
+        "☺︎ (VS15) from the monochrome face"
+    );
+    assert_eq!(
+        first_advance(&mut p, "\u{263A}"),
+        7.0,
+        "☺ (default text) from the monochrome face"
+    );
+    assert_eq!(
+        first_advance(&mut p, "\u{1F600}"),
+        9.0,
+        "😀 (emoji presentation) stays colour"
+    );
+}

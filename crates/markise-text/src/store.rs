@@ -15,7 +15,7 @@ use parley::{FontContext, FontFamilyName};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::coverage::{FaceCoverage, VsMode};
-use crate::face::{FaceError, FaceRule, FontBytes, LoadPolicy, face_count, load_rule};
+use crate::face::{FaceError, FaceRule, LoadPolicy, LoadedFace};
 use crate::matching::{self, FaceSlope, Request};
 use crate::names::FaceNameIndex;
 use crate::style::{Family, Generic, Slope, TextStyle};
@@ -39,6 +39,8 @@ pub(crate) struct ThemeFace {
 struct Discovery {
     collection: Collection,
     names: FaceNameIndex,
+    /// The font-folder index (folder discovery only).
+    folder: Option<crate::folder_fonts::FolderFonts>,
     elapsed: Duration,
 }
 
@@ -66,6 +68,9 @@ pub struct FontStore {
     discovery_time: Option<Duration>,
     #[cfg(not(target_arch = "wasm32"))]
     pending: Option<std::sync::mpsc::Receiver<Discovery>>,
+    /// Font-folder discovery (Linux/FreeBSD without fontconfig): families load on demand.
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<crate::folder_fonts::FolderFonts>,
     system_cache: HashMap<SystemKey, Option<(Blob<u8>, u32)>>,
     sel_cache: HashMap<SelKey, Option<Arc<RunSel>>>,
     /// (blob id, face index, char) → supported (single-character clusters).
@@ -115,7 +120,7 @@ pub(crate) fn to_generic(g: Generic) -> GenericFamily {
 
 /// Copies one face of a collection into a standalone sfnt (fontique registers every face of a
 /// blob under the override name, so a `local()` hit inside a .ttc must be isolated).
-fn extract_face(data: &[u8], index: u32) -> Option<Vec<u8>> {
+pub(crate) fn extract_face(data: &[u8], index: u32) -> Option<Vec<u8>> {
     use skrifa::raw::{FileRef, TableProvider};
     let font = match FileRef::new(data).ok()? {
         FileRef::Font(_) => return None,
@@ -129,6 +134,18 @@ fn extract_face(data: &[u8], index: u32) -> Option<Vec<u8>> {
         tables.insert(tag, d.as_bytes().to_vec());
     }
     Some(crate::face::sfnt(&tables))
+}
+
+/// A blob of face `index` of shared font bytes: a single font without a copy, a face of a
+/// collection copied out into a standalone sfnt; `None` when `index` is not a face of the file.
+fn shared_blob(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Option<Blob<u8>> {
+    use skrifa::raw::FileRef;
+    let data: &[u8] = (*bytes).as_ref();
+    match FileRef::new(data) {
+        Ok(FileRef::Font(_)) if index == 0 => Some(Blob::new(bytes.clone())),
+        Ok(FileRef::Collection(_)) => extract_face(data, index).map(|face| Blob::new(Arc::new(face))),
+        _ => None,
+    }
 }
 
 impl FontStore {
@@ -152,6 +169,8 @@ impl FontStore {
             discovery_time: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder: None,
             system_cache: HashMap::new(),
             next_private: 0,
             sel_cache: HashMap::new(),
@@ -187,9 +206,29 @@ impl FontStore {
     }
 
     /// Like [`FontStore::start_system_discovery`] with explicit name-index folders; `system`
-    /// false skips the platform collection (tests).
+    /// false skips the platform collection (tests). On Linux/FreeBSD without the `fontconfig`
+    /// feature the platform collection is the font-folder index of `dirs`
+    /// ([`FontStore::start_folder_discovery_in`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start_discovery_in(&mut self, dirs: Vec<std::path::PathBuf>, system: bool) {
+        let folders = cfg!(all(
+            any(target_os = "linux", target_os = "freebsd"),
+            not(feature = "fontconfig")
+        ));
+        self.spawn_discovery(dirs, system && !folders, system && folders);
+    }
+
+    /// Discovery from the font folders `dirs` alone, the Linux/FreeBSD policy without
+    /// fontconfig (ADR 0005 §4.6): a hardened folder walk indexes family names and coverage,
+    /// families are loaded when a layout needs them. Public for tests on every platform.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_folder_discovery_in(&mut self, dirs: Vec<std::path::PathBuf>) {
+        self.spawn_discovery(dirs, false, true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_discovery(&mut self, dirs: Vec<std::path::PathBuf>, system: bool, folders: bool) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.pending = Some(rx);
         std::thread::Builder::new()
@@ -202,10 +241,17 @@ impl FontStore {
                 });
                 // touch the family list so the platform enumeration happens here
                 let _ = collection.family_names().count();
-                let names = FaceNameIndex::scan(&dirs);
+                let (names, folder) = if folders {
+                    let (mut folder, names) = crate::folder_fonts::FolderFonts::scan(&dirs);
+                    folder.set_generic_families(&mut collection);
+                    (names, Some(folder))
+                } else {
+                    (FaceNameIndex::scan(&dirs), None)
+                };
                 let _ = tx.send(Discovery {
                     collection,
                     names,
+                    folder,
                     elapsed: t.elapsed(),
                 });
             })
@@ -269,6 +315,7 @@ impl FontStore {
             f.family_id = Self::register(&mut self.fcx.collection, f);
         }
         self.names = Some(Arc::new(d.names));
+        self.folder = d.folder;
         self.system_ready = true;
         self.discovery_time = Some(d.elapsed);
         self.system_cache.clear();
@@ -305,31 +352,23 @@ impl FontStore {
     }
 
     /// Loads an `@font-face` rule (sources in order, first that loads wins) and registers it
-    /// under a private family name. Bumps the generation.
+    /// under a private family name. Bumps the generation. Does file I/O and decoding: on a UI
+    /// thread prefer [`LoadedFace::load`] on a worker plus [`FontStore::add_loaded`].
     pub fn add_face(&mut self, rule: FaceRule) -> Result<FaceId, FaceError> {
-        let rule = rule.normalized();
-        let loaded = load_rule(&rule, &self.policy, self.names.as_deref())?;
-        let (bytes, index) = if face_count(loaded.bytes.as_ref()) > 1 || loaded.index > 0 {
-            match extract_face(loaded.bytes.as_ref(), loaded.index) {
-                Some(v) => (FontBytes::Owned(v), 0),
-                None => (loaded.bytes, loaded.index),
-            }
-        } else {
-            (loaded.bytes, loaded.index)
-        };
-        let axes: Vec<[u8; 4]> = skrifa::FontRef::from_index(bytes.as_ref(), index)
-            .map(|f| {
-                use skrifa::MetadataProvider;
-                f.axes().iter().map(|a| a.tag().to_be_bytes()).collect()
-            })
-            .unwrap_or_default();
+        let loaded = LoadedFace::load(&rule, &self.policy, self.names.as_deref())?;
+        Ok(self.add_loaded(loaded))
+    }
+
+    /// Registers a face loaded elsewhere (no I/O) under a private family name. Bumps the
+    /// generation.
+    pub fn add_loaded(&mut self, loaded: LoadedFace) -> FaceId {
         let id = self.faces.len();
         let mut face = ThemeFace {
-            rule,
+            rule: loaded.rule,
             private_name: format!("mk-ff-{}", self.next_private),
-            blob: Blob::new(Arc::new(bytes)),
-            index,
-            axes,
+            blob: loaded.blob,
+            index: loaded.index,
+            axes: loaded.axes,
             family_id: None,
         };
         self.next_private += 1;
@@ -338,7 +377,7 @@ impl FontStore {
         self.faces.push(face);
         self.sel_cache.clear();
         self.generation += 1;
-        Ok(id)
+        id
     }
 
     /// Removes all theme faces (theme switch). Bumps the generation.
@@ -376,7 +415,7 @@ impl FontStore {
     /// Registers font bytes as an installed ("system") family, as platform discovery would
     /// (tests, wasm builds that ship fonts as bytes).
     pub fn register_system_family(&mut self, family: &str, bytes: Vec<u8>, stretch: f32, weight: f32) {
-        self.register_blob(family, Blob::new(Arc::new(bytes)), stretch, weight);
+        self.register_blob(family, Blob::new(Arc::new(bytes)), Some(stretch), Some(weight));
     }
 
     /// Registers face `index` of shared font bytes (e.g. a memory-mapped file or another font
@@ -392,28 +431,75 @@ impl FontStore {
         stretch: f32,
         weight: f32,
     ) -> bool {
-        use skrifa::raw::FileRef;
-        let data: &[u8] = (*bytes).as_ref();
-        let blob = match FileRef::new(data) {
-            Ok(FileRef::Font(_)) if index == 0 => Blob::new(bytes.clone()),
-            Ok(FileRef::Collection(_)) => match extract_face(data, index) {
-                Some(face) => Blob::new(Arc::new(face)),
-                None => return false,
-            },
-            _ => return false,
+        self.register_shared_aliases(&[(family, weight)], bytes, index, stretch)
+    }
+
+    /// Like [`FontStore::register_system_family_shared`], under several family names, each with
+    /// its own weight descriptor; the font data is shared by all of them (a face of a collection is
+    /// copied out once). Lets one face serve as the regular face of one family and the bold face of
+    /// another without synthesis.
+    pub fn register_shared_aliases(
+        &mut self,
+        aliases: &[(&str, f32)],
+        bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        index: u32,
+        stretch: f32,
+    ) -> bool {
+        let Some(blob) = shared_blob(bytes, index) else {
+            return false;
         };
-        self.register_blob(family, blob, stretch, weight);
+        for (family, weight) in aliases {
+            self.register_blob(family, blob.clone(), Some(stretch), Some(*weight));
+        }
         true
     }
 
-    fn register_blob(&mut self, family: &str, blob: Blob<u8>, stretch: f32, weight: f32) {
+    /// Like [`FontStore::register_shared_aliases`] for a file whose faces are interchangeable
+    /// (a colour emoji collection such as Apple Color Emoji, whose faces share one glyph set):
+    /// the whole file is registered under each alias **without a copy**, every face with the
+    /// alias's descriptors, so the first face of the file is matched first and the others only
+    /// as further candidates. A face of such a collection can be some 190 MB, which a copy would
+    /// make resident (ADR 0005 T5). Returns false when the bytes are not a font or collection.
+    pub fn register_interchangeable_faces(
+        &mut self,
+        aliases: &[(&str, f32)],
+        bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        stretch: f32,
+    ) -> bool {
+        if skrifa::raw::FileRef::new((*bytes).as_ref()).is_err() {
+            return false;
+        }
+        let blob = Blob::new(bytes);
+        for (family, weight) in aliases {
+            self.register_blob(family, blob.clone(), Some(stretch), Some(*weight));
+        }
+        true
+    }
+
+    /// Registers face `index` of shared font bytes as a member of an installed family whose
+    /// stretch, style and weight are read from the font itself (so fontique matches weight and
+    /// style among the family's faces, as for a discovered system family).
+    pub fn register_family_face(
+        &mut self,
+        family: &str,
+        bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
+        index: u32,
+    ) -> bool {
+        let Some(blob) = shared_blob(bytes, index) else {
+            return false;
+        };
+        self.register_blob(family, blob, None, None);
+        true
+    }
+
+    fn register_blob(&mut self, family: &str, blob: Blob<u8>, stretch: Option<f32>, weight: Option<f32>) {
         self.fcx.collection.register_fonts(
             blob,
             Some(FontInfoOverride {
                 family_name: Some(family),
-                width: Some(FontWidth::from_percentage(stretch)),
+                width: stretch.map(FontWidth::from_percentage),
                 style: None,
-                weight: Some(FontWeight::new(weight)),
+                weight: weight.map(FontWeight::new),
                 axes: None,
             }),
         );
@@ -435,9 +521,57 @@ impl FontStore {
         self.families.contains_key(&family_key(name))
     }
 
-    /// Names of all system families (empty until discovery finished).
+    /// Names of all system families (empty until discovery finished; with folder discovery
+    /// also the families not loaded yet).
     pub fn system_family_names(&mut self) -> Vec<String> {
-        self.fcx.collection.family_names().map(str::to_owned).collect()
+        let loaded = self.fcx.collection.family_names().map(str::to_owned);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(folder) = &self.folder {
+            let mut v: Vec<String> = loaded.collect();
+            let more: Vec<String> = folder
+                .family_names()
+                .filter(|n| !v.iter().any(|x| x == n))
+                .map(str::to_owned)
+                .collect();
+            v.extend(more);
+            return v;
+        }
+        loaded.collect()
+    }
+
+    /// Font-folder discovery: loads what a layout of `text` with `styles` needs (named families
+    /// the folders have, script fallbacks for its characters; see `folder_fonts`). A no-op on
+    /// other discoveries.
+    pub(crate) fn prepare<'a>(&mut self, text: &str, styles: impl Iterator<Item = &'a TextStyle>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(folder) = &mut self.folder {
+            let theme = &self.families;
+            let names = styles.flat_map(|s| s.families.iter()).filter_map(|f| match f {
+                Family::Named(n) if !theme.contains_key(&family_key(n)) => Some(&**n),
+                _ => None,
+            });
+            if folder.prepare(text, names, &mut self.fcx.collection) {
+                self.system_cache.clear();
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (text, styles);
+    }
+
+    /// Font-folder discovery: the files discovery opened (tests).
+    #[doc(hidden)]
+    pub fn folder_opened_files(&self) -> Vec<std::path::PathBuf> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(folder) = &self.folder {
+            return folder.opened().to_vec();
+        }
+        Vec::new()
+    }
+
+    /// Is `family` loaded into the fontique collection (tests)?
+    #[doc(hidden)]
+    pub fn has_loaded_family(&mut self, family: &str) -> bool {
+        self.fcx.collection.family_id(family).is_some()
     }
 
     /// Font bytes and index of the system face that `family` resolves to for `style`.

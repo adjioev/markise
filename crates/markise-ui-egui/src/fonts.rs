@@ -17,9 +17,11 @@
 //! font folders and reading each face's name table; ~100 ms, so callers run it off the UI
 //! thread) and takes up to three installed families per stack, in stack order, as fallbacks in
 //! front of egui's defaults. Generic families (`serif`, `monospace`, …) map to per-platform
-//! lists; `sans-serif` / `system-ui` mean the default body font. `@font-face` rules contribute
-//! their `local("…")` names; their font **files are not loaded yet** (C3, the next milestone
-//! with custom shaping), so such families fall back to the next installed name in the stack.
+//! lists; `sans-serif` / `system-ui` mean the default body font. For epaint, `@font-face` rules
+//! contribute their `local("…")` names; their font files are not loaded, so such families fall
+//! back to the next installed name in the stack. For the parley path (ADR 0005 T4,
+//! [`FontRequest::parley`]) the worker also loads the `@font-face` faces and the installed
+//! families' faces into a [`ParleyFontPlan`] (CSS face matching happens in `markise-text`).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -28,7 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::{FontData, FontDefinitions, FontFamily};
 use markise_layout::block::{FontSet, RoleFaces, register_families};
-use markise_theme::{FontSource, Theme};
+use markise_layout::text::{InstalledFamily, ParleyFontPlan, PlanEntry};
+use markise_theme::{FontFace, FontSource, Theme};
 
 /// Candidate system font files of one platform.
 struct Candidates {
@@ -337,19 +340,42 @@ fn load_into(store: &Mutex<Store>, budget: usize, path: &Path, index: u32) -> Re
 }
 
 /// Font-data name of the platform's colour emoji font.
-pub const EMOJI_FONT: &str = "sys-emoji";
+pub const EMOJI_FONT: &str = markise_layout::text::EMOJI_FACE;
 
-/// The definitions the parley backend registers: all but the colour emoji face. Parley's font store
-/// copies a face of a collection into a standalone font, and Apple Color Emoji's is some 190 MB: on
-/// the UI thread, outside [`FONT_BUDGET`], and again on every reinstall. Until it can register a mapped
-/// face without a copy, the developer backend (`MARKISE_TEXT=parley`) goes without colour emoji.
-pub fn for_parley(defs: &FontDefinitions) -> FontDefinitions {
+/// egui's monochrome emoji faces (bundled), in front of which the colour emoji face moves on the
+/// parley path.
+const MONO_EMOJI_FONTS: [&str; 2] = markise_layout::text::MONO_EMOJI_FACES;
+
+/// The definitions the parley backend registers (ADR 0005 T5). The colour emoji face is
+/// registered without a copy (it is mapped, and a face of Apple Color Emoji's collection is some
+/// 190 MB). With colour emoji it moves in front of egui's monochrome emoji faces in every chain,
+/// which tells the parley shaper to draw emoji-presentation clusters in colour; text-presentation
+/// clusters (VS15, ☺ alone) still try the monochrome faces first there (PR #278 review). With
+/// `monocolorEmoji` it stays last, the monochrome faces come first and the painter draws colour
+/// glyphs in the text colour.
+pub fn for_parley(defs: &FontDefinitions, monocolor_emoji: bool) -> FontDefinitions {
     let mut out = defs.clone();
-    out.font_data.remove(EMOJI_FONT);
+    if monocolor_emoji || !out.font_data.contains_key(EMOJI_FONT) {
+        return out;
+    }
     for list in out.families.values_mut() {
-        list.retain(|n| n != EMOJI_FONT);
+        colour_emoji_first(list);
     }
     out
+}
+
+/// Moves the colour emoji face in front of the first monochrome emoji face of `list`.
+fn colour_emoji_first(list: &mut Vec<String>) {
+    let Some(from) = list.iter().position(|n| n == EMOJI_FONT) else {
+        return;
+    };
+    let Some(to) = list.iter().position(|n| MONO_EMOJI_FONTS.contains(&n.as_str())) else {
+        return;
+    };
+    if to < from {
+        let name = list.remove(from);
+        list.insert(to, name);
+    }
 }
 
 /// Like [`first`], but only a face mapped from the OS-protected folder: one read into memory would
@@ -488,13 +514,61 @@ pub struct SysFace {
     pub family: String,
     pub weight: u16,
     pub italic: bool,
+    /// Width in percent of normal (OS/2 `usWidthClass`, as CSS `font-stretch` keywords).
+    pub stretch: f32,
 }
 
-/// Index of the installed fonts by lowercase family, full and PostScript name.
+/// Index of the installed fonts by lowercase family, full and PostScript name. The same scan
+/// fills the parley path's `local()` index ([`SystemFonts::face_names`], ADR 0005 T4), so the
+/// platform folders are read once.
 #[derive(Debug, Default)]
 pub struct SystemFonts {
     pub faces: Vec<SysFace>,
     by_name: HashMap<String, Vec<usize>>,
+    names: markise_text::FaceNameIndex,
+}
+
+/// The names of one face that CSS `local()` matches: full name (name ID 4), PostScript name
+/// (ID 6), and "family subfamily" (typographic IDs 16/17, else legacy IDs 1/2).
+#[derive(Default)]
+struct LocalNames {
+    full: Option<String>,
+    postscript: Option<String>,
+    family: Option<String>,
+    subfamily: Option<String>,
+    typo_family: Option<String>,
+    typo_subfamily: Option<String>,
+}
+
+impl LocalNames {
+    /// Records the first name of each kind.
+    fn note(&mut self, id: u16, s: &str) {
+        let slot = match id {
+            1 => &mut self.family,
+            2 => &mut self.subfamily,
+            4 => &mut self.full,
+            6 => &mut self.postscript,
+            16 => &mut self.typo_family,
+            17 => &mut self.typo_subfamily,
+            _ => return,
+        };
+        slot.get_or_insert_with(|| s.to_owned());
+    }
+
+    fn index_into(self, idx: &mut markise_text::FaceNameIndex, path: &Path, index: u32) {
+        let loc = markise_text::FaceLocation {
+            path: path.to_path_buf(),
+            index,
+        };
+        for name in self.full.iter().chain(&self.postscript) {
+            idx.insert(name, loc.clone());
+        }
+        let family = self.typo_family.or(self.family);
+        let subfamily = self.typo_subfamily.or(self.subfamily);
+        if let (Some(f), Some(s)) = (family, subfamily) {
+            idx.insert(&format!("{f} {s}"), loc);
+        }
+    }
 }
 
 /// Platform font folders.
@@ -540,6 +614,7 @@ impl SystemFonts {
         for p in files {
             // owned, bounded read (see `read_font`), dropped after the name scan
             let Some(map) = read_font(&p) else { continue };
+            idx.names.count_file();
             let n = ttf_parser::fonts_in_collection(&map).unwrap_or(1).min(64);
             for i in 0..n {
                 let Ok(face) = ttf_parser::Face::parse(&map, i) else {
@@ -548,8 +623,9 @@ impl SystemFonts {
                 let mut family = None;
                 let mut typo = None;
                 let mut names = Vec::new();
+                let mut local = LocalNames::default();
                 for name in face.names() {
-                    if !matches!(name.name_id, 1 | 4 | 6 | 16) {
+                    if !matches!(name.name_id, 1 | 2 | 4 | 6 | 16 | 17) {
                         continue;
                     }
                     let Some(s) = name
@@ -559,13 +635,16 @@ impl SystemFonts {
                     else {
                         continue;
                     };
+                    local.note(name.name_id, &s);
                     match name.name_id {
                         1 if family.is_none() => family = Some(s.clone()),
                         16 if typo.is_none() => typo = Some(s.clone()),
+                        2 | 17 => continue,
                         _ => {}
                     }
                     names.push(s.to_lowercase());
                 }
+                local.index_into(&mut idx.names, &p, i);
                 let Some(family) = typo.or(family) else { continue };
                 let fi = idx.faces.len();
                 idx.faces.push(SysFace {
@@ -574,6 +653,7 @@ impl SystemFonts {
                     family: family.clone(),
                     weight: face.weight().to_number(),
                     italic: face.is_italic() || face.is_oblique(),
+                    stretch: stretch_percent(face.width()),
                 });
                 names.push(family.to_lowercase());
                 names.sort();
@@ -590,6 +670,12 @@ impl SystemFonts {
     pub fn global() -> &'static SystemFonts {
         static INDEX: OnceLock<SystemFonts> = OnceLock::new();
         INDEX.get_or_init(|| SystemFonts::scan(&font_dirs()))
+    }
+
+    /// The `local()` name index built by the same scan (full, PostScript and "family subfamily"
+    /// names → face location).
+    pub fn face_names(&self) -> &markise_text::FaceNameIndex {
+        &self.names
     }
 
     /// Faces whose family, full or PostScript name is `name` (case-insensitive), expanded to
@@ -665,6 +751,10 @@ pub struct FontRequest {
     pub sidebar: Vec<String>,
     pub locals: Vec<(String, String)>,
     pub scripts: std::collections::BTreeMap<String, String>,
+    /// The theme's `@font-face` rules (loaded only for the parley path).
+    pub faces: Vec<FontFace>,
+    /// Also build the parley path's font plan ([`ResolvedFonts::parley`], ADR 0005 T4).
+    pub parley: bool,
 }
 
 impl FontRequest {
@@ -686,6 +776,8 @@ impl FontRequest {
             sidebar: theme.sidebar.fonts.clone(),
             locals,
             scripts: Default::default(),
+            faces: theme.fonts.faces.clone(),
+            parley: false,
         }
     }
 
@@ -714,6 +806,8 @@ pub struct ResolvedFonts {
     pub chosen: Vec<(&'static str, Vec<String>)>,
     /// Stack names that are not installed (or are `@font-face` files, not loaded yet).
     pub missing: Vec<String>,
+    /// Theme fonts of the parley path (empty unless [`FontRequest::parley`]).
+    pub parley: ParleyFontPlan,
 }
 
 /// Families a generic CSS family name maps to on this platform; `None` = the default body
@@ -861,12 +955,148 @@ pub fn resolve_with(req: &FontRequest, idx: &SystemFonts) -> ResolvedFonts {
         mono: mono.unwrap_or_default(),
         sidebar,
     };
+    if req.parley {
+        out.parley = parley_plan(req, idx, &mut out.missing);
+    }
     out
 }
 
+// ---------------------------------------------------------------- parley path (ADR 0005 T4)
+
+/// The parley path's theme fonts: the `@font-face` rules loaded (files confined to the theme
+/// folder, `local()` names through [`SystemFonts::face_names`]) and the CSS stacks with their
+/// installed families. File reads: call on the theme worker. Load failures go to `missing`.
+fn parley_plan(req: &FontRequest, idx: &SystemFonts, missing: &mut Vec<String>) -> ParleyFontPlan {
+    let (faces, errors) = markise_layout::text::theme_fonts::load_theme_faces(&req.faces, Some(idx.face_names()));
+    missing.extend(errors);
+    let mut plan = ParleyFontPlan {
+        faces,
+        ..ParleyFontPlan::default()
+    };
+    plan.body = plan_stack(&req.body, idx, &mut plan);
+    if !req.heading.is_empty() {
+        plan.heading = Some(plan_stack(&req.heading, idx, &mut plan));
+    }
+    plan.mono = plan_stack(&req.mono, idx, &mut plan);
+    plan
+}
+
+/// One CSS stack in order: loaded `@font-face` families by name, installed families (generic
+/// names through the platform lists of [`generic`]) up to [`MAX_FALLBACKS`]; a sans-serif
+/// generic ends the stack (the epaint chain that follows starts with the default body font).
+fn plan_stack(stack: &[String], idx: &SystemFonts, plan: &mut ParleyFontPlan) -> Vec<PlanEntry> {
+    let mut out = Vec::new();
+    let mut installed = 0;
+    for name in stack {
+        if plan.has_theme_family(name) {
+            out.push(PlanEntry::Theme(name.trim().to_owned()));
+            continue;
+        }
+        let lower = name.trim().to_lowercase();
+        let candidates: Vec<String> = match generic(&lower) {
+            Some(None) => break,
+            Some(Some(list)) => list.iter().map(|s| s.to_string()).collect(),
+            None => vec![name.clone()],
+        };
+        for c in candidates {
+            if installed >= MAX_FALLBACKS {
+                return out;
+            }
+            let Some(i) = installed_family(&c, idx, plan) else {
+                continue;
+            };
+            if !out.contains(&PlanEntry::Installed(i)) {
+                out.push(PlanEntry::Installed(i));
+                installed += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Index of the installed family `name` in `plan`, loading its faces on first use.
+fn installed_family(name: &str, idx: &SystemFonts, plan: &mut ParleyFontPlan) -> Option<usize> {
+    let fam = idx.family_faces(name);
+    let family = fam.first()?.family.clone();
+    if let Some(i) = plan.installed.iter().position(|f| f.name.eq_ignore_ascii_case(&family)) {
+        return Some(i);
+    }
+    let faces: Vec<Arc<FontData>> = style_faces(&fam)
+        .into_iter()
+        .filter_map(|f| load_face(&f.path, f.index).ok())
+        .collect();
+    if faces.is_empty() {
+        return None;
+    }
+    plan.installed.push(InstalledFamily { name: family, faces });
+    Some(plan.installed.len() - 1)
+}
+
+/// The faces of a family that CSS face matching (CSS Fonts 4 §5.2: stretch, then style, then
+/// weight) picks for normal-width regular, bold, italic and bold italic requests, each face at
+/// most once. Registered alone, they let fontique make the same choices as over the whole family.
+fn style_faces<'a>(faces: &[&'a SysFace]) -> Vec<&'a SysFace> {
+    use markise_text::Slope;
+    let descriptors: Vec<markise_text::FaceDescriptors> = faces.iter().map(|f| descriptors(f)).collect();
+    let mut out: Vec<&SysFace> = Vec::new();
+    for (weight, slope) in [
+        (400.0, Slope::Normal),
+        (700.0, Slope::Normal),
+        (400.0, Slope::Italic),
+        (700.0, Slope::Italic),
+    ] {
+        let req = markise_text::matching::Request {
+            weight,
+            slope,
+            stretch: 100.0,
+        };
+        let Some(sel) = markise_text::matching::select(&descriptors, req) else {
+            continue;
+        };
+        for f in sel.faces.iter().map(|&i| faces[i]) {
+            if !out.iter().any(|o| o.path == f.path && o.index == f.index) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// CSS descriptors of an installed face.
+fn descriptors(f: &SysFace) -> markise_text::FaceDescriptors {
+    let slope = if f.italic {
+        markise_text::FaceSlope::Italic
+    } else {
+        markise_text::FaceSlope::Normal
+    };
+    let w = f32::from(f.weight);
+    markise_text::FaceDescriptors {
+        weight: (w, w),
+        slope,
+        stretch: (f.stretch, f.stretch),
+    }
+}
+
+/// `font-stretch` percentage of an OS/2 width class.
+fn stretch_percent(w: ttf_parser::Width) -> f32 {
+    use ttf_parser::Width::*;
+    match w {
+        UltraCondensed => 50.0,
+        ExtraCondensed => 62.5,
+        Condensed => 75.0,
+        SemiCondensed => 87.5,
+        Normal => 100.0,
+        SemiExpanded => 112.5,
+        Expanded => 125.0,
+        ExtraExpanded => 150.0,
+        UltraExpanded => 200.0,
+    }
+}
+
 /// [`resolve_with`] against the global system index (blocking on the first call).
-/// Also loads the system default faces (with the CJK and symbol fallbacks when `fallback`). File reads:
-/// call on the theme worker.
+/// Also loads the system default faces (with the CJK and symbol fallbacks when `fallback`, and on
+/// the parley path the per-script fallback families, [`add_script_fallbacks`]). File reads: call
+/// on the theme worker.
 pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
     let mut r = if req.is_empty() {
         ResolvedFonts::default()
@@ -874,7 +1104,27 @@ pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
         resolve_with(req, SystemFonts::global())
     };
     r.defaults = load_defaults(fallback);
+    if req.parley && fallback {
+        add_script_fallbacks(&mut r.parley, SystemFonts::global());
+    }
     r
+}
+
+/// The parley path's per-script fallback (ADR 0005 §4.6, T6): for each script row of this
+/// platform's table ([`markise_text::script_fallback`]) the first installed family, loaded into
+/// `plan` (all its style faces; mapped when they live in the OS-protected folder). The CJK rows
+/// are skipped: the CJK face of [`DefaultFaces`] serves them, as on the epaint path. Loaded with
+/// the CJK and symbol fallback, i.e. once a document shows a character no loaded face has.
+pub fn add_script_fallbacks(plan: &mut ParleyFontPlan, idx: &SystemFonts) {
+    use markise_text::script_fallback::{CJK_SCRIPTS, platform_table};
+    for row in platform_table().iter().filter(|r| !CJK_SCRIPTS.contains(&r.script)) {
+        let Some(i) = row.families.iter().find_map(|name| installed_family(name, idx, plan)) else {
+            continue;
+        };
+        if !plan.scripts.contains(&i) {
+            plan.scripts.push(i);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1143,24 +1393,60 @@ mod tests {
         assert_eq!(missing(&mut bundled, &FontFamily::Proportional, "🧪"), "🧪");
     }
 
-    /// The parley backend registers every face but the emoji one, which it would copy whole.
+    /// PR #278 review: on the parley path with colour emoji, text presentation (`✈︎`, U+2708
+    /// U+FE0E, or ✈ alone) took the platform's colour glyph although egui's monochrome emoji
+    /// face has one; emoji presentation (😀) still takes the colour face. Uses the platform's
+    /// fonts.
     #[test]
-    fn the_parley_backend_goes_without_the_emoji_face() {
+    fn text_presentation_avoids_the_colour_emoji_face_on_parley_t5() {
+        use markise_layout::TextShaper as _;
+        let defaults = load_defaults(false);
+        let Some((_, emoji)) = defaults.emoji.clone() else {
+            #[cfg(target_os = "macos")]
+            panic!("no Apple Color Emoji");
+            #[cfg(not(target_os = "macos"))]
+            return;
+        };
+        let defs = for_parley(&definitions_with(&defaults, &FontSet::default()), false);
+        let mut shaper = markise_layout::ParleyShaper::from_font_definitions(&defs);
+        let colour_bytes = (*emoji.font).as_ref().as_ptr();
+        let mut from_colour_face = |text: &str| {
+            let style =
+                markise_layout::TextStyle::new(14.0, 18.0, markise_layout::FontRole::Body, egui::Color32::BLACK);
+            let block = shaper.shape(&markise_layout::StyledText::single(text, style), None);
+            let parley = block.as_any().downcast_ref::<markise_layout::text::ParleyBlock>();
+            parley.unwrap().glyph_runs()[0].font.data().as_ptr() == colour_bytes
+        };
+        // ☺ is in the body face; ✈ (U+2708) only in the emoji faces
+        for text in ["\u{263A}\u{FE0E}", "\u{2708}\u{FE0E}", "\u{2708}"] {
+            assert!(!from_colour_face(text), "{text:?} takes a monochrome glyph");
+        }
+        assert!(from_colour_face("\u{1F600}"), "😀 takes the colour face");
+    }
+
+    /// The parley backend keeps the colour emoji face (ADR 0005 T5): in front of egui's
+    /// monochrome emoji faces with colour emoji, last of every chain with `monocolorEmoji`.
+    #[test]
+    fn the_parley_backend_puts_colour_emoji_first_unless_monocolor_t5() {
         let face = Arc::new(FontData::from_static(markise_text::keys::FONT));
         let defaults = DefaultFaces {
             emoji: Some((EMOJI_FONT.to_string(), face)),
             ..DefaultFaces::default()
         };
         let defs = definitions_with(&defaults, &FontSet::default());
-        let parley = for_parley(&defs);
-        assert!(!parley.font_data.contains_key(EMOJI_FONT));
-        assert!(parley.families.values().all(|l| !l.iter().any(|n| n == EMOJI_FONT)));
-        assert_eq!(
-            parley.font_data.len() + 1,
-            defs.font_data.len(),
-            "everything else stays"
-        );
-        assert_eq!(parley.families.len(), defs.families.len());
+        let pos = |l: &Vec<String>, n: &str| l.iter().position(|x| x == n);
+        let colour = for_parley(&defs, false);
+        assert_eq!(colour.font_data.len(), defs.font_data.len(), "every face stays");
+        for (fam, list) in &colour.families {
+            let (Some(emoji), Some(mono)) = (pos(list, EMOJI_FONT), pos(list, "NotoEmoji-Regular")) else {
+                continue;
+            };
+            assert!(emoji < mono, "{fam:?}: {list:?}");
+        }
+        let proportional = &colour.families[&FontFamily::Proportional];
+        assert!(pos(proportional, EMOJI_FONT) < pos(proportional, "NotoEmoji-Regular"));
+        let mono = for_parley(&defs, true);
+        assert_eq!(mono.families, defs.families, "monocolorEmoji keeps the epaint order");
     }
 
     #[test]
@@ -1193,9 +1479,163 @@ mod tests {
             italic: false,
             unicode_range: vec![],
             display: None,
+            root: None,
         });
         let r = FontRequest::of(&t);
         assert_eq!(r.locals, vec![("jb".to_string(), "JetBrains Mono".to_string())]);
         assert_ne!(r.key(), FontRequest::default().key());
+    }
+
+    /// ADR 0005 T4: one scan of the font folders feeds the `local()` index of the parley path.
+    #[test]
+    fn system_index_scan_fills_the_local_name_index_t4() {
+        let dir = tempfile::tempdir().unwrap();
+        let (regular, bold) = loco_faces();
+        std::fs::write(dir.path().join("r.ttf"), regular).unwrap();
+        std::fs::write(dir.path().join("b.otf"), bold).unwrap();
+        let idx = SystemFonts::scan(&[dir.path().to_path_buf()]);
+        let names = idx.face_names();
+        assert_eq!(names.files(), 2);
+        for name in [
+            "Loco Sans Bold",
+            "LocoSans-Bold",
+            "locosans-regular",
+            "Loco Sans Regular",
+        ] {
+            assert!(names.find(name).is_some(), "{name}");
+        }
+        assert_eq!(names.find("LocoSans-Bold").unwrap().path, dir.path().join("b.otf"));
+    }
+
+    fn loco_faces() -> (Vec<u8>, Vec<u8>) {
+        use markise_text::testing::TestFont;
+        let regular = TestFont::new("Loco Sans").with_range(' ', '~', 500).build();
+        let bold = TestFont::new("Loco Sans")
+            .style(700, false)
+            .with_range(' ', '~', 650)
+            .build();
+        (regular, bold)
+    }
+
+    /// ADR 0005 T4: the parley plan keeps CSS order — a loaded `@font-face` family, then an
+    /// installed family with its regular and bold faces; `local()` resolves through the index.
+    #[test]
+    fn parley_plan_keeps_css_order_and_loads_theme_and_installed_faces_t4() {
+        let fonts = tempfile::tempdir().unwrap();
+        let (regular, bold) = loco_faces();
+        std::fs::write(fonts.path().join("r.ttf"), &regular).unwrap();
+        std::fs::write(fonts.path().join("b.otf"), bold).unwrap();
+        let theme_dir = tempfile::tempdir().unwrap();
+        std::fs::write(theme_dir.path().join("prose.ttf"), regular).unwrap();
+        let css = "@font-face { font-family: Prose; src: url(prose.ttf); }\n\
+                   @font-face { font-family: Heavy; src: local('LocoSans-Bold'); }\n\
+                   body { font-family: Prose, 'Loco Sans', serif; }\n\
+                   h1, h2 { font-family: Heavy, Prose; }\n";
+        std::fs::write(theme_dir.path().join("t.css"), css).unwrap();
+        let path = theme_dir.path().join("t.css");
+        let imported = markise_theme::import_theme_file(&path, &Default::default()).unwrap();
+        let mut req = FontRequest::of(imported.variant(false));
+        req.parley = true;
+        let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
+        let r = resolve_with(&req, &idx);
+        let plan = &r.parley;
+        assert_eq!(plan.faces.len(), 2, "{:?} missing {:?}", plan.faces, r.missing);
+        assert_eq!(
+            plan.body,
+            vec![PlanEntry::Theme("Prose".into()), PlanEntry::Installed(0)]
+        );
+        assert_eq!(plan.installed[0].name, "Loco Sans");
+        assert_eq!(plan.installed[0].faces.len(), 2, "regular and bold");
+        let heading = plan.heading.as_ref().expect("heading stack");
+        assert_eq!(heading[0], PlanEntry::Theme("Heavy".into()));
+        // without the parley flag no theme face is read
+        req.parley = false;
+        assert!(resolve_with(&req, &idx).parley.is_empty());
+    }
+
+    /// ADR 0005 T6: the parley path's per-script fallback loads the first installed family of
+    /// this platform's Thai and Devanagari rows; a paragraph in those scripts then shapes without
+    /// `.notdef` on the default fonts. Synthetic fonts under the table's family names.
+    #[test]
+    fn script_fallback_families_reach_the_parley_chain_t6() {
+        use markise_layout::TextShaper as _;
+        use markise_text::testing::TestFont;
+        let family_of = |code: &[u8; 4]| {
+            let table = markise_text::script_fallback::platform_table();
+            table.iter().find(|r| &r.script == code).unwrap().families[0]
+        };
+        let (thai, deva) = (family_of(b"Thai"), family_of(b"Deva"));
+        let fonts = tempfile::tempdir().unwrap();
+        let thai_font = TestFont::new(thai).with_range('\u{0E01}', '\u{0E5B}', 700);
+        let deva_font = TestFont::new(deva).with_range('\u{0900}', '\u{097F}', 600);
+        std::fs::write(fonts.path().join("thai.ttf"), thai_font.build()).unwrap();
+        std::fs::write(fonts.path().join("deva.ttf"), deva_font.build()).unwrap();
+        let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
+        let mut plan = ParleyFontPlan::default();
+        add_script_fallbacks(&mut plan, &idx);
+        let names: Vec<&str> = plan.scripts.iter().map(|&i| plan.installed[i].name.as_str()).collect();
+        assert_eq!(names, [thai, deva]);
+
+        let defs = definitions_with(&DefaultFaces::default(), &FontSet::default());
+        let notdef = |plan: &ParleyFontPlan, text: &str| {
+            let mut shaper = markise_layout::ParleyShaper::with_fonts(&defs, plan);
+            let style =
+                markise_layout::TextStyle::new(10.0, 14.0, markise_layout::FontRole::Body, egui::Color32::BLACK);
+            let block = shaper.shape(&markise_layout::StyledText::single(text, style), None);
+            let parley = block.as_any().downcast_ref::<markise_layout::text::ParleyBlock>();
+            parley.unwrap().has_notdef()
+        };
+        for text in ["Thai: \u{0E01}\u{0E02}", "Hindi: \u{0915}\u{0916}"] {
+            assert!(notdef(&ParleyFontPlan::default(), text), "{text:?} needs the fallback");
+            assert!(!notdef(&plan, text), "{text:?}");
+        }
+    }
+
+    fn sys_face(name: &str, weight: u16, italic: bool, stretch: f32) -> SysFace {
+        SysFace {
+            path: PathBuf::from(name),
+            index: 0,
+            family: "F".into(),
+            weight,
+            italic,
+            stretch,
+        }
+    }
+
+    fn picked(faces: &[SysFace]) -> Vec<String> {
+        let refs: Vec<&SysFace> = faces.iter().collect();
+        style_faces(&refs)
+            .iter()
+            .map(|f| f.path.display().to_string())
+            .collect()
+    }
+
+    /// Codex P2 on #276: candidates follow CSS Fonts 4 matching, not absolute weight distance.
+    /// Weights 350/500/700: a 400 request matches 500 (400 looks at 400–500 first), not 350.
+    #[test]
+    fn installed_faces_follow_css_weight_rules_t4() {
+        let faces = [
+            sys_face("w350", 350, false, 100.0),
+            sys_face("w500", 500, false, 100.0),
+            sys_face("w700", 700, false, 100.0),
+        ];
+        let p = picked(&faces);
+        assert!(p.contains(&"w500".into()), "{p:?}");
+        assert!(p.contains(&"w700".into()), "{p:?}");
+        assert!(!p.contains(&"w350".into()), "{p:?}");
+    }
+
+    /// Stretch is matched first: a condensed face never displaces the normal-width one.
+    #[test]
+    fn installed_faces_prefer_normal_width_t4() {
+        let faces = [
+            sys_face("condensed", 400, false, 75.0),
+            sys_face("condensed-bold", 700, false, 75.0),
+            sys_face("normal", 400, false, 100.0),
+            sys_face("normal-bold", 700, false, 100.0),
+            sys_face("italic", 400, true, 100.0),
+        ];
+        let p = picked(&faces);
+        assert_eq!(p, vec!["normal", "normal-bold", "italic"], "{p:?}");
     }
 }

@@ -13,9 +13,11 @@
 //! - [`View`] keeps the scroll anchor and a Fenwick tree of item heights (estimated until laid
 //!   out) and lays out only the items that intersect the viewport plus a margin ([`view`]).
 
+pub mod access;
 pub mod block;
 pub mod cache;
 pub mod caret;
+pub mod compose;
 pub mod diagram;
 pub mod fenwick;
 pub mod highlight;
@@ -31,6 +33,7 @@ pub use block::{
     BlockLayout, FontSet, ImageState, Images, ItemFocus, LinkHit, Prim, ReviewView, RoleFaces, reveal_set,
 };
 pub use cache::{CacheKey, LayoutCache};
+pub use compose::{CompositionLook, ItemCompose};
 pub use diagram::{DiagramQuery, DiagramState, Diagrams, NoDiagrams};
 pub use highlight::{CodeQuery, Highlights, NoHighlights};
 pub use links::{AllResolved, LinkTargets};

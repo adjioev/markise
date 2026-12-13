@@ -17,7 +17,7 @@ use egui::{
 };
 use markise_doc::{ContainerKind, DocPos, DocumentFormat, FormatDoc, Params, Selection, planners};
 use markise_engine::editor::keymap::{Chord, Keymap, Platform};
-use markise_engine::editor::{EditorSession, EditorView, TxKind};
+use markise_engine::editor::{EditorSession, EditorView, ImePhase, TxKind};
 use markise_layout::block::{BlockLayout, Prim, color};
 use markise_layout::text::ParleyBlock;
 use markise_layout::{DocModel, TextShaper, View};
@@ -27,6 +27,7 @@ use crate::images::TextureStore;
 use crate::smooth_scroll::{self, SmoothScroll};
 use crate::text_paint::ParleyText;
 
+mod access;
 mod block_move;
 mod block_tools;
 mod card_edit;
@@ -188,6 +189,8 @@ pub struct DocViewer {
     platform: Platform,
     /// egui time of the last caret activity (blink phase, blink timeout).
     blink_from: f64,
+    /// Ask the platform to end its IME composition (we cancelled ours: focus loss).
+    ime_interrupt: bool,
     drag: Option<Drag>,
     /// A press on a task checkbox waiting for its release: its item by source position
     /// (start, ordinal among items starting there: indices shift when a paged model
@@ -292,6 +295,8 @@ pub struct DocViewer {
     /// The document holds only the first part of its file (progressive open, issue #126):
     /// [`WHOLE_DOCUMENT_COMMANDS`] are unavailable.
     pub partial: bool,
+    /// What the last frame exposed to accessibility clients (ADR 0005 §4.5).
+    access: access::AccessState,
 }
 
 impl DocViewer {
@@ -346,6 +351,7 @@ impl DocViewer {
             practice_ring: false,
             view_press: None,
             caret_screen: None,
+            ime_interrupt: false,
             hover: None,
             hover_cache: None,
             hover_key: None,
@@ -370,6 +376,7 @@ impl DocViewer {
             thumb_drag: Default::default(),
             smooth: Default::default(),
             partial: false,
+            access: Default::default(),
         }
     }
 
@@ -667,6 +674,8 @@ impl DocViewer {
         let rect = ui.available_rect_before_wrap();
         let id = ui.scope_id().with("markise-viewer");
         let page_rect = Rect::from_min_max(rect.min, pos2(rect.right() - SCROLLBAR_W, rect.bottom()));
+        // (before the surface widget: egui would apply its scroll requests to scroll areas)
+        let access_requests = self.take_access_requests(ui, id);
         let resp = ui.interact(page_rect, id, Sense::click_and_drag());
         self.last_surface = Some((id, rect));
         let painter = ui.painter_at(rect);
@@ -733,6 +742,10 @@ impl DocViewer {
             resp.request_focus();
         }
         let focused = resp.has_focus();
+        if !focused && self.ed.session.ime_cancel() {
+            // focus loss (also a mode or document switch) cancels the composition (ADR 0005 §4.4)
+            self.ime_interrupt = true;
+        }
         if focused {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -822,8 +835,12 @@ impl DocViewer {
             self.thumb_drag.release();
         }
 
+        // ---- input: accessibility actions (a screen reader moving the caret, scrolling)
+        let mut follow = self.access_actions(ui, &access_requests, vh, parley.as_deref_mut(), &*images);
+        if follow {
+            out.edited = true;
+        }
         // ---- input: keyboard editing
-        let mut follow = false;
         if focused {
             let events = ui.input(|i| i.events.clone());
             let mut ran = false;
@@ -841,6 +858,9 @@ impl DocViewer {
                         }
                         continue;
                     }
+                    if self.ime_takes(&e, editable) {
+                        continue;
+                    }
                     if editable && self.opens_block_library(&e) {
                         out.open_block_library = Some(String::new());
                         continue;
@@ -848,6 +868,8 @@ impl DocViewer {
                     ran |= self.handle_event(e, sh, &*images, editable, vh);
                 }
             });
+            let saw_ime = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Ime(_))));
+            self.ed.session.ime_end_frame(saw_ime);
             if let Some(t) = self.pending_copy.take() {
                 ctx.copy_text(t);
             }
@@ -867,6 +889,10 @@ impl DocViewer {
                 || self.section_buttons.iter().any(|r| r.contains(p))
         });
         let pressed = ui.input(|i| i.pointer.primary_pressed()) && resp.hovered() && !on_delete;
+        if ui.input(|i| i.pointer.any_pressed()) {
+            // a pointer press after the IME cleared its preedit is the final cancel (ADR 0005 §4.4)
+            self.ed.session.ime_pointer_press();
+        }
         // a click on a task checkbox toggles it (spec 02 §9): the press neither places the caret
         // nor starts a selection; the toggle happens on release over the same box (a press
         // dragged off the box does nothing)
@@ -1011,6 +1037,19 @@ impl DocViewer {
             }
         }
 
+        if self.ed.sync_composition() {
+            self.blink_from = now;
+            follow = true;
+        }
+        if self
+            .ed
+            .session
+            .composition()
+            .is_some_and(|c| c.phase == ImePhase::Ending)
+        {
+            // the frame after the IME cleared its preedit decides: commit or final cancel
+            ctx.request_repaint();
+        }
         if out.edited {
             self.ed.refresh_focus();
             self.blink_from = now;
@@ -1051,6 +1090,7 @@ impl DocViewer {
         });
         if !searching_selection
             && (focused || editable)
+            && self.ed.session.composition().is_none()
             && with_shaper(&ctx, parley.as_deref_mut(), |sh| self.ed.fix_selection(sh, &*images))
         {
             self.ed.refresh_focus();
@@ -1170,7 +1210,8 @@ impl DocViewer {
         }
         // ---- selection and caret
         let sel = self.ed.session.selection().primary();
-        if !sel.is_caret() {
+        // (a selection replaced by a composition is hidden until the commit)
+        if !sel.is_caret() && self.ed.session.composition().is_none() {
             let range = sel.range();
             let fill = color(theme.chrome.selection_bg).gamma_multiply(0.55);
             // rectangles first: painting inside `fonts_mut` would deadlock on the context lock
@@ -1193,15 +1234,29 @@ impl DocViewer {
                 painter.rect_filled(r, 0.0, fill);
             }
         }
+        self.access.overlay = None;
         if focused {
             let since = now - self.blink_from;
             let on = since >= BLINK_FOR || ((since / BLINK_HALF) as u64).is_multiple_of(2);
-            let caret = with_shaper(&ctx, parley.as_deref_mut(), |sh| self.ed.caret_rect(sh, &*images));
+            let preedit = self.preedit_overlay(&ctx, parley.as_deref_mut(), &*images);
+            let caret = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+                self.ed
+                    .preedit_caret_rect(sh, &*images)
+                    .or_else(|| self.ed.caret_rect(sh, &*images))
+            });
             self.caret_screen = None;
             if let Some(c) = caret {
                 let y0 = c.min.y - scroll_y as f32;
                 let y = y0 + smooth_scroll::shift_at(&tops, y0) + rect.top();
                 let r = Rect::from_min_size(pos2(left + c.min.x - 0.75, y), vec2(1.5, c.height().max(4.0)));
+                // a preedit no fragment shows (an empty paragraph or cell) is drawn at the caret
+                let r = match &preedit {
+                    Some(block) => {
+                        self.access.overlay = Some((block.clone(), pos2(r.center().x, r.top())));
+                        self.paint_preedit_overlay(&painter, ui, block, r, theme, parley.as_deref_mut())
+                    }
+                    None => r,
+                };
                 self.caret_screen = Some(r);
                 // (nothing to type in a block being practiced: an answer has its own ring)
                 let in_practice = self.ed.in_practice(self.ed.session.selection().primary().focus.offset);
@@ -1209,13 +1264,14 @@ impl DocViewer {
                     painter.rect_filled(r, 0.0, color(theme.text));
                 }
                 // IME: allowed while the surface has focus; the candidate window follows the
-                // caret (preedit display is M2e, ADR 0006 §6.3)
+                // caret, inside the preedit while composing (ADR 0005 §4.4)
+                let interrupt = std::mem::take(&mut self.ime_interrupt);
                 ctx.output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput {
                         purpose: Default::default(),
                         rect,
                         cursor_rect: r,
-                        should_interrupt_composition: false,
+                        should_interrupt_composition: interrupt,
                     })
                 });
             }
@@ -1224,6 +1280,16 @@ impl DocViewer {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(phase.max(0.02)));
             }
         }
+        // ---- accessibility: the document as text, caret and selection (ADR 0005 §4.5)
+        let frame = access::AccessFrame {
+            id,
+            rect,
+            left,
+            col_w,
+            visible: &visible,
+            editable,
+        };
+        self.publish_access(ui, &frame, parley.as_deref_mut(), &*images);
         // the I-beam only while the pointer is over the surface itself (not over the sidebar,
         // the toolbar or a window on top of it: `hovered` honours layers; issue #36)
         if resp.hovered() && !self.pointer_on_block_handle {
@@ -2003,6 +2069,85 @@ impl DocViewer {
         }
     }
 
+    /// IME routing of one input event (ADR 0005 §4.4); `true` when the composition took it.
+    /// A commit ends the composition with its target selected and is then typed as usual.
+    fn ime_takes(&mut self, e: &Event, editable: bool) -> bool {
+        let s = &mut self.ed.session;
+        match e {
+            Event::Ime(egui::ImeEvent::Preedit {
+                text,
+                active_range_chars,
+            }) => {
+                if editable {
+                    s.ime_preedit(text, active_range_chars.clone());
+                }
+                true
+            }
+            Event::Ime(egui::ImeEvent::Commit(_)) => {
+                s.ime_commit();
+                false
+            }
+            // the platform IME never lets egui deliver the keys it consumes: a delivered key or
+            // text is the app's, and ends a composition the platform left without telling us
+            Event::Key { pressed: true, .. } | Event::Text(_) => {
+                s.ime_key_input();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// The preedit shaped for drawing at the caret, when no fragment shows it (an empty
+    /// paragraph, table cell or the virtual paragraph).
+    fn preedit_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        parley: Option<&mut ParleyText>,
+        images: &dyn markise_layout::Images,
+    ) -> Option<Arc<dyn markise_layout::TextBlock>> {
+        let preedit = self.ed.session.composition()?.preedit.clone();
+        if preedit.is_empty() {
+            return None;
+        }
+        let theme = self.ed.view.theme().clone();
+        with_shaper(ctx, parley, |sh| {
+            if self.ed.preedit_caret_rect(sh, images).is_some() {
+                return None;
+            }
+            let mut st = markise_layout::TextStyle::new(
+                theme.font_size,
+                theme.line_px(),
+                markise_layout::FontRole::Body,
+                color(theme.text),
+            );
+            st.underline = true;
+            Some(sh.shape(&markise_layout::StyledText::single(preedit, st), None))
+        })
+    }
+
+    /// Draws `block` (the preedit) from the caret `at` on the page background; returns the
+    /// caret after it.
+    fn paint_preedit_overlay(
+        &self,
+        painter: &egui::Painter,
+        ui: &Ui,
+        block: &Arc<dyn markise_layout::TextBlock>,
+        at: Rect,
+        theme: &Theme,
+        parley: Option<&mut ParleyText>,
+    ) -> Rect {
+        let origin = pos2(at.center().x, at.top());
+        let caret = block.caret_rect(markise_layout::text::LocalPos::down(self.preedit_caret_byte()));
+        let bg = Rect::from_min_size(origin, block.size());
+        painter.rect_filled(bg, 0.0, color(theme.page_bg));
+        paint_text_block(painter, ui, block, origin, parley);
+        at.translate(vec2(caret.min.x, 0.0))
+    }
+
+    fn preedit_caret_byte(&self) -> usize {
+        self.ed.session.composition().map_or(0, |c| c.caret())
+    }
+
     /// One input event; returns `true` when it ran a command.
     /// `/` on a free line with a package that has something to offer (ADR 0022), or a document with
     /// sections, which needs no package for a new one (ADR 0026).
@@ -2432,7 +2577,7 @@ pub(crate) fn paint_text_block(
         let g = painter.layout_job((*galley.job).clone());
         painter.galley(pos, g, Color32::PLACEHOLDER);
     } else if let (Some(block), Some(p)) = (text.as_any().downcast_ref::<ParleyBlock>(), parley) {
-        p.atlas.paint(ui.ctx(), painter, block, pos);
+        p.paint(ui.ctx(), painter, block, pos);
     }
 }
 

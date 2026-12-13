@@ -638,6 +638,7 @@ impl MarkiseApp {
         let web_helpers = opts.web_helpers.clone();
         let mut themes = ThemeManager::new(opts.config, opts.system_fonts);
         themes.set_watch(opts.watch);
+        themes.set_parley_fonts(opts.text_backend == crate::text_paint::TextBackend::Parley);
         let diagrams = themes.diagrams();
         let mut vault = vault::VaultState::new(opts.parse.wikilinks);
         vault.highlight_allowed = opts.parse.highlight;
@@ -771,6 +772,11 @@ impl MarkiseApp {
 
     pub fn model(&self) -> Option<&Arc<DocModel>> {
         self.doc.as_ref().map(|d| d.viewer.model())
+    }
+
+    /// Counters of the parley glyph atlas (only with [`crate::TextBackend::Parley`]).
+    pub fn glyph_atlas_stats(&self) -> Option<crate::text_paint::AtlasStats> {
+        self.parley.as_ref().map(|p| p.atlas.stats())
     }
 
     /// The text of the document the preview shows (the model's document).
@@ -2100,10 +2106,19 @@ impl MarkiseApp {
         self.apply_review_read_only();
     }
 
+    /// A mode switch ends an IME composition in the document view without an edit (ADR 0005
+    /// §4.4).
+    fn cancel_composition(&mut self) {
+        if let Some(doc) = self.doc.as_mut() {
+            doc.viewer.ed.session.ime_cancel();
+        }
+    }
+
     fn toggle_source_now(&mut self) {
         if !self.card_edit_saved() {
             return;
         }
+        self.cancel_composition();
         if self.side_by_side {
             // ⌘/ from Side by Side → Source, full width (spec 04 §3.3)
             self.set_view_mode(ViewMode::Source);
@@ -2201,6 +2216,7 @@ impl MarkiseApp {
         if !self.card_edit_saved() {
             return;
         }
+        self.cancel_composition();
         match m {
             ViewMode::SideBySide => {
                 if !self.side_by_side {
@@ -2304,7 +2320,7 @@ impl MarkiseApp {
     fn theme_event(&mut self, ctx: &Context, e: ThemeEvent) {
         match e {
             ThemeEvent::Fonts(f) => {
-                self.install_fonts(ctx, crate::fonts::definitions_with(&f.defaults, &f.set));
+                self.install_fonts(ctx, crate::fonts::definitions_with(&f.defaults, &f.set), &f.parley);
                 self.fonts_pending = true;
                 ctx.request_repaint();
             }
@@ -2319,12 +2335,19 @@ impl MarkiseApp {
         }
     }
 
-    /// Hands font definitions to egui (and to the parley backend when it is selected).
-    fn install_fonts(&mut self, ctx: &Context, defs: egui::FontDefinitions) {
+    /// Hands font definitions to egui (and, with the theme's fonts, to the parley backend when it
+    /// is selected).
+    fn install_fonts(
+        &mut self,
+        ctx: &Context,
+        defs: egui::FontDefinitions,
+        plan: &markise_layout::text::ParleyFontPlan,
+    ) {
         if self.text_backend == crate::text_paint::TextBackend::Parley {
+            let mono = self.themes.monocolor_emoji();
             match &mut self.parley {
-                Some(p) => p.set_fonts(&defs),
-                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs)),
+                Some(p) => p.set_fonts(&defs, plan, mono),
+                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs, plan, mono)),
             }
         }
         ctx.set_fonts(defs);
@@ -2453,11 +2476,9 @@ impl MarkiseApp {
         if !crate::fonts::installed(ctx) {
             // faces were loaded by the theme worker (no font file access on the UI thread);
             // until they arrive egui's bundled fonts are used
-            let defs = match &self.themes.last_fonts {
-                Some(f) => crate::fonts::definitions_with(&f.defaults, &f.set),
-                None => crate::fonts::definitions_with(&Default::default(), &Default::default()),
-            };
-            self.install_fonts(ctx, defs);
+            let fonts = self.themes.last_fonts.clone().unwrap_or_default();
+            let defs = crate::fonts::definitions_with(&fonts.defaults, &fonts.set);
+            self.install_fonts(ctx, defs, &fonts.parley);
             self.font_gen += 1;
             ctx.request_repaint();
             return; // fonts apply at the next pass

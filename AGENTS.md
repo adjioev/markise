@@ -51,7 +51,7 @@ Layered workspace (`crates/*`, `apps/*`), lower layers never depend on higher on
 | L5 | `markise-mcp` | MCP server |
 | L6 | `egui-schema-form` | a native egui form from JSON (schema, UI hints, values); knows nothing of Markise or Markdown (ADR 0020) |
 | L6 | `markise-ui-egui` | egui front end |
-| apps | `markise`, `markise-cli`, `markise-web-helper` | desktop app, command line, the helper that draws blocks with the system's web engine (ADR 0023) |
+| apps | `markise`, `markise-cli`, `markise-web-helper`, `markise-wasm-smoke` | desktop app, command line, the helper that draws blocks with the system's web engine (ADR 0023), the browser smoke of the parley text path (ADR 0005 T6; wasm32 only) |
 | tests | `markise-corpus` | deterministic corpus for tests and benchmarks (dev-dependency only) |
 | tests | `markise-testfmt` | tiny line-based toy format proving the format seam (dev-dependency only) |
 

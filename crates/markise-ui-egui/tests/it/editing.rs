@@ -1616,3 +1616,120 @@ fn scrollbar_thumb_keeps_its_grab_point_and_reaches_the_end() {
         &shown[shown.len().saturating_sub(200)..]
     );
 }
+
+// ---- ADR 0005 §4.4 (T7): IME composition in the document view, on both shapers
+
+const BACKENDS: [markise_ui_egui::TextBackend; 2] = [
+    markise_ui_egui::TextBackend::Epaint,
+    markise_ui_egui::TextBackend::Parley,
+];
+
+fn preedit(h: &mut Harness<'static, MarkiseApp>, s: &str) {
+    h.event(Event::Ime(egui::ImeEvent::Preedit {
+        text: s.into(),
+        active_range_chars: None,
+    }));
+}
+
+fn commit(h: &mut Harness<'static, MarkiseApp>, s: &str) {
+    h.event(Event::Ime(egui::ImeEvent::Commit(s.into())));
+}
+
+/// The caret rectangle the frame gave the platform IME (candidate window position).
+fn ime_caret(h: &Harness<'static, MarkiseApp>) -> egui::Rect {
+    h.output().platform_output.ime.as_ref().expect("IME output").cursor_rect
+}
+
+fn composing(h: &mut Harness<'static, MarkiseApp>) -> bool {
+    h.state_mut().viewer().unwrap().ed.session.composition().is_some()
+}
+
+#[test]
+fn t7_ime_preedit_then_commit_is_one_undo_step() {
+    for backend in BACKENDS {
+        let (mut h, _) = open_with("ime-commit", "Hello world\n", backend);
+        key(&mut h, Key::End);
+        h.step();
+        let before = ime_caret(&h);
+        preedit(&mut h, "か");
+        h.step();
+        assert_eq!(text(&h), "Hello world\n", "{backend:?}: a preedit is not an edit");
+        let during = ime_caret(&h);
+        assert!(
+            during.min.x > before.min.x + 2.0,
+            "{backend:?}: the IME caret follows the preedit"
+        );
+        assert!((during.center().y - before.center().y).abs() < 2.0, "{backend:?}");
+        preedit(&mut h, "");
+        commit(&mut h, "家");
+        h.step();
+        assert_eq!(text(&h), "Hello world家\n", "{backend:?}");
+        assert!(!composing(&mut h), "{backend:?}");
+        h.key_press_modifiers(cmd(), Key::Z);
+        h.step();
+        assert_eq!(text(&h), "Hello world\n", "{backend:?}: one undo step");
+    }
+}
+
+#[test]
+fn t7_ime_clearing_without_commit_cancels_and_keeps_the_selection() {
+    for backend in BACKENDS {
+        let (mut h, _) = open_with("ime-cancel", "Hello world\n", backend);
+        key(&mut h, Key::End);
+        for _ in 0..5 {
+            h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+        }
+        h.step();
+        preedit(&mut h, "せ");
+        h.step();
+        assert!(composing(&mut h), "{backend:?}");
+        preedit(&mut h, "");
+        h.step();
+        h.step();
+        h.step();
+        assert!(!composing(&mut h), "{backend:?}: a frame without IME events cancelled");
+        assert_eq!(text(&h), "Hello world\n", "{backend:?}");
+        let sel = h.state_mut().viewer().unwrap().ed.session.selection().primary();
+        assert_eq!(sel.range(), 6..11, "{backend:?}: the selection is intact");
+    }
+}
+
+#[test]
+fn t7_ime_composition_ends_when_the_view_mode_changes() {
+    for backend in BACKENDS {
+        let (mut h, _) = open_with("ime-mode", "Hello\n", backend);
+        key(&mut h, Key::End);
+        preedit(&mut h, "か");
+        h.step();
+        assert!(composing(&mut h), "{backend:?}");
+        h.state_mut().toggle_source();
+        h.run_steps(3);
+        h.state_mut().toggle_source();
+        h.run_steps(3);
+        assert!(!composing(&mut h), "{backend:?}: the mode switch cancelled");
+        assert_eq!(text(&h), "Hello\n", "{backend:?}");
+    }
+}
+
+/// Codex review of #280 (P1): the platform can end a composition without an empty preedit (an
+/// input-source switch on macOS); keys and text egui delivers afterwards are the app's and must
+/// not be swallowed by a stale local composition.
+#[test]
+fn t7_r1_delivered_keys_and_text_end_a_stale_composition() {
+    for backend in BACKENDS {
+        let (mut h, _) = open_with("ime-stale", "Hello\n", backend);
+        key(&mut h, Key::End);
+        preedit(&mut h, "か");
+        h.step();
+        assert!(composing(&mut h), "{backend:?}");
+        h.event(Event::Text("a".into()));
+        h.step();
+        assert!(!composing(&mut h), "{backend:?}: delivered text ends the composition");
+        assert_eq!(text(&h), "Helloa\n", "{backend:?}: and is typed");
+        preedit(&mut h, "か");
+        h.step();
+        key(&mut h, Key::Backspace);
+        assert!(!composing(&mut h), "{backend:?}");
+        assert_eq!(text(&h), "Hello\n", "{backend:?}: Backspace is a command again");
+    }
+}

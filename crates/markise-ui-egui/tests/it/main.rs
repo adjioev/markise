@@ -3,6 +3,7 @@
 //! plus a `mod` line below), not as a new `tests/*.rs` file: each of those builds and
 //! links its own executable.
 
+mod accessibility;
 mod block_form;
 mod block_gaps;
 mod block_ids;
@@ -33,6 +34,7 @@ mod menus;
 mod open_latency;
 mod package_language;
 mod package_text;
+mod platform_gate;
 mod practice;
 mod preferences;
 mod progressive_open;
@@ -50,6 +52,7 @@ mod smoke;
 mod source_editor;
 mod tables;
 mod tasks_e2e;
+mod text_shots;
 mod themes;
 mod toolbar;
 mod updates;

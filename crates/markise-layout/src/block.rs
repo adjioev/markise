@@ -419,11 +419,18 @@ pub struct ItemFocus {
     /// whitespace lies outside the item's source span, so the item hash does not change while
     /// it grows (issue #16).
     pub trailing_len: u32,
+    /// The IME composition shown in this item (ADR 0005 §4.4): set by the view on every item
+    /// the composition touches, also when the caret is elsewhere.
+    pub compose: Option<crate::compose::ItemCompose>,
 }
 
 impl ItemFocus {
     pub fn is_empty(&self) -> bool {
-        self.reveal.is_empty() && !self.raw_source && !self.virtual_after && self.trailing_ws.is_none()
+        self.reveal.is_empty()
+            && !self.raw_source
+            && !self.virtual_after
+            && self.trailing_ws.is_none()
+            && self.compose.is_none()
     }
 }
 
@@ -634,6 +641,8 @@ struct Style {
     underline: bool,
     strike: bool,
     valign: Align,
+    /// Baseline shift in points, positive up ([`TextStyle::baseline_shift`]).
+    shift: f32,
     /// `letter-spacing` in points.
     letter_spacing: f32,
     /// Background grows by this much around the text (inline code padding).
@@ -653,6 +662,7 @@ impl Style {
             underline: false,
             strike: false,
             valign: Align::BOTTOM,
+            shift: 0.0,
             letter_spacing: 0.0,
             expand_bg: 0.0,
             transform: TextTransform::None,
@@ -671,9 +681,32 @@ impl Style {
             underline: self.underline,
             strike: self.strike,
             valign: self.valign,
+            baseline_shift: self.shift,
             letter_spacing: self.letter_spacing,
         }
     }
+}
+
+/// The base direction of a chunked block's pieces (ADR 0005 §4.2 degraded mode: each piece is
+/// analysed alone, with the whole block's direction); `Auto` for an unchunked block, whose one
+/// layout finds the block's first strong character itself.
+fn segment_base_dir(seg: Option<&BlockSegment>) -> crate::text::BaseDir {
+    match seg {
+        Some(BlockSegment::Lines { rtl: true, .. }) => crate::text::BaseDir::Rtl,
+        Some(BlockSegment::Lines { rtl: false, .. }) => crate::text::BaseDir::Ltr,
+        _ => crate::text::BaseDir::Auto,
+    }
+}
+
+/// Baseline raise of a superscript (and footnote reference) in a run of `parent` points:
+/// a third of the parent's size, as browsers place `vertical-align: super`.
+fn superscript_shift(parent: f32) -> f32 {
+    parent / 3.0
+}
+
+/// Baseline drop of a subscript: a fifth of the parent's size (`vertical-align: sub`).
+fn subscript_shift(parent: f32) -> f32 {
+    -parent / 5.0
 }
 
 /// Link byte ranges of a job and their targets.
@@ -772,6 +805,8 @@ struct InlineBuilder<'a> {
     link_targets: Option<&'a dyn crate::links::LinkTargets>,
     /// How review marks are shown (issue #88).
     review: ReviewView,
+    /// The IME composition shown in the item ([`ItemFocus::compose`]).
+    compose: Option<&'a crate::compose::ItemCompose>,
 }
 
 impl<'a> InlineBuilder<'a> {
@@ -796,6 +831,7 @@ impl<'a> InlineBuilder<'a> {
             measure: false,
             link_targets: None,
             review: ReviewView::All,
+            compose: None,
         }
     }
 
@@ -861,6 +897,7 @@ impl<'a> InlineBuilder<'a> {
             self.reveal = &f.reveal;
             self.trailing = f.trailing_ws;
             self.src = src;
+            self.compose = f.compose.as_ref();
         }
         self
     }
@@ -953,6 +990,7 @@ impl<'a> InlineBuilder<'a> {
         strut.underline = false;
         strut.strike = false;
         strut.valign = Align::BOTTOM;
+        strut.shift = 0.0;
         strut.letter_spacing = 0.0;
         strut.line_height = strut_lh;
         let mut space = strut.clone();
@@ -1078,7 +1116,22 @@ impl<'a> InlineBuilder<'a> {
         let mut job = std::mem::take(&mut self.job);
         self.finish(&mut job);
         job.source_map = Some(Arc::new(std::mem::take(&mut self.map)));
-        (job, std::mem::take(&mut self.links))
+        let mut links = std::mem::take(&mut self.links);
+        self.show_composition(&mut job, &mut links);
+        (job, links)
+    }
+
+    /// Hides the replaced selection and inserts the preedit (ADR 0005 §4.4), moving the
+    /// marks with the text.
+    fn show_composition(&self, job: &mut StyledText, links: &mut Links) {
+        let Some(c) = self.compose else { return };
+        let Some(splice) = crate::compose::apply(job, c) else {
+            return;
+        };
+        for (r, _) in links.iter_mut() {
+            *r = splice.map_range(r);
+        }
+        links.retain(|(r, _)| !r.is_empty());
     }
 
     fn flush(&mut self) {
@@ -1087,7 +1140,8 @@ impl<'a> InlineBuilder<'a> {
             let mut job = std::mem::take(&mut self.job);
             self.finish(&mut job);
             job.source_map = Some(Arc::new(std::mem::take(&mut self.map)));
-            let links = std::mem::take(&mut self.links);
+            let mut links = std::mem::take(&mut self.links);
+            self.show_composition(&mut job, &mut links);
             self.segments.push(Segment::Text(job, links));
         } else {
             self.map = SourceMap::default();
@@ -1424,11 +1478,14 @@ impl<'a> InlineBuilder<'a> {
             InlineKind::Sub | InlineKind::Sup => {
                 let mut c = st.clone();
                 c.size = (st.size * 0.75).round();
-                c.valign = if matches!(n.kind, InlineKind::Sup) {
-                    Align::TOP
-                } else {
-                    Align::BOTTOM
-                };
+                let sup = matches!(n.kind, InlineKind::Sup);
+                c.valign = if sup { Align::TOP } else { Align::BOTTOM };
+                c.shift = st.shift
+                    + if sup {
+                        superscript_shift(st.size)
+                    } else {
+                        subscript_shift(st.size)
+                    };
                 self.nodes(r, &n.children, &c, false);
             }
             InlineKind::Link { target, .. } => {
@@ -1549,6 +1606,7 @@ impl<'a> InlineBuilder<'a> {
                 let mut c = st.clone();
                 c.size = (st.size * 0.75).round();
                 c.valign = Align::TOP;
+                c.shift = st.shift + superscript_shift(st.size);
                 c.color = color(t.link);
                 self.push_src(&format!("[{label}]"), &c, &n.source, false);
             }
@@ -2340,6 +2398,7 @@ pub fn layout_item(
                 x,
                 y,
                 width,
+                p.focus.and_then(|f| f.compose.as_ref()),
             );
         }
         _ if p.disclosure.is_some() => {
@@ -2436,6 +2495,7 @@ pub fn layout_item(
                             if job.text.trim().is_empty() {
                                 continue;
                             }
+                            job.base_dir = segment_base_dir(item.segment.as_ref());
                             let frag = FragmentId::new(if multi {
                                 FragmentKind::Run(si as u32)
                             } else {
@@ -2629,6 +2689,7 @@ pub fn layout_item(
                 y,
                 width,
                 hl,
+                p.focus.and_then(|f| f.compose.as_ref()),
             );
         }
         ItemKind::Math => {
@@ -2672,6 +2733,7 @@ pub fn layout_item(
                         x,
                         y,
                         width,
+                        p.focus.and_then(|f| f.compose.as_ref()),
                     );
                 }
             }
@@ -2717,6 +2779,7 @@ pub fn layout_item(
                     x,
                     y,
                     width,
+                    p.focus.and_then(|f| f.compose.as_ref()),
                 );
             }
         }
@@ -2734,6 +2797,7 @@ pub fn layout_item(
                 x,
                 y,
                 width,
+                p.focus.and_then(|f| f.compose.as_ref()),
             );
         }
         ItemKind::Table => {
@@ -2915,6 +2979,9 @@ pub fn layout_item(
                 st.line_height = st.size * 1.45;
                 let mut body_job = StyledText::single(lines_text(text, &lines), st.text_style());
                 body_job.source_map = Some(Arc::new(lines_map(&lines, origin)));
+                if let Some(c) = p.focus.and_then(|f| f.compose.as_ref()) {
+                    crate::compose::apply(&mut body_job, c);
+                }
                 let g = shaper.shape(&body_job, wrapped(width - 2.0 * bx.padding));
                 inner += 4.0 + g.size().y;
                 body = Some(g);
@@ -3990,8 +4057,11 @@ fn code_box(
     x: f32,
     y: f32,
     width: f32,
+    compose: Option<&crate::compose::ItemCompose>,
 ) -> f32 {
-    code_box_hl(out, shaper, t, bx, lines, origin, seg, text, label, x, y, width, None)
+    code_box_hl(
+        out, shaper, t, bx, lines, origin, seg, text, label, x, y, width, None, compose,
+    )
 }
 
 /// `lines` (absolute) joined with `\n`.
@@ -4073,6 +4143,7 @@ fn code_box_hl(
     y: f32,
     width: f32,
     hl: Option<CodeHl>,
+    compose: Option<&crate::compose::ItemCompose>,
 ) -> f32 {
     let size = t.code_block_size();
     let mut st = Style::base(size, (size * 1.5).round(), color(bx.text));
@@ -4146,6 +4217,9 @@ fn code_box_hl(
             }
         };
         job.source_map = Some(Arc::new(lines_map(chunk, origin)));
+        if let Some(c) = compose {
+            crate::compose::apply(&mut job, c);
+        }
         let g = shaper.shape(&job, wrapped(inner_w));
         let gh = g.size().y;
         blocks.push((h, g));

@@ -5,13 +5,16 @@
 //! egui front end paints its glyph runs through a vello_cpu glyph atlas.
 //!
 //! Known gaps against the epaint backend (T3–T5 work, see ADR 0005 §5):
-//! - `valign` (superscript/subscript raise), run backgrounds, backend underline/strikethrough are
-//!   ignored (the layout draws its own decorations from [`TextBlock::ink_spans`]);
-//! - epaint `FontTweak`s (scale, y offset) of the egui fonts are not applied;
-//! - row positions are not snapped to pixels;
-//! - theme fonts come from the same faces as the epaint families (one family per face, in
-//!   epaint's fallback order; a face of a collection file is copied out on registration), not
-//!   yet from CSS face matching (T4).
+//! - run backgrounds and backend underline/strikethrough are ignored (the layout draws its own
+//!   decorations from [`TextBlock::ink_spans`]); `valign` is replaced by the CSS baseline shift
+//!   of [`TextStyle::baseline_shift`] (superscript, subscript, footnote references), applied
+//!   when painting (ADR 0005 T5);
+//! - of epaint's `FontTweak`s only `tab_size` is matched (a tab is four spaces, in
+//!   `markise-text`); size scale and y offset of the egui fonts are not applied;
+//! - fonts (T4): the theme's CSS stacks ([`ParleyFontPlan`]: `@font-face` faces matched per CSS
+//!   Fonts 4, installed families with all their faces) come first; the faces of the epaint
+//!   families follow as the fallback tail, in epaint's order (a face of a collection file is
+//!   copied out on registration).
 
 use std::any::Any;
 use std::ops::Range;
@@ -25,6 +28,7 @@ use markise_text::{
     TextStyle as MtStyle,
 };
 
+use super::theme_fonts::{ParleyFontPlan, PlanEntry};
 use super::{Cluster, FontRole, InkSpan, LineInfo, LocalPos, StyledText, TextBlock, TextShaper, TextStyle};
 
 /// Font families per [`FontRole`] (index = [`FontRole::index`]), in fallback order.
@@ -44,32 +48,337 @@ impl Default for RoleFamilies {
     }
 }
 
+/// Font-data name of the platform's colour emoji face in the epaint font definitions (Apple
+/// Color Emoji, Segoe UI Emoji, Noto Color Emoji). Its faces are registered without a copy
+/// ([`FontStore::register_interchangeable_faces`]): a face of Apple Color Emoji's collection is
+/// some 190 MB.
+pub const EMOJI_FACE: &str = "sys-emoji";
+
+/// Font-data names of egui's monochrome emoji faces (bundled). Text-presentation clusters try
+/// them before [`EMOJI_FACE`] ([`text_presentation_order`]).
+pub const MONO_EMOJI_FACES: [&str; 2] = ["NotoEmoji-Regular", "emoji-icon-font"];
+
+/// Family alias of an epaint face for a regular (`false`) or bold (`true`) role.
+fn egui_alias(face: &str, bold: bool) -> String {
+    if bold {
+        format!("mk-egui-b-{face}")
+    } else {
+        format!("mk-egui-{face}")
+    }
+}
+
+/// Family alias of an installed family of a [`ParleyFontPlan`].
+fn installed_alias(index: usize) -> String {
+    format!("mk-sys-{index}")
+}
+
+/// Weight a role asks for: bold roles 700, others 400 (CSS `bold` / `normal`).
+fn role_weight(role: FontRole) -> f32 {
+    if role.is_bold() { 700.0 } else { 400.0 }
+}
+
 impl RoleFamilies {
-    /// Registers every face of the `markise-*` epaint families of `defs` in `store` (one family
-    /// per face, no copy of the font bytes) and returns the roles in epaint's fallback order, so
-    /// both backends use the same fonts.
+    /// Registers every face of `defs` in `store` twice without copying the font bytes — as a
+    /// regular (weight 400) and as a bold (weight 700) family of its own — and returns the roles
+    /// in epaint's fallback order, so both backends use the same fonts. A face in a bold role's
+    /// chain is registered at 700 so a bold request never emboldens it again (epaint parity).
     pub fn from_font_definitions(defs: &FontDefinitions, store: &mut FontStore) -> Self {
-        let mut registered: ahash::AHashMap<String, Family> = Default::default();
-        // Includes script override faces, which need not occur in a base role's chain.
-        for (name, data) in &defs.font_data {
-            let alias = format!("mk-egui-{name}");
-            if store.register_system_family_shared(&alias, data.font.clone(), data.index, 100.0, 400.0) {
-                registered.insert(name.clone(), Family::named(&alias));
-            }
-        }
+        let registered = register_egui_faces(defs, store);
         let mut roles: [Vec<Family>; 6] = Default::default();
         for role in FontRole::ALL {
-            if let Some(names) = defs.families.get(&FontFamily::Name(role.family_name().into())) {
-                roles[role.index()].extend(names.iter().filter_map(|name| registered.get(name).cloned()));
-            }
-            let generic = if matches!(role, FontRole::Mono | FontRole::MonoBold) {
-                Generic::Monospace
-            } else {
-                Generic::SansSerif
-            };
-            roles[role.index()].push(Family::Generic(generic));
+            roles[role.index()] = egui_chain(defs, &registered, role);
         }
         RoleFamilies { roles }
+    }
+
+    /// The theme's CSS stacks of `plan` (ADR 0005 T4) in front of the epaint chains of
+    /// [`RoleFamilies::from_font_definitions`]: `@font-face` families by their CSS names
+    /// (matched per CSS Fonts 4 in `markise-text`), installed families with all their loaded
+    /// faces (weight and style matched by fontique). Registers the plan's faces in `store`.
+    pub fn with_plan(defs: &FontDefinitions, plan: &ParleyFontPlan, store: &mut FontStore) -> Self {
+        let mut this = Self::from_font_definitions(defs, store);
+        register_installed(plan, store);
+        for face in &plan.faces {
+            store.add_loaded(face.clone());
+        }
+        let scripts = script_families(plan);
+        for role in FontRole::ALL {
+            let stack = plan_stack(plan, role);
+            let mut families = plan_families(stack, store);
+            families.append(&mut this.roles[role.index()]);
+            insert_before_generic(&mut families, &scripts);
+            this.roles[role.index()] = families;
+        }
+        this
+    }
+}
+
+/// The per-script fallback families of `plan` (ADR 0005 T6), as parley families.
+fn script_families(plan: &ParleyFontPlan) -> Vec<Family> {
+    plan.scripts
+        .iter()
+        .filter(|&&i| i < plan.installed.len())
+        .map(|&i| Family::named(&installed_alias(i)))
+        .collect()
+}
+
+/// Inserts `extra` in front of the generic family that ends a role's chain (at the end when
+/// there is none), skipping families the chain has already.
+fn insert_before_generic(families: &mut Vec<Family>, extra: &[Family]) {
+    let at = match families.last() {
+        Some(Family::Generic(_)) => families.len() - 1,
+        _ => families.len(),
+    };
+    let new: Vec<Family> = extra.iter().filter(|f| !families.contains(f)).cloned().collect();
+    families.splice(at..at, new);
+}
+
+/// Registers the faces of `defs` (see [`RoleFamilies::from_font_definitions`]); returns the
+/// names that were registered.
+fn register_egui_faces(defs: &FontDefinitions, store: &mut FontStore) -> ahash::AHashSet<String> {
+    let mut registered = ahash::AHashSet::default();
+    // includes script override faces, which need not occur in a base role's chain
+    for (name, data) in &defs.font_data {
+        let (regular, bold) = (egui_alias(name, false), egui_alias(name, true));
+        let aliases = [(regular.as_str(), 400.0), (bold.as_str(), 700.0)];
+        let ok = if name == EMOJI_FACE {
+            store.register_interchangeable_faces(&aliases, data.font.clone(), 100.0)
+        } else {
+            store.register_shared_aliases(&aliases, data.font.clone(), data.index, 100.0)
+        };
+        if ok {
+            registered.insert(name.clone());
+        }
+    }
+    registered
+}
+
+/// A role's epaint chain as parley families, ending with a generic family.
+fn egui_chain(defs: &FontDefinitions, registered: &ahash::AHashSet<String>, role: FontRole) -> Vec<Family> {
+    let mut v: Vec<Family> = defs
+        .families
+        .get(&FontFamily::Name(role.family_name().into()))
+        .into_iter()
+        .flatten()
+        .filter(|name| registered.contains(*name))
+        .map(|name| Family::named(&egui_alias(name, role.is_bold())))
+        .collect();
+    let generic = match role {
+        FontRole::Mono | FontRole::MonoBold => Generic::Monospace,
+        _ => Generic::SansSerif,
+    };
+    v.push(Family::Generic(generic));
+    v
+}
+
+/// Registers the installed families of `plan`, each under its own alias.
+fn register_installed(plan: &ParleyFontPlan, store: &mut FontStore) {
+    for (i, family) in plan.installed.iter().enumerate() {
+        let alias = installed_alias(i);
+        for face in &family.faces {
+            store.register_family_face(&alias, face.font.clone(), face.index);
+        }
+    }
+}
+
+/// The CSS stack of `plan` that serves `role`.
+fn plan_stack(plan: &ParleyFontPlan, role: FontRole) -> &[PlanEntry] {
+    match role {
+        FontRole::Body | FontRole::Bold => &plan.body,
+        FontRole::Heading | FontRole::HeadingBold => plan.heading.as_deref().unwrap_or(&plan.body),
+        FontRole::Mono | FontRole::MonoBold => &plan.mono,
+    }
+}
+
+/// Parley families of a stack; `@font-face` families without a registered face are skipped.
+fn plan_families(stack: &[PlanEntry], store: &FontStore) -> Vec<Family> {
+    stack
+        .iter()
+        .filter_map(|entry| match entry {
+            PlanEntry::Theme(name) => store.has_theme_family(name).then(|| Family::named(name)),
+            PlanEntry::Installed(i) => Some(Family::named(&installed_alias(*i))),
+        })
+        .collect()
+}
+
+/// The paragraph's `line-height` as a factor of its font size (CSS "strut"): that of its first
+/// non-monospace run; `None` for text that is all monospace (a code block keeps its own).
+fn strut_factor(text: &StyledText) -> Option<f32> {
+    let r = text
+        .runs
+        .iter()
+        .find(|r| !is_mono(r.style.role) && r.style.size > 0.0)?;
+    Some(r.style.line_height / r.style.size)
+}
+
+fn is_mono(role: FontRole) -> bool {
+    matches!(role, FontRole::Mono | FontRole::MonoBold)
+}
+
+/// Line height of a run as a factor of its own size (ADR 0005 T4 row-height decision): themes
+/// give `line-height` as a number, which CSS inherits as a number, so inline code inside a
+/// paragraph gets the paragraph's factor times its own (smaller) size — its line box is centred
+/// on its own glyphs and fits the paragraph's row, as in a browser and in the HTML export.
+/// Other runs keep their absolute line height.
+fn line_factor(s: &TextStyle, strut: Option<f32>) -> Option<f32> {
+    if s.size <= 0.0 {
+        return None;
+    }
+    match strut {
+        Some(f) if is_mono(s.role) => Some(f),
+        _ => Some(s.line_height / s.size),
+    }
+}
+
+/// A face of the theme's stack for a role, for coverage checks (no shaping).
+#[derive(Clone)]
+enum PrefixFace {
+    Theme(markise_text::LoadedFace),
+    Installed(Arc<epaint::text::FontData>),
+}
+
+impl PrefixFace {
+    /// The characters of `chars` this face cannot draw (a theme face only within its
+    /// `unicode-range`).
+    fn uncovered(&self, chars: &[char]) -> Vec<char> {
+        match self {
+            PrefixFace::Theme(f) => {
+                let (inside, outside): (Vec<char>, Vec<char>) = chars.iter().partition(|&&c| f.rule().covers(c));
+                let mut left = markise_text::fallback::uncovered(f.data(), f.index(), &inside);
+                left.extend(outside);
+                left
+            }
+            PrefixFace::Installed(d) => markise_text::fallback::uncovered((*d.font).as_ref(), d.index, chars),
+        }
+    }
+}
+
+/// The faces of each role's theme stack in `plan` (see [`plan_stack`]).
+fn prefix_faces(plan: &ParleyFontPlan) -> [Vec<PrefixFace>; 6] {
+    let mut out: [Vec<PrefixFace>; 6] = Default::default();
+    for role in FontRole::ALL {
+        out[role.index()] = plan_stack(plan, role)
+            .iter()
+            .flat_map(|entry| stack_faces(plan, entry))
+            .collect();
+    }
+    out
+}
+
+fn stack_faces(plan: &ParleyFontPlan, entry: &PlanEntry) -> Vec<PrefixFace> {
+    match entry {
+        PlanEntry::Theme(name) => plan
+            .faces
+            .iter()
+            .filter(|f| super::theme_fonts::same_family(&f.rule().family, name))
+            .map(|f| PrefixFace::Theme(f.clone()))
+            .collect(),
+        PlanEntry::Installed(i) => plan.installed[*i]
+            .faces
+            .iter()
+            .cloned()
+            .map(PrefixFace::Installed)
+            .collect(),
+    }
+}
+
+/// Whether the faces together draw every character of `text` that picks a font
+/// (letters, digits, marks: [`markise_text::fallback::required_chars`]).
+fn prefix_covers(faces: &[PrefixFace], text: &str) -> bool {
+    let mut left = markise_text::fallback::required_chars(text);
+    for face in faces {
+        if left.is_empty() {
+            break;
+        }
+        left = face.uncovered(&left);
+    }
+    left.is_empty()
+}
+
+/// A Preferences script font (see [`super::fallback::script_family`]).
+fn is_script_choice(choice: &super::fallback::Choice) -> bool {
+    choice.family.contains(":script:")
+}
+
+/// Whether `defs` hold the colour emoji face in front of egui's monochrome emoji face (the
+/// parley chain order with colour emoji, `markise-ui-egui` `fonts::for_parley`).
+fn prefers_colour_emoji(defs: &FontDefinitions) -> bool {
+    let Some(list) = defs.families.get(&FontFamily::Proportional) else {
+        return false;
+    };
+    let at = |name: &str| list.iter().position(|n| n == name);
+    match (at(EMOJI_FACE), at(MONO_EMOJI_FACES[0])) {
+        (Some(colour), Some(mono)) => colour < mono,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Whether a grapheme cluster asks for emoji presentation (UTS #51): VS16, a flag, a ZWJ
+/// sequence of emoji, or a first character with `Emoji_Presentation=Yes`; never with VS15.
+fn is_emoji_cluster(g: &str) -> bool {
+    use unicode_properties::emoji::{EmojiStatus as S, UnicodeEmoji};
+    let Some(first) = g.chars().next() else { return false };
+    if g.contains('\u{FE0E}') || first.is_ascii() {
+        return g.contains('\u{FE0F}') && !g.contains('\u{FE0E}');
+    }
+    let presentation = matches!(
+        first.emoji_status(),
+        S::EmojiPresentation
+            | S::EmojiPresentationAndModifierBase
+            | S::EmojiPresentationAndEmojiComponent
+            | S::EmojiPresentationAndModifierAndEmojiComponent
+    );
+    let sequence = first.is_emoji_char() && (g.contains('\u{200D}') || g.contains('\u{FE0F}'));
+    presentation || sequence || unicode_properties::emoji::is_regional_indicator(first)
+}
+
+/// `range` of `text` split into maximal runs of emoji-presentation clusters (`true`) and
+/// other text (`false`), on grapheme boundaries.
+fn emoji_split(text: &str, range: Range<usize>) -> Vec<(Range<usize>, bool)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out: Vec<(Range<usize>, bool)> = Vec::new();
+    let base = range.start;
+    for (i, g) in text[range].grapheme_indices(true) {
+        let (r, emoji) = (base + i..base + i + g.len(), is_emoji_cluster(g));
+        match out.last_mut() {
+            Some((last, e)) if *e == emoji => last.end = r.end,
+            _ => out.push((r, emoji)),
+        }
+    }
+    if out.is_empty() {
+        out.push((base..base, false));
+    }
+    out
+}
+
+/// The family order of a cluster run with colour emoji: emoji presentation tries the colour
+/// emoji face first, text presentation after the monochrome emoji faces.
+fn presentation_order(families: &mut Vec<Family>, emoji: bool, bold: bool) {
+    if emoji {
+        families.insert(0, Family::named(&egui_alias(EMOJI_FACE, bold)));
+    } else {
+        text_presentation_order(families, bold);
+    }
+}
+
+/// Text presentation (UTS #51: VS15, or no emoji presentation asked for): the colour emoji
+/// face moves behind the last of egui's monochrome emoji faces in `families`, so a monochrome
+/// glyph wins where one exists. With colour emoji the chains hold the colour face in front of
+/// them (`fonts::for_parley`); that order is for emoji-presentation clusters only, and the
+/// colour face may also stand first in a fallback choice's chain.
+fn text_presentation_order(families: &mut Vec<Family>, bold: bool) {
+    let colour = Family::named(&egui_alias(EMOJI_FACE, bold));
+    let Some(from) = families.iter().position(|f| *f == colour) else {
+        return;
+    };
+    let mono = MONO_EMOJI_FACES.map(|name| Family::named(&egui_alias(name, bold)));
+    let Some(last_mono) = families.iter().rposition(|f| mono.contains(f)) else {
+        return;
+    };
+    if from < last_mono {
+        let face = families.remove(from);
+        families.insert(last_mono, face);
     }
 }
 
@@ -80,11 +389,17 @@ const PARLEY_SALT: u64 = 0x7061_726c_6579_0000;
 pub struct ParleyShaper {
     engine: TextEngine,
     roles: RoleFamilies,
+    /// Per role ([`FontRole::index`]): the faces of the theme's stack in front of the epaint
+    /// chain (empty without theme fonts); see [`ParleyShaper::theme_wins`].
+    prefix: [Vec<PrefixFace>; 6],
     font_defs: Option<FontDefinitions>,
     /// Display scale (pixels per point): glyphs are positioned and rasterised in pixels.
     scale: f32,
     /// Bumped when the font store is replaced (its own generation restarts).
     epoch: u64,
+    /// The colour emoji face is registered and preferred (not `monocolorEmoji`): emoji
+    /// presentation clusters try it first ([`emoji_split`]).
+    colour_emoji: bool,
 }
 
 impl ParleyShaper {
@@ -95,26 +410,42 @@ impl ParleyShaper {
             font_defs: None,
             scale: 1.0,
             epoch: 0,
+            prefix: Default::default(),
+            colour_emoji: false,
         }
     }
 
     /// A shaper over the faces of epaint font definitions (see
     /// [`RoleFamilies::from_font_definitions`]); no system font discovery.
     pub fn from_font_definitions(defs: &FontDefinitions) -> Self {
+        Self::with_fonts(defs, &ParleyFontPlan::default())
+    }
+
+    /// A shaper over a theme's fonts (`plan`, see [`RoleFamilies::with_plan`]) in front of the
+    /// faces of epaint font definitions. No file I/O.
+    pub fn with_fonts(defs: &FontDefinitions, plan: &ParleyFontPlan) -> Self {
         let mut store = FontStore::new();
-        let roles = RoleFamilies::from_font_definitions(defs, &mut store);
+        let roles = RoleFamilies::with_plan(defs, plan, &mut store);
         let mut this = Self::new(TextEngine::new(store), roles);
+        this.prefix = prefix_faces(plan);
+        this.colour_emoji = prefers_colour_emoji(defs);
         this.font_defs = Some(defs.clone());
         this
     }
 
-    /// Replaces the fonts (theme change): a new store, so the generation changes.
+    /// Replaces the fonts (theme change) with the epaint definitions only.
     pub fn set_font_definitions(&mut self, defs: &FontDefinitions) {
+        self.set_fonts(defs, &ParleyFontPlan::default());
+    }
+
+    /// Replaces the fonts (theme change): a new store, so the generation changes. No file I/O.
+    pub fn set_fonts(&mut self, defs: &FontDefinitions, plan: &ParleyFontPlan) {
         let mut store = FontStore::new();
-        let roles = RoleFamilies::from_font_definitions(defs, &mut store);
+        self.roles = RoleFamilies::with_plan(defs, plan, &mut store);
+        self.prefix = prefix_faces(plan);
+        self.colour_emoji = prefers_colour_emoji(defs);
         self.engine = TextEngine::new(store);
         self.epoch += 1;
-        self.roles = roles;
         self.font_defs = Some(defs.clone());
     }
 
@@ -133,55 +464,60 @@ impl ParleyShaper {
         &mut self.engine
     }
 
-    fn mt_style(&self, s: &TextStyle) -> MtStyle {
+    fn mt_style(&self, s: &TextStyle, strut: Option<f32>) -> MtStyle {
         let c = s.color.to_srgba_unmultiplied();
         MtStyle {
             families: self.roles.roles[s.role.index()].clone(),
             size: s.size,
-            weight: 400.0,
+            weight: role_weight(s.role),
             slope: if s.italic { Slope::Italic } else { Slope::Normal },
             color: u32::from_be_bytes(c),
             underline: s.underline,
             strikethrough: s.strike,
             letter_spacing: s.letter_spacing,
-            line_height: (s.size > 0.0).then(|| s.line_height / s.size),
+            line_height: line_factor(s, strut),
             ..MtStyle::default()
         }
     }
 
-    fn convert(&self, text: &StyledText) -> (MtStyledText, Vec<Color32>) {
+    fn convert(&self, text: &StyledText) -> (MtStyledText, Vec<RunPaint>) {
         let mut styles = Vec::with_capacity(text.runs.len());
         let mut runs = Vec::with_capacity(text.runs.len());
-        let mut colors = Vec::with_capacity(text.runs.len());
+        let mut paints = Vec::with_capacity(text.runs.len());
         let mut boxes = Vec::new();
         let mut resolver = self
             .font_defs
             .as_ref()
             .map(|defs| super::fallback::Resolver::new(defs, text));
+        let strut = strut_factor(text);
+        let mut theme_covers: [Option<bool>; 6] = Default::default();
         for (i, r) in text.runs.iter().enumerate() {
-            let resolved = resolver
-                .as_mut()
-                .map(|resolver| resolver.runs(r.style.role, r.range.clone()))
-                .unwrap_or_else(|| {
-                    vec![super::fallback::Run {
-                        range: r.range.clone(),
-                        choice: None,
-                    }]
-                });
+            let role = r.style.role;
+            let whole = *theme_covers[role.index()].get_or_insert_with(|| self.theme_covers_all(role, &text.text));
+            let resolved = match resolver.as_mut() {
+                Some(resolver) if !whole => resolver.runs(role, r.range.clone()),
+                _ => vec![super::fallback::Run {
+                    range: r.range.clone(),
+                    choice: None,
+                }],
+            };
             for run in resolved {
-                let mut style = self.mt_style(&r.style);
-                if let Some(choice) = run.choice
-                    && let Some(defs) = &self.font_defs
-                {
-                    if let Some(names) = defs.families.get(&FontFamily::Name(choice.family.into())) {
-                        style.families = names.iter().map(|n| Family::named(&format!("mk-egui-{n}"))).collect();
-                    }
-                    style.size *= choice.scale;
-                    style.line_height = (style.size > 0.0).then(|| r.style.line_height / style.size);
+                let mut style = self.mt_style(&r.style, strut);
+                let choice = run
+                    .choice
+                    .filter(|c| !self.theme_wins(role, c, &text.text[run.range.clone()]));
+                if let Some(choice) = choice {
+                    self.apply_choice(&mut style, &r.style, &choice);
                 }
-                runs.push((run.range, styles.len() as u16));
-                styles.push(style);
-                colors.push(r.style.color);
+                for (range, emoji) in emoji_split(&text.text, run.range) {
+                    let mut s = style.clone();
+                    if self.colour_emoji {
+                        presentation_order(&mut s.families, emoji, role.is_bold());
+                    }
+                    runs.push((range, styles.len() as u16));
+                    styles.push(s);
+                    paints.push(RunPaint::of(&r.style));
+                }
             }
             if r.lead > 0.0 {
                 boxes.push(InlineObject {
@@ -197,19 +533,80 @@ impl ParleyShaper {
                 text: text.text.clone(),
                 styles,
                 runs,
-                base_dir: markise_text::BaseDir::Auto,
+                base_dir: text.base_dir,
                 inline_objects: boxes,
             },
-            colors,
+            paints,
         )
     }
 
+    /// Whether the theme's stack for `role` covers every character of `text` that picks a font
+    /// and no Preferences script font applies to the role: then the epaint fallback resolver is
+    /// not consulted at all.
+    fn theme_covers_all(&self, role: FontRole, text: &str) -> bool {
+        let prefix = &self.prefix[role.index()];
+        !prefix.is_empty() && !self.has_script_override(role) && prefix_covers(prefix, text)
+    }
+
+    /// A choice of the epaint fallback resolver yields to the theme's stack (CSS: the stack
+    /// decides; fallback only for what it cannot draw) unless it is a Preferences script font,
+    /// an explicit user override.
+    fn theme_wins(&self, role: FontRole, choice: &super::fallback::Choice, text: &str) -> bool {
+        let prefix = &self.prefix[role.index()];
+        !prefix.is_empty() && !is_script_choice(choice) && prefix_covers(prefix, text)
+    }
+
+    /// Whether Preferences set a script font for `role`'s family.
+    fn has_script_override(&self, role: FontRole) -> bool {
+        let Some(defs) = &self.font_defs else { return false };
+        ["cyrillic", "greek", "cjk"].iter().any(|s| {
+            let family = super::fallback::script_family(role.family_name(), s);
+            defs.families.contains_key(&FontFamily::Name(family.into()))
+        })
+    }
+
+    /// Applies a fallback resolver choice to `style`. With theme fonts the theme's families stay
+    /// in front (CSS matching gives them every cluster they cover) and nothing is rescaled; a
+    /// script font from Preferences replaces the stack as on the epaint path.
+    fn apply_choice(&self, style: &mut MtStyle, run: &TextStyle, choice: &super::fallback::Choice) {
+        let Some(defs) = &self.font_defs else { return };
+        let Some(names) = defs.families.get(&FontFamily::Name(choice.family.clone().into())) else {
+            return;
+        };
+        let bold = run.role.is_bold();
+        let chain = names.iter().map(|n| Family::named(&egui_alias(n, bold)));
+        let keep = if is_script_choice(choice) {
+            0
+        } else {
+            self.prefix_len(run.role)
+        };
+        let mut families: Vec<Family> = self.roles.roles[run.role.index()][..keep].to_vec();
+        families.extend(chain);
+        style.families = families;
+        if keep == 0 {
+            style.size *= choice.scale;
+            style.line_height = (style.size > 0.0).then(|| run.line_height / style.size);
+        }
+    }
+
+    /// Number of theme families in front of `role`'s epaint chain.
+    fn prefix_len(&self, role: FontRole) -> usize {
+        let theme = &self.prefix[role.index()];
+        if theme.is_empty() {
+            return 0;
+        }
+        self.roles.roles[role.index()]
+            .iter()
+            .take_while(|f| !matches!(f, Family::Named(n) if n.starts_with("mk-egui-")))
+            .count()
+    }
+
     fn layout(&mut self, text: &StyledText, width: Option<f32>) -> ParleyBlock {
-        let (mt, colors) = self.convert(text);
+        let (mt, paints) = self.convert(text);
         // justified rows are rebuilt one by one and never wrap: `break_on_newline` false only
         // occurs there (and their text holds no `\n`)
         let layout = self.engine.layout(&mt, width, self.scale);
-        ParleyBlock::new(layout, colors, text.halign)
+        ParleyBlock::new(layout, paints, text.halign)
     }
 }
 
@@ -237,14 +634,90 @@ impl TextShaper for ParleyShaper {
     }
 }
 
+/// How the glyphs of one style are painted: colour and baseline shift (points, up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RunPaint {
+    color: Color32,
+    shift: f32,
+}
+
+impl RunPaint {
+    fn of(s: &TextStyle) -> Self {
+        RunPaint {
+            color: s.color,
+            shift: s.baseline_shift,
+        }
+    }
+}
+
+/// A line box snapped to device pixels the way epaint places rows (ADR 0005 T3): the height
+/// rounded to whole pixels, rows stacked on whole pixels, the baseline on a whole pixel inside
+/// the row. Pixels; `raw_*` are parley's unsnapped values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    raw_top: f32,
+    raw_height: f32,
+    top: f32,
+    height: f32,
+    baseline: f32,
+}
+
+impl Row {
+    /// Snapped height per raw height (1 for an empty row).
+    fn stretch(&self) -> f32 {
+        if self.raw_height > 0.0 {
+            self.height / self.raw_height
+        } else {
+            1.0
+        }
+    }
+
+    /// A raw y inside this row on the snapped row.
+    fn snapped_y(&self, y: f32) -> f32 {
+        self.top + (y - self.raw_top) * self.stretch()
+    }
+
+    /// A snapped y inside this row back in parley's coordinates.
+    fn raw_y(&self, y: f32) -> f32 {
+        self.raw_top + (y - self.top) / self.stretch()
+    }
+
+    fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+}
+
+/// Snapped rows of parley's lines (pixels), see [`Row`].
+fn snap_rows(lines: &[markise_text::LineInfo]) -> Vec<Row> {
+    let mut top = lines.first().map_or(0.0, |l| l.top.round());
+    lines
+        .iter()
+        .map(|l| {
+            let height = (l.bottom - l.top).round();
+            let row = Row {
+                raw_top: l.top,
+                raw_height: l.bottom - l.top,
+                top,
+                height,
+                baseline: top + (l.baseline - l.top).round(),
+            };
+            top += height;
+            row
+        })
+        .collect()
+}
+
 /// A parley layout as a [`TextBlock`]. The layout is in pixels (scale = pixels per point); this
-/// type converts to points.
+/// type converts to points. Rows are snapped to device pixels ([`Row`]): every answer (line
+/// boxes, carets, selection, hits) and the painted glyphs use the snapped rows.
 pub struct ParleyBlock {
     layout: TextLayout,
-    colors: Vec<Color32>,
+    /// Per style ([`GlyphRun::style`]).
+    paints: Vec<RunPaint>,
     /// Per line: horizontal offset (points) applied for `halign` (epaint's anchor convention).
     dx: Vec<f32>,
     lines: Vec<markise_text::LineInfo>,
+    rows: Vec<Row>,
     rect: Rect,
     runs: OnceLock<Vec<GlyphRun>>,
     map: Option<Arc<super::SourceMap>>,
@@ -260,7 +733,7 @@ impl std::fmt::Debug for ParleyBlock {
 }
 
 impl ParleyBlock {
-    fn new(layout: TextLayout, colors: Vec<Color32>, halign: Align) -> Self {
+    fn new(layout: TextLayout, paints: Vec<RunPaint>, halign: Align) -> Self {
         let s = layout.scale();
         let lines = layout.lines();
         let dx: Vec<f32> = lines
@@ -279,13 +752,15 @@ impl ParleyBlock {
         if !x0.is_finite() {
             (x0, x1) = (0.0, 0.0);
         }
-        let h = lines.last().map_or(layout.size().1, |l| l.bottom) / s;
+        let rows = snap_rows(&lines);
+        let h = rows.last().map_or(layout.size().1.round(), Row::bottom) / s;
         ParleyBlock {
             rect: Rect::from_min_max(pos2(x0, 0.0), pos2(x1, h)),
             layout,
-            colors,
+            paints,
             dx,
             lines,
+            rows,
             runs: OnceLock::new(),
             map: None,
         }
@@ -311,9 +786,25 @@ impl ParleyBlock {
         self.dx.get(line).copied().unwrap_or(0.0) * self.layout.scale()
     }
 
+    /// Vertical offset of a line's glyphs from parley's baseline to the snapped one (pixels).
+    pub fn line_dy_px(&self, line: usize) -> f32 {
+        match (self.rows.get(line), self.lines.get(line)) {
+            (Some(row), Some(l)) => row.baseline - l.baseline,
+            _ => 0.0,
+        }
+    }
+
     /// Text colour of a style (glyph run `style`).
     pub fn color(&self, style: u16) -> Color32 {
-        self.colors.get(style as usize).copied().unwrap_or(Color32::GRAY)
+        self.paints.get(style as usize).map_or(Color32::GRAY, |p| p.color)
+    }
+
+    /// Vertical offset of a glyph run from its glyphs' y to where they are painted (pixels):
+    /// the line's snap ([`ParleyBlock::line_dy_px`]) and the style's baseline shift, rounded
+    /// to whole pixels so shifted glyphs stay on the pixel grid.
+    pub fn run_dy_px(&self, run: &GlyphRun) -> f32 {
+        let shift = self.paints.get(run.style as usize).map_or(0.0, |p| p.shift);
+        self.line_dy_px(run.line) - (shift * self.layout.scale()).round()
     }
 
     /// Whether a glyph run uses `.notdef` (a character no font could draw).
@@ -321,20 +812,33 @@ impl ParleyBlock {
         self.glyph_runs().iter().any(|r| r.glyphs.iter().any(|g| g.id == 0))
     }
 
+    /// The line whose snapped row holds `y_pt` (points), the last one below the block.
     fn line_at_y(&self, y_pt: f32) -> usize {
-        let s = self.layout.scale();
-        let y = y_pt * s;
+        let y = y_pt * self.layout.scale();
+        self.rows
+            .iter()
+            .position(|r| y < r.bottom())
+            .unwrap_or(self.rows.len().saturating_sub(1))
+    }
+
+    /// The line whose unsnapped box holds `y` (pixels, parley's coordinates).
+    fn line_at_raw_y(&self, y: f32) -> usize {
         self.lines
             .iter()
             .position(|l| y < l.bottom)
             .unwrap_or(self.lines.len().saturating_sub(1))
     }
 
+    /// A rectangle of parley's layout (pixels, one line) in points on the snapped row.
     fn to_pt(&self, r: markise_text::Rect) -> Rect {
         let s = self.layout.scale();
-        let line = self.line_at_y((r.y0 + r.y1) * 0.5 / s);
+        let line = self.line_at_raw_y((r.y0 + r.y1) * 0.5);
         let d = self.dx.get(line).copied().unwrap_or(0.0);
-        Rect::from_min_max(pos2(r.x0 / s + d, r.y0 / s), pos2(r.x1 / s + d, r.y1 / s))
+        let (y0, y1) = match self.rows.get(line) {
+            Some(row) => (row.snapped_y(r.y0), row.snapped_y(r.y1)),
+            None => (r.y0, r.y1),
+        };
+        Rect::from_min_max(pos2(r.x0 / s + d, y0 / s), pos2(r.x1 / s + d, y1 / s))
     }
 }
 
@@ -360,15 +864,16 @@ impl TextBlock for ParleyBlock {
         let text = self.layout.text();
         self.lines
             .iter()
+            .zip(&self.rows)
             .zip(&self.dx)
-            .map(|(l, d)| {
+            .map(|((l, row), d)| {
                 let (a, b) = l.text_range;
                 let nl = text[a..b].ends_with('\n');
                 LineInfo {
                     range: a..if nl { b - 1 } else { b },
-                    origin: pos2(d + l.x / s, l.top / s),
-                    size: vec2(l.advance / s, (l.bottom - l.top) / s),
-                    baseline: l.baseline / s,
+                    origin: pos2(d + l.x / s, row.top / s),
+                    size: vec2(l.advance / s, row.height / s),
+                    baseline: row.baseline / s,
                     ends_with_newline: nl,
                 }
             })
@@ -377,14 +882,15 @@ impl TextBlock for ParleyBlock {
 
     fn first_line_height(&self) -> Option<f32> {
         let s = self.layout.scale();
-        self.lines.first().map(|l| (l.bottom - l.top) / s)
+        self.rows.first().map(|r| r.height / s)
     }
 
     fn half_leading(&self) -> f32 {
         let s = self.layout.scale();
-        self.lines
-            .first()
-            .map_or(0.0, |l| 0.5 * ((l.bottom - l.top) - (l.ascent + l.descent)) / s)
+        match (self.lines.first(), self.rows.first()) {
+            (Some(l), Some(r)) => 0.5 * (r.height - (l.ascent + l.descent)) / s,
+            _ => 0.0,
+        }
     }
 
     fn clusters(&self) -> Vec<Cluster> {
@@ -434,7 +940,7 @@ impl TextBlock for ParleyBlock {
                     InkSpan {
                         x0: c.x,
                         x1: c.x + c.advance,
-                        baseline: l.baseline / s,
+                        baseline: self.rows[c.line].baseline / s,
                         ascent,
                         descent: descent * 0.8,
                         stroke,
@@ -452,7 +958,8 @@ impl TextBlock for ParleyBlock {
         let s = self.layout.scale();
         let line = self.line_at_y(pos.y);
         let d = self.dx.get(line).copied().unwrap_or(0.0);
-        self.layout.hit((pos.x - d) * s, pos.y * s)
+        let y = self.rows.get(line).map_or(pos.y * s, |row| row.raw_y(pos.y * s));
+        self.layout.hit((pos.x - d) * s, y)
     }
 
     fn char_at(&self, pos: Pos2) -> Option<usize> {
@@ -507,9 +1014,10 @@ impl TextBlock for ParleyBlock {
         });
         self.layout.cost()
             + runs
-            + self.colors.len() * 4
+            + self.paints.len() * std::mem::size_of::<RunPaint>()
             + self.dx.len() * 4
             + self.lines.len() * std::mem::size_of::<markise_text::LineInfo>()
+            + self.rows.len() * std::mem::size_of::<Row>()
     }
 
     fn as_any(&self) -> &dyn Any {

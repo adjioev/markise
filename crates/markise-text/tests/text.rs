@@ -1045,3 +1045,338 @@ fn glyph_clusters_map_glyphs_to_text() {
     let fi = t.text.find("fi").unwrap();
     assert!(clusters.iter().flatten().any(|r| *r == (fi..fi + 2)), "{clusters:?}");
 }
+
+// ---------------------------------------------------------------- T4 (§4.1 tests, loading off the UI thread)
+
+#[test]
+fn variable_range_and_static_700_face_per_css_fonts_4() {
+    let var = TestFont::new("Var")
+        .with_range('a', 'z', 500)
+        .with_table(b"fvar", fvar());
+    let bold = TestFont::new("Bold").style(700, false).with_range('a', 'z', 600);
+    let (mut eng, ids) = engine_with(vec![
+        FaceRule::new("W", vec![bytes(&var)]).weight(100.0, 900.0),
+        FaceRule::new("W", vec![bytes(&bold)]).weight(700.0, 700.0),
+    ]);
+    // 650 lies only inside the variable face's range: that face, instance wght 650
+    let l = eng.layout(&StyledText::plain("ab", style("W").weight(650.0)), None, 1.0);
+    let r = &l.glyph_runs()[0];
+    assert_eq!(r.font.id(), eng.fonts.face_blob_id(ids[0]));
+    assert_eq!(r.coords[0], 8192, "wght (650 − 400) / 500 = 0.5: {:?}", r.coords);
+    assert!(!r.embolden);
+    // 700 matches both rules exactly: the later-declared rule is checked first (§4.1 step 3)
+    let l = eng.layout(&StyledText::plain("ab", style("W").weight(700.0)), None, 1.0);
+    assert_eq!(runs(&l)[0].0, eng.fonts.face_blob_id(ids[1]));
+}
+
+#[test]
+fn arabic_word_in_one_range_stays_one_run() {
+    let ar = TestFont::new("Ar").with_range('\u{0621}', '\u{064A}', 400);
+    let (mut eng, ids) = engine_with(vec![
+        FaceRule::new("A", vec![bytes(&ar)]).unicode_range([0x0600..=0x06FF]),
+    ]);
+    let l = eng.layout(&StyledText::plain("مرحبا", style("A")), None, 1.0);
+    let rs = runs(&l);
+    assert_eq!(rs.len(), 1, "one shaping run keeps Arabic joining possible: {rs:?}");
+    assert_eq!(rs[0].0, eng.fonts.face_blob_id(ids[0]));
+    assert_eq!(rs[0].1.len(), 5);
+}
+
+#[test]
+fn face_loaded_on_a_worker_registers_without_file_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("face.woff2");
+    std::fs::write(&path, woff2(&latin().build(), brotli_c)).unwrap();
+    let policy = LoadPolicy {
+        root: Some(dir.path().to_path_buf()),
+        ..LoadPolicy::default()
+    };
+    let rule = FaceRule::new("Worker", vec![FaceSource::File(path.clone())]);
+    let loaded = std::thread::spawn(move || LoadedFace::load(&rule, &policy, None))
+        .join()
+        .unwrap()
+        .expect("loads on the worker");
+    assert_eq!(loaded.rule().family, "Worker");
+    // the file is gone before registration: registering and shaping need no I/O
+    drop(dir);
+    let mut store = FontStore::new();
+    let generation = store.generation();
+    let id = store.add_loaded(loaded);
+    assert!(store.generation() > generation);
+    let mut eng = TextEngine::new(store);
+    let l = eng.layout(&StyledText::plain("fix", style("Worker")), None, 1.0);
+    assert_eq!(runs(&l)[0].0, eng.fonts.face_blob_id(id));
+}
+
+// ---------------------------------------------------------------- tabs (ADR 0005 T5)
+
+/// Tabs among overlapping style runs (later runs win): each tab advances TAB_SPACES spaces of
+/// its own style plus that style's letter spacing once, as before the tabs' styles came from
+/// one walk over the runs (PR #278 review).
+#[test]
+fn tabs_among_overlapping_runs_widen_by_their_own_style() {
+    let (mut eng, _) = engine_with(vec![FaceRule::new("Latin", vec![bytes(&latin())])]);
+    let mut big = style("Latin");
+    big.size = 20.0;
+    big.letter_spacing = 1.0;
+    // x \t y \t \t z \t
+    let mut text = StyledText::plain("x\ty\t\tz\t", style("Latin"));
+    let big_id = text.push_run(2..6, big);
+    text.runs.push((5..4, 0)); // reversed: byte 4 back to style 0
+    text.runs.push((6..99, big_id)); // clamped to the text
+    let l = eng.layout(&text, None, 1.0);
+    let tab_advances: Vec<(usize, f32)> = l
+        .clusters()
+        .into_iter()
+        .filter(|c| text.text[c.text_range.clone()] == *"\t")
+        .map(|c| (c.text_range.start, c.advance))
+        .collect();
+    // a space of the test font is 500/1000 em: 5 at size 10, 10 at size 20
+    let expected = [
+        (1, 4.0 * 5.0),
+        (3, 4.0 * 10.0 + 1.0),
+        (4, 4.0 * 5.0),
+        (6, 4.0 * 10.0 + 1.0),
+    ];
+    assert_eq!(tab_advances.len(), expected.len(), "{tab_advances:?}");
+    for ((at, got), (want_at, want)) in tab_advances.iter().zip(expected) {
+        assert_eq!(*at, want_at);
+        assert!((got - want).abs() < 0.01, "tab at {at}: {got} vs {want}");
+    }
+}
+
+// ---------------------------------------------------------------- script fallback (T6, §4.6)
+
+#[test]
+fn script_fallback_tables_are_well_formed_t6() {
+    use markise_text::script_fallback::all_tables;
+    use parley::fontique::{Script, ScriptExt};
+    for (platform, table) in all_tables() {
+        let mut seen = Vec::new();
+        for row in table {
+            let code = std::str::from_utf8(&row.script).unwrap();
+            assert!(Script::from_bytes(row.script).sample().is_some(), "{platform}: {code}");
+            assert!(!row.families.is_empty(), "{platform}: {code}");
+            assert!(!seen.contains(&row.script), "{platform}: {code} twice");
+            seen.push(row.script);
+        }
+        // the scripts this milestone promises on every platform
+        for code in [b"Arab", b"Hebr", b"Thai", b"Deva"] {
+            assert!(
+                seen.contains(code),
+                "{platform}: {}",
+                std::str::from_utf8(code).unwrap()
+            );
+        }
+    }
+}
+
+/// Linux/FreeBSD without fontconfig: discovery reads the font folders itself; generic families
+/// and script fallbacks come from the tables (ADR 0005 §4.6, T6).
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]
+#[test]
+fn linux_folder_index_serves_generics_and_script_fallbacks_t6() {
+    let dir = tempfile::tempdir().unwrap();
+    let sans = TestFont::new("DejaVu Sans")
+        .with_range('a', 'z', 500)
+        .with_chars(" ", 250);
+    let mono = TestFont::new("DejaVu Sans Mono").with_range('a', 'z', 600);
+    let thai = TestFont::new("Noto Sans Thai").with_range('\u{0E01}', '\u{0E5B}', 700);
+    for (file, font) in [("sans.ttf", &sans), ("mono.ttf", &mono), ("thai.ttf", &thai)] {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut store = FontStore::new();
+    store.start_discovery_in(vec![dir.path().to_path_buf()], true);
+    assert!(store.wait_for_system(std::time::Duration::from_secs(20)));
+    let mut eng = TextEngine::new(store);
+    let advances = |eng: &mut TextEngine, text: &str, family: &str| -> Vec<f32> {
+        let l = eng.layout(&StyledText::plain(text, style(family)), None, 1.0);
+        l.glyph_runs()
+            .iter()
+            .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+            .collect()
+    };
+    // 10 px: sans 5, mono 6, Thai 7 per glyph
+    assert_eq!(advances(&mut eng, "ab", "sans-serif"), [5.0, 5.0]);
+    assert_eq!(advances(&mut eng, "ab", "monospace"), [6.0, 6.0]);
+    assert_eq!(advances(&mut eng, "ab", "system-ui"), [5.0, 5.0]);
+    // a Thai word in a sans-serif paragraph: the script fallback, no .notdef
+    let mixed = advances(&mut eng, "a กข", "sans-serif");
+    assert_eq!(mixed, [5.0, 2.5, 7.0, 7.0], "{mixed:?}");
+}
+
+// ---------------------------------------------------------------- font folders (T6 review round 1)
+
+/// Folder discovery of `dir` (the Linux/FreeBSD policy without fontconfig, on every platform).
+fn folder_engine(dir: &std::path::Path) -> TextEngine {
+    let mut store = FontStore::new();
+    store.start_folder_discovery_in(vec![dir.to_path_buf()]);
+    assert!(
+        store.wait_for_system(std::time::Duration::from_secs(20)),
+        "discovery hangs"
+    );
+    TextEngine::new(store)
+}
+
+fn advances_of(eng: &mut TextEngine, text: &str, family: &str) -> Vec<f32> {
+    let l = eng.layout(&StyledText::plain(text, style(family)), None, 1.0);
+    l.glyph_runs()
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(|g| g.advance))
+        .collect()
+}
+
+fn folder_sans() -> TestFont {
+    TestFont::new("DejaVu Sans")
+        .with_range('a', 'z', 500)
+        .with_chars(" ", 250)
+}
+
+/// Review round 1 of PR #279 (P1): discovery opens font files only, regular ones only (a FIFO
+/// named `.ttf` neither blocks nor is opened, other files are not touched), and loads a family
+/// into the collection only when a layout needs it.
+#[cfg(unix)]
+#[test]
+fn folder_discovery_skips_fifos_and_other_files_and_loads_on_demand_t6_r1() {
+    let dir = tempfile::tempdir().unwrap();
+    let thai = TestFont::new("Noto Sans Thai").with_range('\u{0E01}', '\u{0E5B}', 700);
+    std::fs::write(dir.path().join("sans.ttf"), folder_sans().build()).unwrap();
+    std::fs::write(dir.path().join("thai.ttf"), thai.build()).unwrap();
+    std::fs::write(dir.path().join("readme.txt"), b"not a font").unwrap();
+    std::fs::write(dir.path().join("cache.bin"), vec![0u8; 4096]).unwrap();
+    let fifo = dir.path().join("pipe.ttf");
+    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let mut eng = folder_engine(dir.path());
+    let mut opened = eng.fonts.folder_opened_files();
+    opened.sort();
+    assert_eq!(opened, [dir.path().join("sans.ttf"), dir.path().join("thai.ttf")]);
+    // the generic family is loaded with discovery; the Thai family only once Thai text is laid out
+    assert!(eng.fonts.has_loaded_family("DejaVu Sans"));
+    assert_eq!(advances_of(&mut eng, "ab", "sans-serif"), [5.0, 5.0]);
+    assert!(!eng.fonts.has_loaded_family("Noto Sans Thai"));
+    assert_eq!(advances_of(&mut eng, "a กข", "sans-serif"), [5.0, 2.5, 7.0, 7.0]);
+    assert!(eng.fonts.has_loaded_family("Noto Sans Thai"));
+}
+
+/// Review round 1 of PR #279 (P1): a font file truncated or replaced after discovery is read
+/// again when its family is first needed and skipped when it is no longer a font; a family
+/// loaded before its file is truncated keeps working (an owned snapshot, not a mapping).
+#[test]
+fn folder_font_changed_after_discovery_does_not_crash_t6_r1() {
+    let dir = tempfile::tempdir().unwrap();
+    let thai = TestFont::new("Noto Sans Thai").with_range('\u{0E01}', '\u{0E5B}', 700);
+    let deva = TestFont::new("Noto Sans Devanagari").with_range('\u{0900}', '\u{097F}', 600);
+    std::fs::write(dir.path().join("sans.ttf"), folder_sans().build()).unwrap();
+    std::fs::write(dir.path().join("thai.ttf"), thai.build()).unwrap();
+    std::fs::write(dir.path().join("deva.ttf"), deva.build()).unwrap();
+    let mut eng = folder_engine(dir.path());
+    // Devanagari is loaded, then its file truncated and rewritten
+    assert_eq!(advances_of(&mut eng, "कख", "sans-serif"), [6.0, 6.0]);
+    std::fs::write(dir.path().join("deva.ttf"), b"").unwrap();
+    std::fs::write(dir.path().join("deva.ttf"), b"garbage").unwrap();
+    assert_eq!(advances_of(&mut eng, "गघ", "sans-serif"), [6.0, 6.0]);
+    // Thai is truncated before it is ever needed: no glyphs from it, no crash
+    std::fs::write(dir.path().join("thai.ttf"), b"").unwrap();
+    let l = eng.layout(&StyledText::plain("a กข", style("sans-serif")), None, 1.0);
+    assert!(!eng.fonts.has_loaded_family("Noto Sans Thai"));
+    let thai_glyphs: Vec<u32> = l.glyph_runs()[1..]
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(|g| g.id))
+        .collect();
+    assert!(thai_glyphs.iter().all(|&g| g == 0), "{thai_glyphs:?}");
+}
+
+/// Review round 1 of PR #279 (P2): script fallback beyond the tables. A family the Thai row
+/// does not name serves Thai when it is the only Thai font, a script with no row (Cherokee) and
+/// a symbol no other face has are served by the families that cover them, and the row's family
+/// stays the first choice where it covers the character.
+#[test]
+fn coverage_fallback_serves_unlisted_families_and_scripts_t6_r1() {
+    let dir = tempfile::tempdir().unwrap();
+    let fonts = [
+        ("sans.ttf", folder_sans()),
+        (
+            "serif-thai.ttf",
+            TestFont::new("Noto Serif Thai").with_range('\u{0E01}', '\u{0E5B}', 700),
+        ),
+        (
+            "cherokee.ttf",
+            TestFont::new("Plain Cherokee").with_range('\u{13A0}', '\u{13F4}', 800),
+        ),
+        ("stars.ttf", TestFont::new("Star Symbols").with_chars("\u{2605}", 900)),
+    ];
+    for (file, font) in &fonts {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    assert_eq!(advances_of(&mut eng, "a กข", "sans-serif"), [5.0, 2.5, 7.0, 7.0]);
+    assert_eq!(advances_of(&mut eng, "ᎠᎡ", "sans-serif"), [8.0, 8.0]);
+    assert_eq!(advances_of(&mut eng, "a \u{2605}", "sans-serif"), [5.0, 2.5, 9.0]);
+    assert_eq!(advances_of(&mut eng, "\u{2605}", "monospace"), [9.0]);
+
+    // the table's family first; what it lacks comes from coverage
+    let dir = tempfile::tempdir().unwrap();
+    let fonts = [
+        ("sans.ttf", folder_sans()),
+        (
+            "a-thai.ttf",
+            TestFont::new("Aaa Thai").with_range('\u{0E01}', '\u{0E5B}', 700),
+        ),
+        (
+            "noto-thai.ttf",
+            TestFont::new("Noto Sans Thai").with_chars("\u{0E01}", 600),
+        ),
+    ];
+    for (file, font) in &fonts {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    assert_eq!(advances_of(&mut eng, "กข", "sans-serif"), [6.0, 7.0]);
+}
+
+/// Review round 2 of PR #279 (P2): with no family of the generic tables installed, the
+/// generic families come from the discovered family with the best basic Latin coverage (the
+/// name decides among equals), and ASCII a generic family lacks goes to coverage fallback.
+#[test]
+fn generic_families_fall_back_to_latin_coverage_t6_r2() {
+    let dir = tempfile::tempdir().unwrap();
+    let latin = |name: &str, advance: u16| TestFont::new(name).with_range('a', 'z', advance).with_chars(" ", 250);
+    let fonts = [
+        ("mono.ttf", latin("FreeMono", 700)),
+        ("serif.ttf", latin("FreeSerif", 600)),
+        ("sans.ttf", latin("FreeSans", 500)),
+        ("digits.ttf", TestFont::new("Digits").with_range('0', '9', 900)),
+    ];
+    for (file, font) in &fonts {
+        std::fs::write(dir.path().join(file), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    assert_eq!(advances_of(&mut eng, "ab", "sans-serif"), [5.0, 5.0]);
+    assert_eq!(advances_of(&mut eng, "ab", "system-ui"), [5.0, 5.0]);
+    assert_eq!(advances_of(&mut eng, "ab", "serif"), [6.0, 6.0]);
+    assert_eq!(advances_of(&mut eng, "ab", "monospace"), [7.0, 7.0]);
+    assert_eq!(advances_of(&mut eng, "a1", "sans-serif"), [5.0, 9.0]);
+}
+
+/// Review round 2 of PR #279 (P2): characters left over by the per-layout budget of new
+/// fallback families are not cached as decided; a later layout still finds their family.
+#[test]
+fn fallback_budget_leaves_characters_for_later_layouts_t6_r2() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sans.ttf"), folder_sans().build()).unwrap();
+    let symbols: Vec<char> = ('\u{2600}'..='\u{2604}').collect();
+    for (i, &c) in symbols.iter().enumerate() {
+        let font = TestFont::new(&format!("Symbols {i}")).with_chars(&c.to_string(), 600 + 100 * i as u16);
+        std::fs::write(dir.path().join(format!("sym{i}.ttf")), font.build()).unwrap();
+    }
+    let mut eng = folder_engine(dir.path());
+    let all: String = symbols.iter().collect();
+    // the first layout may leave one symbol for later (four new families per layout)
+    let _ = eng.layout(&StyledText::plain(&all, style("sans-serif")), None, 1.0);
+    for (i, &c) in symbols.iter().enumerate() {
+        let want = 6.0 + i as f32;
+        assert_eq!(advances_of(&mut eng, &c.to_string(), "sans-serif"), [want], "{c:?}");
+    }
+}

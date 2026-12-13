@@ -30,14 +30,16 @@ use std::sync::Arc;
 use epaint::emath::Align;
 use epaint::{Color32, Pos2, Rect, Vec2};
 pub use markise_doc::{MapPiece, PieceKind, SourceMap};
-pub use markise_text::{Affinity, LocalPos};
+pub use markise_text::{Affinity, BaseDir, LocalPos};
 
 pub mod epaint_backend;
 pub mod fallback;
 pub mod parley_backend;
+pub mod theme_fonts;
 
 pub use epaint_backend::{EpaintBlock, EpaintShaper};
-pub use parley_backend::{ParleyBlock, ParleyShaper, RoleFamilies};
+pub use parley_backend::{EMOJI_FACE, MONO_EMOJI_FACES, ParleyBlock, ParleyShaper, RoleFamilies};
+pub use theme_fonts::{InstalledFamily, ParleyFontPlan, PlanEntry};
 
 /// The font role of a run: which of the Markise font families it uses (body/heading/mono,
 /// regular/bold). Backends map roles to concrete faces (epaint: the `markise-*` families of
@@ -121,6 +123,11 @@ pub struct TextStyle {
     pub strike: bool,
     /// Vertical alignment of a smaller run in its row (superscript = `TOP`).
     pub valign: Align,
+    /// CSS `vertical-align` baseline shift in points, positive up (superscript, subscript,
+    /// footnote references). Only the parley path applies it, when painting; epaint centres
+    /// a smaller run in its row instead (its `valign` has no effect with an explicit line
+    /// height), and row heights are the same on both paths.
+    pub baseline_shift: f32,
     /// `letter-spacing` in points.
     pub letter_spacing: f32,
 }
@@ -138,6 +145,7 @@ impl TextStyle {
             underline: false,
             strike: false,
             valign: Align::BOTTOM,
+            baseline_shift: 0.0,
             letter_spacing: 0.0,
         }
     }
@@ -165,6 +173,9 @@ pub struct StyledText {
     pub halign: Align,
     /// `\n` starts a new row (true everywhere except rebuilt justified rows).
     pub break_on_newline: bool,
+    /// Base direction (UAX #9): `Auto` takes the text's first strong character; the pieces of
+    /// a chunked block pass the whole block's (ADR 0005 §4.2). epaint has no bidi and ignores it.
+    pub base_dir: BaseDir,
     /// Item-relative source map of `text` (ADR 0006 §2.3); shapers hand it to the
     /// [`TextBlock`] they build ([`TextBlock::source_map`]). Not a shaping input.
     pub source_map: Option<Arc<SourceMap>>,
@@ -177,6 +188,7 @@ impl Default for StyledText {
             runs: Vec::new(),
             halign: Align::Min,
             break_on_newline: true,
+            base_dir: BaseDir::Auto,
             source_map: None,
         }
     }

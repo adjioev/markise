@@ -277,5 +277,103 @@ fn math_first_screen(g: &mut criterion::BenchmarkGroup<'_, criterion::measuremen
     });
 }
 
-criterion_group!(benches, sections, bench);
+/// ADR 0005 T4: theme fonts on the parley path. A plan of four `@font-face` faces (synthetic,
+/// Latin) with the body and mono stacks naming them: what installing it costs on the UI thread
+/// (no file I/O: the worker loaded the faces), and a cold first screen of the 1 MB corpus
+/// shaped with the theme faces versus egui's bundled faces alone.
+fn theme_fonts(c: &mut Criterion) {
+    use markise_layout::ParleyShaper;
+    use markise_layout::text::ParleyFontPlan;
+    let mut g = c.benchmark_group("theme-fonts");
+    g.sample_size(20);
+    let defs = testing::font_definitions();
+    let plan = theme_plan();
+    g.bench_function("parley-set-fonts-4-faces", |b| {
+        let mut s = ParleyShaper::from_font_definitions(&defs);
+        b.iter(|| s.set_fonts(&defs, &plan))
+    });
+    let text = markise_corpus::generate(1 << 20, 42);
+    let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&text)));
+    let middle = shown.model.items.len() / 2;
+    for (name, plan) in [("bundled", ParleyFontPlan::default()), ("theme-faces", plan)] {
+        g.bench_function(format!("parley-first-screen-cold-1mb-{name}"), |b| {
+            b.iter(|| {
+                // a fresh shaper per iteration: nothing cached from the previous screen
+                let mut s = ParleyShaper::with_fonts(&defs, &plan);
+                s.set_scale(2.0);
+                let mut v = shown.view(Theme::light(), 700.0, 2.0);
+                v.scroll_to_item(middle);
+                v.frame(800.0, 400.0, &mut s, &NoImages).len()
+            })
+        });
+    }
+}
+
+/// Body (regular, bold, italic) and mono faces as a theme worker would load them.
+fn theme_plan() -> markise_layout::text::ParleyFontPlan {
+    use markise_layout::text::{ParleyFontPlan, PlanEntry};
+    use markise_text::testing::TestFont;
+    use markise_text::{FaceRule, FaceSlope, FaceSource, LoadPolicy, LoadedFace};
+    let face = |family: &str, weight: u16, italic: bool, advance: u16| {
+        let bytes = TestFont::new(family)
+            .style(weight, italic)
+            .with_range(' ', '~', advance)
+            .build();
+        let slope = if italic { FaceSlope::Italic } else { FaceSlope::Normal };
+        let rule = FaceRule::new(family, vec![FaceSource::Bytes(std::sync::Arc::new(bytes))])
+            .weight(f32::from(weight), f32::from(weight))
+            .slope(slope);
+        LoadedFace::load(&rule, &LoadPolicy::default(), None).expect("synthetic face loads")
+    };
+    ParleyFontPlan {
+        faces: vec![
+            face("Prose", 400, false, 500),
+            face("Prose", 700, false, 560),
+            face("Prose", 400, true, 480),
+            face("Code", 400, false, 600),
+        ],
+        body: vec![PlanEntry::Theme("Prose".into())],
+        mono: vec![PlanEntry::Theme("Code".into())],
+        ..ParleyFontPlan::default()
+    }
+}
+
+/// ADR 0005 T5: what the remaining-text work costs. Cut positions of a 200 KiB line (with
+/// spaces: normal cuts; without: forced cuts), the block's base direction, and shaping a code
+/// block with tabs (one space probe per style) against the same block indented with spaces.
+fn remaining_text(c: &mut Criterion) {
+    use epaint::Color32;
+    use markise_doc::Span;
+    use markise_layout::TextShaper;
+    use markise_layout::model::pieces::{first_strong_rtl, line_pieces};
+    use markise_layout::text::{FontRole, StyledText, TextStyle};
+    let mut g = c.benchmark_group("remaining-text");
+    g.sample_size(20);
+    let spaced = "مرحبا world 123 (a b) ".repeat(200 * 1024 / 26);
+    let solid = "ب".repeat(100 * 1024);
+    for (name, line) in [("spaced", &spaced), ("solid", &solid)] {
+        g.bench_function(format!("cut-200kib-line-{name}"), |b| {
+            b.iter(|| {
+                let mut out = Vec::new();
+                line_pieces(line, Span::new(0, line.len()), &mut out);
+                out.len()
+            })
+        });
+    }
+    let neutral = "123 456 ".repeat(8 * 1024);
+    g.bench_function("base-direction-64kib-neutral", |b| {
+        b.iter(|| first_strong_rtl([neutral.as_str()]))
+    });
+    let style = TextStyle::new(14.0, 20.0, FontRole::Mono, Color32::BLACK);
+    for (name, indent) in [("tabs", "\t\t"), ("spaces", "        ")] {
+        let code: String = (0..64).map(|i| format!("{indent}let x{i} = {i};\n")).collect();
+        let text = StyledText::single(code, style.clone());
+        g.bench_function(format!("parley-shape-code-64-lines-{name}"), |b| {
+            let mut p = testing::parley();
+            b.iter(|| p.shape(&text, None).line_count())
+        });
+    }
+}
+
+criterion_group!(benches, sections, bench, theme_fonts, remaining_text);
 criterion_main!(benches);
