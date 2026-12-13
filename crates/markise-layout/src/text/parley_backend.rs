@@ -677,7 +677,7 @@ struct RunDeco {
 impl RunDeco {
     fn of(range: Range<usize>, s: &TextStyle) -> Option<Self> {
         let fill = s.background.a() > 0;
-        (fill || s.underline || s.strike).then(|| RunDeco {
+        (fill || s.underline || s.strike).then_some(RunDeco {
             range,
             background: s.background,
             expand: s.expand_bg,

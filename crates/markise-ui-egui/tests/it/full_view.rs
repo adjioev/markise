@@ -206,7 +206,9 @@ fn a_double_click_opens_the_view_and_a_plain_click_does_not() {
     click(&mut h, center);
     assert!(h.state().full_view().is_none(), "a plain click stays in the document");
     let caret = h.state_mut().viewer().unwrap().ed.session.selection().clone();
-    let after = WIDE.find("after").unwrap();
+    // the diagram's middle is about as far from the paragraph above as from the one below: the
+    // caret may land at the end of either
+    let after = WIDE.find("after").unwrap() + "after".len();
     assert!(
         caret.primary().focus.offset <= after,
         "the click placed the caret by the diagram: {caret:?}"

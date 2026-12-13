@@ -165,12 +165,12 @@ fn document_lines_are_drawn_through_the_glyph_atlas_t3() {
     assert!(stats.glyphs > 20 && stats.mono_pages >= 1, "{stats:?}");
     let lines = bands(&row_ink(&shot));
     let report = format!("{lines:?}");
-    // 13 text lines and rules; the wrapped paragraph is two
     assert!(lines.len() >= 10, "too few lines drawn:\n{report}");
     for w in lines.windows(2) {
         assert!(w[1].top > w[0].bottom, "lines overlap:\n{report}");
     }
-    for l in &lines {
+    // text lines have ink; a band two or three pixels high is a rule (under a heading)
+    for l in lines.iter().filter(|l| l.bottom - l.top > 3) {
         assert!(l.ink > 20.0, "a line with hardly any ink {l:?}:\n{report}");
     }
 }
