@@ -10,8 +10,8 @@ use std::borrow::Cow;
 use parley::setting::Tag;
 use parley::{
     Affinity as PAffinity, Cursor, FontFamily, FontFeature, FontFeatures, FontStyle, FontVariation, FontVariations,
-    FontWeight, FontWidth, InlineBox, InlineBoxKind, Layout, LayoutContext, LineHeight, PositionedLayoutItem,
-    Selection, StyleProperty, VerticalAlign,
+    FontWeight, FontWidth, InlineBox, InlineBoxKind, Layout, LayoutContext, LineHeight, OverflowWrap,
+    PositionedLayoutItem, Selection, StyleProperty, VerticalAlign,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -177,6 +177,12 @@ pub struct GlyphRun {
     pub rtl: bool,
     pub text_range: Range<usize>,
     pub glyphs: Vec<Glyph>,
+}
+
+/// A line's text range; a line that holds only an inline box (no text cluster) gets an empty
+/// range where the previous line ended (parley reports `usize::MAX..0` for it).
+fn line_range(r: Range<usize>, prev_end: usize) -> Range<usize> {
+    if r.start > r.end { prev_end..prev_end } else { r }
 }
 
 /// Shaping engine: fonts plus parley's reusable layout context.
@@ -379,6 +385,9 @@ impl TextEngine {
         if let Some(s0) = text.styles.first() {
             b.push_default(StyleProperty::FontSize(s0.size));
         }
+        // a word wider than the line breaks inside (CSS `overflow-wrap: break-word`) instead of
+        // overflowing a narrow column (long URLs, code spans, table cells)
+        b.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
         match text.base_dir {
             BaseDir::Auto => {}
             BaseDir::Ltr => b.set_base_direction(parley::BaseDirection::Ltr),
@@ -491,11 +500,13 @@ impl TextLayout {
     }
 
     pub fn lines(&self) -> Vec<LineInfo> {
+        let mut prev_end = 0;
         self.layout
             .lines()
             .map(|l| {
                 let m = l.metrics();
-                let r = l.text_range();
+                let r = line_range(l.text_range(), prev_end);
+                prev_end = r.end;
                 LineInfo {
                     text_range: (r.start, r.end),
                     top: m.block_min_coord,

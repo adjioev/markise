@@ -11,8 +11,7 @@ fn view(s: &str) -> View {
     testing::Shown::new(Arc::new(markise_md::parse(s))).view(Theme::light(), 600.0, 1.0)
 }
 fn shown(v: &mut View) -> String {
-    let mut fonts = testing::fonts();
-    let mut sh = fonts.with_pixels_per_point(1.0);
+    let mut sh = testing::parley();
     v.frame(2000.0, 0.0, &mut sh, &NoImages)
         .iter()
         .flat_map(|v| &v.layout.prims)
@@ -142,8 +141,7 @@ fn caret_navigation_skips_collapsed_children() {
     let src = "Before\n\n<details>\n<summary>Hint</summary>\n\nHidden\n\n</details>\n\nAfter\n";
     let mut v = view(src);
     shown(&mut v);
-    let mut fonts = testing::fonts();
-    let mut shaper = fonts.with_pixels_per_point(1.0);
+    let mut shaper = testing::parley();
     let mut geo = markise_layout::caret::Geometry {
         view: &mut v,
         shaper: &mut shaper,

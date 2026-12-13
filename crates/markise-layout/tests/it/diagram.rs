@@ -60,8 +60,7 @@ impl Diagrams for Fake {
 }
 
 fn layout(v: &mut View, i: usize) -> Arc<markise_layout::BlockLayout> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.layout(i, &mut f, &NoImages)
 }
 
@@ -69,7 +68,7 @@ fn texts(l: &markise_layout::BlockLayout) -> Vec<String> {
     l.prims
         .iter()
         .filter_map(|p| match p {
-            Prim::Text { text, .. } => text.galley().map(|g| g.job.text.clone()),
+            Prim::Text { text, .. } => Some(text.text().to_string()),
             _ => None,
         })
         .collect()
@@ -271,8 +270,7 @@ fn large_fences_keep_segmented_source_fallback() {
                 fake.deliver();
             }
         }
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut c = Counting {
             inner: &mut f,
             calls: 0,

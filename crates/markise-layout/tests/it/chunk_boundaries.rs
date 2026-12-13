@@ -194,7 +194,7 @@ fn an_edit_flipping_the_first_strong_character_rekeys_every_segment_t5() {
 }
 
 /// Inline markup spanning a cut is matched per piece (ADR 0002 approximation): every piece
-/// lays out on both backends.
+/// lays out.
 #[test]
 fn inline_markup_spanning_a_cut_lays_out_t5() {
     let mut line = String::from("**bold ");
@@ -204,19 +204,15 @@ fn inline_markup_spanning_a_cut_lays_out_t5() {
     line.push_str("end**");
     let shown = testing::Shown::full(Arc::new(markise_md::parse(&format!("{line}\n"))));
     let mut parley = testing::parley();
-    let mut fonts = testing::fonts();
     for i in 0..shown.items.len() {
         let mut view = shown.view(Theme::light(), 600.0, 1.0);
         assert!(view.layout(i, &mut parley, &NoImages).height > 0.0);
-        let mut epaint = fonts.with_pixels_per_point(1.0);
-        assert!(view.layout(i, &mut epaint, &NoImages).height > 0.0);
     }
 }
 
 /// PR #278 review: each piece rescanned the whole cut list, so segmenting one spaced line was
 /// quadratic (13 / 144 / 817 ms for 1 / 4 / 10 MiB). It is linear: 16× the line, at most
-/// [`markise_corpus::MAX_RATIO`]× the CPU work. Editing such a line re-segments it on every
-/// backend, epaint included.
+/// [`markise_corpus::MAX_RATIO`]× the CPU work. Editing such a line re-segments it.
 #[test]
 #[ignore = "heavy: adversarial scaling; cargo xtask heavy"]
 fn heavy_suite_segmenting_a_spaced_line_scales_linearly() {

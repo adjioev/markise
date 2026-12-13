@@ -26,8 +26,7 @@ fn full(doc: &dyn markise_doc::FormatDoc, path: Option<&std::path::Path>) -> Arc
 
 #[test]
 fn only_viewport_plus_margin_is_laid_out() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(&doc(5000), 700.0);
     let vis = v.frame(800.0, 400.0, &mut f, &NoImages);
     assert!(!vis.is_empty());
@@ -56,8 +55,7 @@ fn only_viewport_plus_margin_is_laid_out() {
 
 #[test]
 fn cache_invalidates_on_width_theme_and_content_change() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = doc(50);
     let mut v = view(&src, 700.0);
     v.frame(600.0, 0.0, &mut f, &NoImages);
@@ -93,8 +91,7 @@ fn cache_invalidates_on_width_theme_and_content_change() {
 
 #[test]
 fn heights_refine_without_moving_the_anchor() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(&doc(2000), 400.0);
     v.scroll_to_item(1000);
     let vis = v.frame(600.0, 300.0, &mut f, &NoImages);
@@ -113,8 +110,7 @@ fn heights_refine_without_moving_the_anchor() {
 
 #[test]
 fn bottom_is_clamped() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(&doc(30), 700.0);
     v.scroll_to_y(1e9);
     let vis = v.frame(500.0, 0.0, &mut f, &NoImages);
@@ -142,8 +138,7 @@ fn shown_image(src: &str, size: [u32; 2], width: f32) -> (epaint::Rect, f32) {
             ImageState::Ready { size: self.0 }
         }
     }
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(src, width);
     let vis = v.frame(1500.0, 0.0, &mut f, &One(size));
     vis.iter()
@@ -164,8 +159,7 @@ fn an_image_that_failed_says_why_with_the_path_as_written() {
             ImageState::Failed("File not found".to_string())
         }
     }
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("![an alt](../images/x.png)\n", 600.0);
     let vis = v.frame(1500.0, 0.0, &mut f, &Missing);
     let texts: Vec<String> = vis
@@ -223,8 +217,7 @@ fn the_height_of_an_image_does_not_depend_on_the_viewport() {
             ImageState::Ready { size: [1086, 1448] }
         }
     }
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(md, 700.0);
     let at = |vis: &[markise_layout::Visible]| vis[0].layout.height;
     let small = at(&v.frame(200.0, 0.0, &mut f, &Tall));
@@ -252,8 +245,7 @@ fn arriving_images_relayout_only_the_items_that_showed_them() {
         Prim::Image { rect, .. } => Some(rect.width()),
         _ => None,
     };
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("![a](ready.png)\n\n![b](later.png)\n\ntext\n", 700.0);
     let p = Sizes(Mutex::new(vec![("ready.png", ImageState::Ready { size: [200, 100] })]));
     v.frame(600.0, 0.0, &mut f, &p);
@@ -282,8 +274,7 @@ fn arriving_images_relayout_only_the_items_that_showed_them() {
 
 #[test]
 fn images_changed_relayouts_only_image_items() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("text\n\n![alt](pic.png)\n\nmore\n", 700.0);
     let vis = v.frame(600.0, 0.0, &mut f, &NoImages);
     let ph = vis[1].layout.height;
@@ -323,8 +314,7 @@ fn renders_every_block_kind_without_panicking() {
         );
     }
     all.push_str("\n\n[toc]\n\n> [!WARNING]\n> careful\n\n- [ ] a\n- [x] b\n\n1. x\n2. y\n\n---\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n");
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(2.0);
+    let mut f = testing::parley_at(2.0);
     let model = testing::Shown::new(Arc::new(markise_md::parse(&all)));
     let n = model.items.len();
     let mut v = model.view(Theme::dark(), 640.0, 2.0);
@@ -336,8 +326,7 @@ fn renders_every_block_kind_without_panicking() {
 
 #[test]
 fn links_are_hit_testable() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("see [the docs](https://example.com) now\n", 700.0);
     let vis = v.frame(400.0, 0.0, &mut f, &NoImages);
     let l = &vis[0].layout;
@@ -345,9 +334,8 @@ fn links_are_hit_testable() {
     let Prim::Text { pos, text, .. } = &l.prims[l.links[0].prim] else {
         panic!()
     };
-    let galley = text.galley().unwrap();
-    // the middle of the galley's first row is inside "the docs"? find x of byte 6
-    let r = galley.pos_from_cursor(epaint::text::cursor::CCursor::new(6));
+    // the caret before byte 6 is inside "the docs"
+    let r = text.caret_rect(markise_layout::text::LocalPos::down(6));
     let hit = *pos + epaint::vec2(r.min.x + 2.0, r.center().y);
     assert_eq!(l.link_at(hit), Some("https://example.com"));
     let miss = *pos + epaint::vec2(1.0, r.center().y);
@@ -370,8 +358,7 @@ fn assert_bounded_first_frame(src: &str, what: &str) {
 }
 
 fn assert_bounded(src: &str, what: &str, max_items: usize) {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(src, 700.0);
     assert!(v.len() > 10, "{what}: split into segments ({} items)", v.len());
     let vis = v.frame(800.0, 400.0, &mut f, &NoImages);
@@ -426,8 +413,7 @@ fn huge_table_is_virtualised_with_stable_columns() {
     }
     assert_bounded_first_frame(&s, "table");
     // column separators are at the same x in the first and a later segment
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view(&s, 700.0);
     let xs = |l: &markise_layout::BlockLayout| -> Vec<i32> {
         l.prims
@@ -473,8 +459,7 @@ fn huge_toc_is_segmented_and_outline_indices_stay_correct() {
 /// number of entries, close to its laid-out height.
 #[test]
 fn toc_estimate_is_close_to_the_laid_out_height() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     for headings in [20, 3_000] {
         let mut s = String::from("[toc]\n\n");
         for i in 0..headings {
@@ -540,8 +525,7 @@ fn requested_src(dir: &std::path::Path, md: &str) -> String {
     let doc: Arc<dyn markise_doc::FormatDoc> = Arc::new(markise_md::parse(md));
     let model = full(&*doc, Some(&dir.join("doc.md")));
     let mut v = View::new(doc, model, Theme::light(), 700.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let rec = Recorder(Default::default());
     v.frame(600.0, 0.0, &mut f, &rec);
     rec.0.borrow().first().cloned().unwrap_or_default()
@@ -587,8 +571,7 @@ impl markise_layout::LinkTargets for OnlyHere {
 /// variant; both are links (`[[target]]`); the source is revealed when the caret is in it.
 #[test]
 fn wikilinks_show_labels_styled_by_resolution() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = "go [[Here|there]] and [[Gone#Part]]\n";
     let mut v = view(src, 700.0);
     let theme = Theme::light();
@@ -601,17 +584,10 @@ fn wikilinks_show_labels_styled_by_resolution() {
     };
     let shown = text.text().to_string();
     assert_eq!(shown, "go there and Gone › Part");
-    let galley = text.galley().unwrap();
+    let runs = testing::parley_block(text.as_ref()).styled_runs();
     let color_at = |needle: &str| {
         let at = shown.find(needle).unwrap();
-        galley
-            .job
-            .sections
-            .iter()
-            .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
-            .unwrap()
-            .format
-            .color
+        runs.iter().find(|r| r.range.contains(&at)).unwrap().style.color
     };
     let link = markise_layout::block::color(theme.link);
     assert_eq!(color_at("there"), link);
@@ -634,8 +610,7 @@ fn wikilinks_show_labels_styled_by_resolution() {
 /// caret inside a mark reveals its source.
 #[test]
 fn review_marks_render_styled_and_reveal_at_the_caret() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = "a {++new++} {--old--} {~~x~>y~~}{>>@ai: why<<} b\n";
     let mut v = view(src, 900.0);
     let theme = Theme::light();
@@ -656,17 +631,10 @@ fn review_marks_render_styled_and_reveal_at_the_caret() {
     assert_eq!(&*l.comments[0].text, "@ai: why");
     assert!(!l.comments[0].revealed);
     assert!(l.comments[0].rect.width() > 0.0);
-    let galley = text.galley().unwrap();
+    let runs = testing::parley_block(text.as_ref()).styled_runs();
     let color_at = |needle: &str| {
         let at = shown.find(needle).unwrap();
-        galley
-            .job
-            .sections
-            .iter()
-            .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
-            .unwrap()
-            .format
-            .color
+        runs.iter().find(|r| r.range.contains(&at)).unwrap().style.color
     };
     let c = markise_layout::block::color;
     assert_eq!(color_at("new"), c(rc.insert));
@@ -730,8 +698,7 @@ fn review_marks_render_styled_and_reveal_at_the_caret() {
 #[test]
 fn review_views_show_final_original_and_simple() {
     use markise_layout::ReviewView;
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = "a {++new ++}{--old --}{~~x~>y~~}{>>why<<} {==hi==}{>>c<<} b\n\n| {++p++} | {--q--} |\n| --- | --- |\n";
     let mut v = view(src, 900.0);
     fn shown(v: &mut View, f: &mut dyn markise_layout::TextShaper, i: usize) -> (Vec<String>, usize, usize) {
@@ -818,8 +785,7 @@ fn an_image_embed_is_found_by_name_then_next_to_the_document() {
         let model = full(&*doc, Some(&dir.join("doc.md")));
         let mut v = View::new(doc, model, Theme::light(), 700.0, 1.0);
         v.set_links(Arc::new(KnowsPic));
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let rec = Recorder(Default::default());
         v.frame(1500.0, 0.0, &mut f, &rec);
         rec.0.into_inner()

@@ -13,8 +13,7 @@ fn view_in(s: &str, theme: Theme) -> View {
 }
 
 fn prims(v: &mut View) -> Vec<Prim> {
-    let mut fonts = testing::fonts();
-    let mut sh = fonts.with_pixels_per_point(1.0);
+    let mut sh = testing::parley();
     v.frame(4000.0, 0.0, &mut sh, &NoImages)
         .iter()
         .flat_map(|v| v.layout.prims.clone())
@@ -261,8 +260,7 @@ fn typing_outside_a_callout_does_no_fold_work() {
     let src = format!("Typing here.\n\n{}", folded_doc(500));
     let mut d = md(&src);
     let doc: Arc<dyn FormatDoc> = Arc::new(d.clone());
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = View::new(doc, Arc::new(paged(&d, 16)), Theme::light(), 700.0, 1.0);
     v.frame(800.0, 300.0, &mut f, &NoImages);
     for at in 6..26 {
@@ -311,8 +309,7 @@ fn a_page_estimate_subtracts_hidden_blocks_not_bytes() {
 fn a_closed_callout_has_no_anchor_in_its_body() {
     let src = "> [!info]-\n> Secret\n\nAfter\n";
     let mut v = view_in(src, Theme::light());
-    let mut fonts = testing::fonts();
-    let mut sh = fonts.with_pixels_per_point(1.0);
+    let mut sh = testing::parley();
     let shown = v.frame(4000.0, 0.0, &mut sh, &NoImages);
     assert!(shown[0].layout.empty_anchor.is_none());
     assert!(shown[0].layout.toggle.is_some());
@@ -482,8 +479,7 @@ fn heavy_suite_many_closed_callouts_do_not_regress() {
         let m = paged(&d, 128);
         let build = t.elapsed().as_secs_f64() * 1e3;
         let doc: Arc<dyn FormatDoc> = Arc::new(d.clone());
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut v = View::new(doc, Arc::new(m), Theme::light(), 700.0, 1.0);
         v.frame(800.0, 300.0, &mut f, &NoImages);
         let mut at = 6;
@@ -531,8 +527,7 @@ fn heavy_suite_many_closed_callouts_do_not_regress() {
         // toggling one, and typing in an open callout among closed ones
         let mut d = md(&folded);
         let doc: Arc<dyn FormatDoc> = Arc::new(d.clone());
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut v = View::new(doc, Arc::new(paged(&d, 128)), Theme::light(), 700.0, 1.0);
         v.frame(800.0, 300.0, &mut f, &NoImages);
         let head = v.model().item_at_offset(d.text().find("[!warning]").unwrap());

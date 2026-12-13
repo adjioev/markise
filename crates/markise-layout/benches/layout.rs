@@ -107,8 +107,7 @@ fn bench(c: &mut Criterion) {
         );
         let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&src)));
         let mut v = shown.view(Theme::light(), 700.0, 1.0);
-        let mut fonts = testing::fonts();
-        let mut sh = fonts.with_pixels_per_point(1.0);
+        let mut sh = testing::parley();
         v.frame(800.0, 400.0, &mut sh, &NoImages);
         g.bench_function(format!("collapsed-html-frame-{count}"), |b| {
             b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
@@ -125,8 +124,7 @@ fn bench(c: &mut Criterion) {
         }
         let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&src)));
         let mut v = shown.view(Theme::light(), 700.0, 1.0);
-        let mut fonts = testing::fonts();
-        let mut sh = fonts.with_pixels_per_point(1.0);
+        let mut sh = testing::parley();
         v.frame(800.0, 400.0, &mut sh, &NoImages);
         g.bench_function(format!("closed-callouts-frame-{count}"), |b| {
             b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
