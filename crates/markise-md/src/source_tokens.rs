@@ -296,6 +296,14 @@ impl Painter<'_> {
                     self.paint(b, e, SourceTok::Marker);
                 }
             }
+            // `~x~` / `^x^` (issue #283): dimmed delimiters, the content as around it
+            InlineKind::Sub | InlineKind::Sup => {
+                for c in &n.children {
+                    self.inline(c, at, outer);
+                }
+                self.paint(s, (s + 1).min(e), SourceTok::Marker);
+                self.paint(e.saturating_sub(1).max(s), e, SourceTok::Marker);
+            }
             InlineKind::Code { content } => {
                 self.paint(s, e, SourceTok::Marker);
                 self.paint(at + content.start, at + content.end, SourceTok::Code);
@@ -420,6 +428,17 @@ mod tests {
 
     fn has(v: &[(String, SourceTok)], s: &str, t: SourceTok) -> bool {
         v.iter().any(|(a, b)| a == s && *b == t)
+    }
+
+    /// Issue #283: the `~` and `^` of a subscript / superscript are dimmed like other marks.
+    #[test]
+    fn script_delimiters_are_markers() {
+        let v = toks("H~2~O and x^2^ and *a^b^*\n");
+        assert!(has(&v, "~", SourceTok::Marker), "{v:?}");
+        assert!(has(&v, "^", SourceTok::Marker), "{v:?}");
+        // the content keeps the style around it: plain text gets no token
+        assert!(!v.iter().any(|(a, _)| a.contains('2')), "{v:?}");
+        assert!(has(&v, "b", SourceTok::Emph), "{v:?}");
     }
 
     #[test]

@@ -791,10 +791,37 @@ impl ThemeManager {
 
     /// Preferences → Markdown → Highlight; persisted like the other settings.
     pub fn set_highlight(&mut self, on: bool) {
+        self.update_markdown(|m| m.highlight = on);
+    }
+
+    /// Whether `~subscript~` is parsed (settings key `markdown.subscript`, default on).
+    pub fn subscript(&self) -> bool {
+        self.settings.markdown.subscript
+    }
+
+    /// Preferences → Markdown → Subscript; persisted like the other settings.
+    pub fn set_subscript(&mut self, on: bool) {
+        self.update_markdown(|m| m.subscript = on);
+    }
+
+    /// Whether `^superscript^` is parsed (settings key `markdown.superscript`, default on).
+    pub fn superscript(&self) -> bool {
+        self.settings.markdown.superscript
+    }
+
+    /// Preferences → Markdown → Superscript; persisted like the other settings.
+    pub fn set_superscript(&mut self, on: bool) {
+        self.update_markdown(|m| m.superscript = on);
+    }
+
+    /// Changes the Markdown settings with `change`; persisted when they changed.
+    fn update_markdown(&mut self, change: impl FnOnce(&mut markise_engine::settings::MarkdownSettings)) {
         self.chose_markdown = true;
-        if on != self.settings.markdown.highlight {
-            self.settings.markdown.highlight = on;
-            self.dirty.markdown = Some(self.settings.markdown);
+        let mut m = self.settings.markdown;
+        change(&mut m);
+        if m != self.settings.markdown {
+            self.settings.markdown = m;
+            self.dirty.markdown = Some(m);
             self.schedule_save();
         }
     }

@@ -727,26 +727,56 @@ impl<'a> P<'a> {
 
     /// `~x~` / `^x^`: no unescaped whitespace inside (R4.3.1).
     fn script(&mut self, pos: usize, end: usize, ch: u8, kind: InlineKind) -> Option<usize> {
-        let b = self.b;
+        let close = self.script_close(pos, end, ch)?;
+        let inner = &self.s[pos + 1..close];
+        let children = parse_at(inner, self.base + pos + 1, self.opts, self.ctx, true);
+        let id = self.push(kind, pos, close + 1);
+        self.set_children(id, children);
+        Some(close + 1)
+    }
+
+    /// The offset of the delimiter closing a script opened at `pos`. Code spans, inline math
+    /// and link brackets bind tighter (issue #283): a pair that would cut through one of them
+    /// is not a script.
+    fn script_close(&self, pos: usize, end: usize, ch: u8) -> Option<usize> {
+        // `[` opened inside the script and not closed yet
+        let mut depth = 0usize;
         let mut r = pos + 1;
         while r < end {
-            match b[r] {
+            match self.b[r] {
                 b'\\' => r += 2,
-                c if c == ch => {
-                    if r == pos + 1 {
-                        return None;
-                    }
-                    let inner = &self.s[pos + 1..r];
-                    let children = parse_at(inner, self.base + pos + 1, self.opts, self.ctx, true);
-                    let id = self.push(kind, pos, r + 1);
-                    self.set_children(id, children);
-                    return Some(r + 1);
+                c if c == ch => return self.script_closer_at(pos, r, depth),
+                b'[' => {
+                    depth += 1;
+                    r += 1;
+                }
+                b']' => {
+                    depth = depth.checked_sub(1)?;
+                    r += 1;
                 }
                 b' ' | b'\t' | b'\n' => return None,
+                c if self.cuts_script(c) => return None,
                 _ => r += 1,
             }
         }
         None
+    }
+
+    /// `r` closes the script opened at `pos`: the script is not empty, its brackets are
+    /// balanced, and the delimiter is not part of a longer run (`~~` belongs to strikethrough,
+    /// so `~~old~>new~~` stays one strike).
+    fn script_closer_at(&self, pos: usize, r: usize, depth: usize) -> Option<usize> {
+        let empty = r == pos + 1;
+        let in_run = self.b.get(r + 1) == Some(&self.b[r]);
+        if empty || in_run || depth != 0 {
+            return None;
+        }
+        Some(r)
+    }
+
+    /// A code span or inline math may start at `c`: they bind tighter than a script.
+    fn cuts_script(&self, c: u8) -> bool {
+        c == b'`' || (c == b'$' && self.opts.inline_math)
     }
 
     /// Stores already-built children by converting them into arena nodes.

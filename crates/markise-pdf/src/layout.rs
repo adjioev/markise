@@ -23,6 +23,11 @@ use markise_theme::{BoxStyle, Rgba, Theme, TokenRun};
 
 use crate::image::{LoadError, LoadedImage, load_image_capped};
 
+/// Size of a subscript, superscript or footnote reference relative to its parent: CSS
+/// `font-size: smaller`, as browsers draw `<sub>` and `<sup>` (issue #283). The baseline moves
+/// by a third of the parent's size up or a fifth down (`vertical-align: super` / `sub`).
+const SCRIPT_SCALE: f32 = 5.0 / 6.0;
+
 /// Axis-aligned rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct R {
@@ -725,7 +730,7 @@ impl Flow<'_> {
             size *= self.t.mono_scale;
         }
         if inl.sup || inl.sub {
-            size *= 0.75;
+            size *= SCRIPT_SCALE;
         }
         let families = if mono {
             self.mono_fams.clone()
@@ -752,9 +757,9 @@ impl Flow<'_> {
             st = st.no_ligatures();
         }
         let shift = if inl.sup {
-            -ctx.size * 0.35
+            -ctx.size / 3.0
         } else if inl.sub {
-            ctx.size * 0.15
+            ctx.size / 5.0
         } else {
             0.0
         };

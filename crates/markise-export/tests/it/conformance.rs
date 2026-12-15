@@ -120,6 +120,9 @@ fn conformance_options(ext: Option<&str>) -> ParseOptions {
         critic_markup: false,
         // `==highlight==` is an extension (on by default since #246), not CommonMark/GFM
         highlight: false,
+        // `~sub~` / `^sup^` likewise (on by default since #283)
+        subscript: false,
+        superscript: false,
         ..ParseOptions::default()
     }
 }

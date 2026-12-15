@@ -694,3 +694,46 @@ fn highlight_is_on_by_default_and_the_setting_turns_it_off() {
     common::assert_settings(&mut h, &settings_file(&d), |s| s.contains("\"highlight\": false"));
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
 }
+
+/// Markdown → Subscript / Superscript (#283): on by default, `H~2~O` and `x^2^` read without
+/// their marks; off, the marks show as text after a re-parse, the file and the document are
+/// untouched, and each setting is saved.
+#[test]
+fn scripts_are_on_by_default_and_the_settings_turn_them_off() {
+    let d = tmpdir("scripts");
+    let doc = d.join("note.md");
+    let text = "Water H~2~O and x^2^ and ~~gone~~.\n";
+    std::fs::write(&doc, text).unwrap();
+    let cfg = d.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let mut h = harness_with(AppOptions {
+        open: vec![doc.clone()],
+        config: ConfigDir::Dir(cfg),
+        ..common::no_watch()
+    });
+    wait_until(&mut h, "load", |a| a.model().is_some() && !a.is_busy());
+    h.run_steps(2);
+    assert!(h.state().subscript() && h.state().superscript());
+    let shown = |h: &mut H| h.state_mut().viewer().unwrap().visible_text();
+    assert!(
+        shown(&mut h).contains("Water H2O and x2 and gone."),
+        "{}",
+        shown(&mut h)
+    );
+    open_at(&mut h, Section::Markdown);
+    for label in ["Subscript ~text~", "Superscript ^text^"] {
+        assert!(toggled(&h, label), "{label}");
+        h.get_by_label(label).click();
+        h.run_steps(2);
+    }
+    assert!(!h.state().subscript() && !h.state().superscript());
+    wait_until(&mut h, "re-parse", |a| !a.is_reparsing());
+    h.run_steps(2);
+    assert!(shown(&mut h).contains("H~2~O and x^2^ and gone."), "{}", shown(&mut h));
+    assert_eq!(h.state().document_text().unwrap(), text);
+    assert!(!h.state().is_dirty());
+    common::assert_settings(&mut h, &settings_file(&d), |s| {
+        s.contains("\"subscript\": false") && s.contains("\"superscript\": false")
+    });
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
+}

@@ -31,6 +31,8 @@ Source Mode, Files & Images); it asks before resetting.
 | Render diagrams | on | Mermaid, sequence and flow fences are drawn; see [Math and diagrams](math-and-diagrams.md). |
 | Wikilinks | on | `[[Note]]` links; see [Folders and vaults](folders-and-vaults.md). |
 | Highlight ==text== | on | Text between `==` and `==` is highlighted, in the editor and in exports. Off: the marks stay plain text. The file is never changed. |
+| Subscript ~text~ | on | `H~2~O` shows the 2 lowered and smaller, in the editor and in exports. Off: the tildes stay plain text. `~~text~~` is always strikethrough. The file is never changed. |
+| Superscript ^text^ | on | `x^2^` shows the 2 raised and smaller, in the editor and in exports. Off: the carets stay plain text. The file is never changed. |
 | Comments & suggestions (CriticMarkup) | on | See [Comments and suggestions](comments-and-suggestions.md). |
 | Show comments | In the margin | Or "As bubbles (hover to read)". |
 | Keep comments in exports | on | HTML and PDF keep comments. |
