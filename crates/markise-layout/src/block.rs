@@ -1,8 +1,7 @@
 //! Layout of one [`Item`](crate::Item) into positioned primitives.
 //!
 //! Text is described backend-neutrally ([`StyledText`]) and shaped through the [`TextShaper`]
-//! seam (ADR 0005 T2) into [`TextBlock`]s: epaint galleys by default (egui's `FontsView`), parley
-//! behind a developer switch. Coordinates in a [`BlockLayout`] are relative to the item's
+//! seam (ADR 0005 T2) into [`TextBlock`]s (parley, ADR 0005 T9). Coordinates in a [`BlockLayout`] are relative to the item's
 //! top-left corner (left edge of the content column).
 
 use std::ops::Range;
@@ -640,7 +639,6 @@ struct Style {
     bg: Color32,
     underline: bool,
     strike: bool,
-    valign: Align,
     /// Baseline shift in points, positive up ([`TextStyle::baseline_shift`]).
     shift: f32,
     /// `letter-spacing` in points.
@@ -648,6 +646,8 @@ struct Style {
     /// Background grows by this much around the text (inline code padding).
     expand_bg: f32,
     transform: TextTransform,
+    /// Wraps as one unit ([`TextStyle::keep_together`]: an inline formula's placeholder).
+    keep_together: bool,
 }
 
 impl Style {
@@ -661,11 +661,11 @@ impl Style {
             bg: Color32::TRANSPARENT,
             underline: false,
             strike: false,
-            valign: Align::BOTTOM,
             shift: 0.0,
             letter_spacing: 0.0,
             expand_bg: 0.0,
             transform: TextTransform::None,
+            keep_together: false,
         }
     }
 
@@ -680,8 +680,8 @@ impl Style {
             expand_bg: self.expand_bg,
             underline: self.underline,
             strike: self.strike,
-            valign: self.valign,
             baseline_shift: self.shift,
+            keep_together: self.keep_together,
             letter_spacing: self.letter_spacing,
         }
     }
@@ -717,7 +717,7 @@ type Links = Vec<(Range<usize>, Mark)>;
 enum Mark {
     /// A link target (hit testing; underlined when the theme says so).
     Link(String),
-    /// Strikethrough drawn through the glyphs (epaint's own sits at the line-box centre,
+    /// Strikethrough drawn through the glyphs (a run strikethrough would sit at the line-box centre,
     /// far below the glyphs when the line height is large).
     Strike(Color32),
     /// Underline just below the baseline (suggested insertions, ADR 0012).
@@ -760,6 +760,15 @@ enum Segment {
     },
 }
 
+/// Line height of an inline formula's 1 pt strut: rows centre every run in its line height, so
+/// a strut of the text's line height plus twice the larger excess gives the formula its room
+/// above and below the text; without excess the strut is kept shorter than the text's own line
+/// box (it must not grow the row).
+fn strut_line_height(line_height: f32, extra_above: f32, extra_below: f32) -> f32 {
+    let extra = extra_above.max(extra_below);
+    if extra > 0.0 { line_height + 2.0 * extra } else { 1.0 }
+}
+
 /// The strut of one rendered inline formula: its byte offset in the job, the text line height
 /// and the formula's excess over the text's ascent / descent room (points).
 struct Strut {
@@ -792,9 +801,6 @@ struct InlineBuilder<'a> {
     src: &'a str,
     /// Math renderer and pixels per point (`None`: inline math stays source).
     math: Option<(&'a dyn Images, f32)>,
-    /// The job holds an inline formula deeper than the text's descent: its runs are centred
-    /// in their rows when the job ends (see [`InlineBuilder::push_math`]).
-    center_rows: bool,
     /// Placeholder struts of the current job (sized in [`InlineBuilder::finish`]).
     struts: Vec<Strut>,
     /// Column width in points (see [`InlineBuilder::with_math`]).
@@ -825,7 +831,6 @@ impl<'a> InlineBuilder<'a> {
             trailing: None,
             src: "",
             math: None,
-            center_rows: false,
             struts: Vec::new(),
             math_width: f32::INFINITY,
             measure: false,
@@ -959,17 +964,16 @@ impl<'a> InlineBuilder<'a> {
     }
 
     /// Reserves room for a rendered inline formula: an invisible no-break-space *strut* whose
-    /// line height makes the row tall enough for the formula, then a no-break space of the
-    /// text's own style preceded by the formula's width as leading space. No-break spaces offer
-    /// no line break between the two, so the leading space never lands at a row start (where it
-    /// would be dropped). The bitmap is placed over the pair on the baseline of the second space
-    /// (the text baseline) in [`Out::text`].
+    /// line height makes the row tall enough for the formula and whose letter spacing is the
+    /// formula's width, then a no-break space of the text's own style. No-break spaces offer no
+    /// line break between the two and the pair is never broken inside
+    /// ([`TextStyle::keep_together`]), so it wraps as one unit. The bitmap is placed over the
+    /// pair on the baseline of the second space (the text baseline) in [`Out::text`].
     ///
-    /// Rows are bottom-aligned, so a taller strut only adds room *above* the text. When the
-    /// formula is also deeper than the text's descent, the job's runs are centred in their rows
-    /// instead ([`InlineBuilder::finish`]) and the strut grows by twice the larger excess: the
-    /// row then gains the same room above and below the text. Rows without a strut are not
-    /// affected (every glyph there is as tall as the row, so alignment does not move it).
+    /// Line boxes centre each run in its line height (CSS half-leading), so a strut taller than
+    /// the text grows its row by the same amount above and below: a formula with excess ascent
+    /// or descent gets a strut of the text's line height plus twice the larger excess
+    /// ([`InlineBuilder::finish`]). A formula that fits gets a strut too short to change the row.
     fn push_math(&mut self, st: &Style, src: &Range<u32>, query: Arc<MathQuery>, mbox: MathBox, ppp: f32) {
         let w = mbox.width / ppp;
         let ascent = mbox.ascent / ppp;
@@ -980,22 +984,25 @@ impl<'a> InlineBuilder<'a> {
         let above = st.line_height - below;
         let extra_above = (ascent + 1.0 - above).max(0.0);
         let extra_below = (descent + 1.0 - below).max(0.0);
-        // final strut heights depend on the alignment of the whole job: set in `finish`
-        self.center_rows |= extra_below > 0.0;
-        let strut_lh = st.line_height + 2.0 * extra_above.max(extra_below);
+        // final strut heights are set in `finish`
+        let strut_lh = strut_line_height(st.line_height, extra_above, extra_below);
         let mut strut = st.clone();
         strut.size = 1.0;
         strut.color = Color32::TRANSPARENT;
         strut.bg = Color32::TRANSPARENT;
         strut.underline = false;
         strut.strike = false;
-        strut.valign = Align::BOTTOM;
         strut.shift = 0.0;
         strut.letter_spacing = 0.0;
         strut.line_height = strut_lh;
+        strut.keep_together = true;
         let mut space = strut.clone();
         space.size = st.size;
         space.line_height = st.line_height;
+        // the formula's width is the strut's letter spacing, not a leading inline box: the
+        // pair then has no break opportunity inside and wraps as one unit (an inline box is
+        // one); the no-break space itself is about a fifth of an em wide
+        strut.letter_spacing = (w - st.size * 0.2).max(0.0);
         let a = self.job.text.len() as u32;
         self.append("\u{a0}", 0.0, &strut);
         self.struts.push(Strut {
@@ -1004,8 +1011,7 @@ impl<'a> InlineBuilder<'a> {
             extra_above,
             extra_below,
         });
-        // the no-break space itself is about a fifth of an em wide
-        self.append("\u{a0}", (w - st.size * 0.2).max(0.0), &space);
+        self.append("\u{a0}", 0.0, &space);
         let b = self.job.text.len() as u32;
         self.map.push(a..b, src.clone(), PieceKind::Atom);
         self.links
@@ -1084,28 +1090,13 @@ impl<'a> InlineBuilder<'a> {
         self.pending_lead = 0.0;
     }
 
-    /// Ends a job: centres its runs in their rows when a deep inline formula asked for it.
-    ///
-    /// Strut heights follow the job's final alignment (review of PR #15): bottom-aligned rows
-    /// only gain room above the text, so a strut adds the formula's excess ascent; centred rows
-    /// gain half their extra height on each side, so every strut adds twice the larger excess —
-    /// also for a tall but shallow formula when another formula of the job is deep.
+    /// Ends a job: sets the final heights of its math struts ([`strut_line_height`]).
     fn finish(&mut self, job: &mut StyledText) {
-        let center = std::mem::take(&mut self.center_rows);
         for s in std::mem::take(&mut self.struts) {
-            let lh = if center {
-                s.line_height + 2.0 * s.extra_above.max(s.extra_below)
-            } else {
-                s.line_height + s.extra_above
-            };
+            let lh = strut_line_height(s.line_height, s.extra_above, s.extra_below);
             match job.runs.iter_mut().find(|r| r.range.start == s.at) {
                 Some(r) if r.range.end == s.at + '\u{a0}'.len_utf8() => r.style.line_height = lh,
                 _ => debug_assert!(false, "math strut merged into another run"),
-            }
-        }
-        if center {
-            for r in &mut job.runs {
-                r.style.valign = Align::Center;
             }
         }
     }
@@ -1146,7 +1137,6 @@ impl<'a> InlineBuilder<'a> {
         } else {
             self.map = SourceMap::default();
             self.struts.clear();
-            self.center_rows = false;
         }
     }
 
@@ -1479,7 +1469,6 @@ impl<'a> InlineBuilder<'a> {
                 let mut c = st.clone();
                 c.size = (st.size * 0.75).round();
                 let sup = matches!(n.kind, InlineKind::Sup);
-                c.valign = if sup { Align::TOP } else { Align::BOTTOM };
                 c.shift = st.shift
                     + if sup {
                         superscript_shift(st.size)
@@ -1605,7 +1594,6 @@ impl<'a> InlineBuilder<'a> {
             InlineKind::FootnoteRef { label } => {
                 let mut c = st.clone();
                 c.size = (st.size * 0.75).round();
-                c.valign = Align::TOP;
                 c.shift = st.shift + superscript_shift(st.size);
                 c.color = color(t.link);
                 self.push_src(&format!("[{label}]"), &c, &n.source, false);
@@ -1633,7 +1621,8 @@ impl Out {
     fn text(&mut self, pos: Pos2, text: Arc<dyn TextBlock>, marks: Links, frag: FragmentId) {
         let mut after = Vec::new();
         for (range, mark) in &marks {
-            let spans = text.ink_spans(range);
+            // only the marks that draw or record something ask for their geometry
+            let spans = || text.ink_spans(range);
             match mark {
                 Mark::Box {
                     fill,
@@ -1642,7 +1631,7 @@ impl Out {
                     stroke,
                     ..
                 } => {
-                    for sp in spans {
+                    for sp in spans() {
                         let (c0, c1) = (self.col.0 - pos.x, self.col.1 - pos.x);
                         let rect = Rect::from_min_max(
                             pos2((sp.x0 - pad).max(c0.min(sp.x0)), sp.baseline - sp.ascent - pad * 0.5),
@@ -1657,7 +1646,7 @@ impl Out {
                     }
                 }
                 Mark::Strike(c) => {
-                    for sp in spans {
+                    for sp in spans() {
                         let y = sp.baseline - sp.ascent * 0.32;
                         after.push(Prim::Line {
                             a: pos + vec2(sp.x0, y),
@@ -1667,7 +1656,7 @@ impl Out {
                     }
                 }
                 Mark::Comment(c) => {
-                    if let Some(sp) = spans.first() {
+                    if let Some(sp) = spans().first().copied() {
                         let rect = Rect::from_min_max(
                             pos2(sp.x0, sp.baseline - sp.ascent),
                             pos2(sp.x1, sp.baseline + sp.descent),
@@ -1677,7 +1666,7 @@ impl Out {
                     }
                 }
                 Mark::Underline(c) => {
-                    for sp in spans {
+                    for sp in spans() {
                         let y = sp.baseline + (sp.descent * 0.35).max(1.5);
                         after.push(Prim::Line {
                             a: pos + vec2(sp.x0, y),
@@ -1688,7 +1677,7 @@ impl Out {
                 }
                 Mark::Link(_) => {
                     if let Some(c) = self.underline {
-                        for sp in spans {
+                        for sp in spans() {
                             let y = sp.baseline + (sp.ascent * 0.12).max(1.5);
                             self.prims.push(Prim::Line {
                                 a: pos + vec2(sp.x0, y),
@@ -1702,7 +1691,7 @@ impl Out {
                 Mark::Math { query, mbox, ppp } => {
                     // the placeholder pair never breaks: one span; its last glyph (the
                     // text-style space) carries the text baseline
-                    let Some(sp) = spans.last() else { continue };
+                    let Some(sp) = spans().last().copied() else { continue };
                     let base = text
                         .ink_spans(&(range.end.saturating_sub(2)..range.end))
                         .last()

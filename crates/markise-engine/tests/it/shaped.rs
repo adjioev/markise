@@ -1,10 +1,9 @@
-//! A headless editing surface over either text shaper (ADR 0005 T7): the same editing and IME
-//! scenarios run on the epaint path and on the parley path (both over egui's bundled fonts).
+//! A headless editing surface over the parley text shaper and egui's bundled fonts (ADR 0005
+//! T7; the epaint path it also drove until T9 is gone).
 #![allow(dead_code)]
 
 use std::sync::Arc;
 
-use epaint::text::Fonts;
 use markise_doc::{DocPos, DocumentFormat, Params, Selection};
 use markise_engine::editor::{EditorSession, EditorView, HistoryLimits, ManualClock};
 use markise_layout::block::NoImages;
@@ -12,50 +11,30 @@ use markise_layout::{DocModel, Paging, ParleyShaper, TextShaper, View, testing};
 use markise_md::MarkdownFormat;
 use markise_theme::Theme;
 
-/// Which text backend lays the document out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Backend {
-    Epaint,
-    Parley,
-}
-
-pub const BOTH: [Backend; 2] = [Backend::Epaint, Backend::Parley];
-
-enum Shaper {
-    Epaint(Box<Fonts>),
-    Parley(Box<ParleyShaper>),
-}
-
 pub struct E {
     pub ed: EditorView,
-    shaper: Shaper,
-    pub backend: Backend,
+    shaper: ParleyShaper,
 }
 
 impl E {
     /// `src` with `‸` at the caret, or `⟦…⟧` around a selection.
-    pub fn at(backend: Backend, src: &str) -> E {
+    pub fn at(src: &str) -> E {
         let (text, sel) = parse_marks(src);
-        let mut e = E::new(backend, &text);
+        let mut e = E::new(&text);
         e.ed.set_selection(sel);
         e.frame();
         e
     }
 
-    pub fn new(backend: Backend, text: &str) -> E {
+    pub fn new(text: &str) -> E {
         let format: Arc<dyn DocumentFormat> = Arc::new(MarkdownFormat::default());
         let clock = Box::new(ManualClock::default());
         let session = EditorSession::with(format, text, HistoryLimits::default(), clock);
         let model = Arc::new(DocModel::build_with(session.doc(), None, Paging::Full));
         let view = View::new(session.doc_arc().clone(), model, Theme::light(), 600.0, 1.0);
-        let shaper = match backend {
-            Backend::Epaint => Shaper::Epaint(Box::new(testing::fonts())),
-            Backend::Parley => Shaper::Parley(Box::new(testing::parley())),
-        };
         let mut e = E {
             ed: EditorView::new(session, view, None),
-            shaper,
-            backend,
+            shaper: testing::parley(),
         };
         e.frame();
         e
@@ -63,13 +42,7 @@ impl E {
 
     /// Runs `f` with the shaper and the editing surface.
     pub fn with<R>(&mut self, f: impl FnOnce(&mut EditorView, &mut dyn TextShaper) -> R) -> R {
-        match &mut self.shaper {
-            Shaper::Epaint(fonts) => {
-                let mut v = fonts.with_pixels_per_point(1.0);
-                f(&mut self.ed, &mut v)
-            }
-            Shaper::Parley(p) => f(&mut self.ed, &mut **p),
-        }
+        f(&mut self.ed, &mut self.shaper)
     }
 
     /// One frame: focus, composition and layout of the viewport.

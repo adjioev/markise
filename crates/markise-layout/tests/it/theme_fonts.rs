@@ -265,27 +265,16 @@ fn mixed_paragraph() -> (StyledText, StyledText) {
 
 /// ADR 0005 T4 row-height decision: CSS inherits a unitless `line-height` as a number, so
 /// inline code gets the paragraph's factor times its own size and its line box fits inside the
-/// paragraph's row. A row with inline code is as tall as a plain row, on both backends and at
-/// 1× and 2× (T3 measured up to a point more on parley).
+/// paragraph's row. A row with inline code is as tall as a plain row, at 1× and 2× (T3 measured
+/// up to a point more on parley).
 #[test]
 fn inline_code_does_not_grow_the_row_t4() {
     let (mixed, plain) = mixed_paragraph();
     for ppp in [1.0, 2.0] {
-        let mut p = testing::parley();
-        p.set_scale(ppp);
-        let mut fonts = testing::fonts();
-        let mut e = fonts.with_pixels_per_point(ppp);
-        for (name, s) in [("parley", &mut p as &mut dyn TextShaper), ("epaint", &mut e)] {
-            let mixed_h = s.shape(&mixed, None).first_line_height().unwrap();
-            let plain_h = s.shape(&plain, None).first_line_height().unwrap();
-            assert_eq!(mixed_h, plain_h, "{name} at {ppp}×");
-        }
-        let parley_h = p.shape(&mixed, None).first_line_height().unwrap();
-        let epaint_h = e.shape(&mixed, None).first_line_height().unwrap();
-        assert!(
-            (parley_h - epaint_h).abs() <= 1.0 / ppp,
-            "{parley_h} vs {epaint_h} at {ppp}×"
-        );
+        let mut p = testing::parley_at(ppp);
+        let mixed_h = p.shape(&mixed, None).first_line_height().unwrap();
+        let plain_h = p.shape(&plain, None).first_line_height().unwrap();
+        assert_eq!(mixed_h, plain_h, "at {ppp}×");
     }
 }
 

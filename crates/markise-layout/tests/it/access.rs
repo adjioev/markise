@@ -1,5 +1,5 @@
 //! ADR 0005 §4.5 (T8): the accessible runs of laid-out items, from the `TextBlock` geometry —
-//! the same contract on the epaint and the parley backend.
+//! checked on the parley backend.
 
 use std::sync::Arc;
 
@@ -21,11 +21,8 @@ fn frame(src: &str, sh: &mut dyn TextShaper, width: f32) -> Vec<Visible> {
     v.frame(4000.0, 0.0, sh, &NoImages)
 }
 
-/// Runs `check` with the epaint and with the parley backend.
-fn both(check: impl Fn(&mut dyn TextShaper, &str)) {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
-    check(&mut f, "epaint");
+/// Runs `check` with a parley shaper over the bundled fonts.
+fn on_parley(check: impl Fn(&mut dyn TextShaper, &str)) {
     let mut p = testing::parley();
     check(&mut p, "parley");
 }
@@ -36,7 +33,7 @@ fn text_of(a: &ItemAccess) -> String {
 
 #[test]
 fn runs_are_well_formed_and_spell_the_rendered_text_t8() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let vis = frame(DOC, sh, 320.0);
         let texts: Vec<String> = vis
             .iter()
@@ -68,7 +65,7 @@ fn runs_are_well_formed_and_spell_the_rendered_text_t8() {
 
 #[test]
 fn links_are_their_own_runs_on_the_line_t8() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let vis = frame(DOC, sh, 600.0);
         let a = ItemAccess::describe(&vis[1].layout, true, None);
         let link: Vec<_> = a.runs.iter().filter(|r| r.link.is_some()).collect();
@@ -85,7 +82,7 @@ fn links_are_their_own_runs_on_the_line_t8() {
 
 #[test]
 fn caret_positions_round_trip_and_wrap_by_affinity_t8() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let vis = frame(DOC, sh, 320.0);
         let l = &vis.last().unwrap().layout;
         let a = ItemAccess::describe(l, true, None);
@@ -106,7 +103,7 @@ fn caret_positions_round_trip_and_wrap_by_affinity_t8() {
 
 #[test]
 fn character_boxes_match_the_caret_geometry_t8() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let vis = frame("Hello world, and more words\n", sh, 600.0);
         let l = &vis[0].layout;
         let a = ItemAccess::describe(l, true, None);
@@ -126,7 +123,7 @@ fn character_boxes_match_the_caret_geometry_t8() {
 
 #[test]
 fn long_lines_are_cut_into_linked_runs_t8() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let src = format!("{}\n", "x".repeat(700));
         let vis = frame(&src, sh, 100_000.0);
         let a = ItemAccess::describe(&vis[0].layout, true, None);
@@ -139,7 +136,7 @@ fn long_lines_are_cut_into_linked_runs_t8() {
 
 #[test]
 fn empty_paragraphs_and_segments_t8() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let vis = frame("Some text\n", sh, 600.0);
         let a = ItemAccess::describe(&vis[0].layout, false, None);
         assert_eq!(
@@ -165,7 +162,7 @@ fn empty_paragraphs_and_segments_t8() {
 /// characters only at UTF-8 boundaries (the consumer slices the value with the lengths).
 #[test]
 fn long_clusters_are_cut_at_char_boundaries_t8_r1() {
-    both(|sh, what| {
+    on_parley(|sh, what| {
         let src = format!("x e{} y\n", "\u{20d0}".repeat(150));
         let vis = frame(&src, sh, 100_000.0);
         let a = ItemAccess::describe(&vis[0].layout, true, None);

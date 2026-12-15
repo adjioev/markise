@@ -341,3 +341,48 @@ fn text_options_follow_theme_brightness_and_display_density() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Codex P2 on PR #282 (round 2): Source mode shapes and rasterises document text for the
+/// display it is on; moving the window to a display of another density while in Source mode
+/// switches the scale (the rendered view did, Source mode kept the old one).
+#[test]
+fn source_mode_follows_the_display_density_t9_r2() {
+    let dir = tmpdir("source-density");
+    let doc = dir.join("doc.md");
+    std::fs::write(&doc, "# Title\n\nSome `code` and ==marked== text.\n").unwrap();
+    let mut app = MarkiseApp::new(AppOptions {
+        open: vec![doc],
+        config: ConfigDir::Dir(dir.clone()),
+        watch: false,
+        ..Default::default()
+    });
+    let ctx = egui::Context::default();
+    let run = |app: &mut MarkiseApp, ppp: f32| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))),
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let mut out = ctx.run_ui(raw, |ui| app.ui(ui));
+        out.textures_delta.clear();
+    };
+    let start = std::time::Instant::now();
+    while app.model().is_none() || app.is_loading() {
+        run(&mut app, 1.0);
+        assert!(start.elapsed() < common::HANG_GUARD, "the document never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.set_view_mode(markise_ui_egui::ViewMode::Source);
+    for _ in 0..3 {
+        run(&mut app, 1.0);
+    }
+    assert_eq!(app.document_text_scale(), 1.0);
+    for _ in 0..3 {
+        run(&mut app, 2.0);
+    }
+    assert_eq!(app.document_text_scale(), 2.0, "Source mode follows the display");
+    let _ = std::fs::remove_dir_all(&dir);
+}

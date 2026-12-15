@@ -82,8 +82,7 @@ fn set_up(src: &str, width: f32) -> (View, Arc<Host>) {
 }
 
 fn frame(v: &mut View) -> Vec<(usize, f32)> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.frame(500.0, 0.0, &mut f, &NoImages)
         .iter()
         .map(|s| (s.idx, s.layout.height))
@@ -91,8 +90,7 @@ fn frame(v: &mut View) -> Vec<(usize, f32)> {
 }
 
 fn picture_at(v: &mut View, i: usize) -> Option<(f32, f32)> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let l = v.layout(i, &mut f, &NoImages);
     l.prims.iter().find_map(|p| match p {
         Prim::Picture { rect, .. } => Some((rect.width(), rect.height())),
@@ -181,8 +179,7 @@ fn what_does_not_fit_or_is_not_known_or_failed_stays_a_card() {
     }
     let other = item_of(&v, ":::other");
     assert_eq!(v.block_note(other).as_deref(), Some("It threw."));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     assert!(v.layout(other, &mut f, &NoImages).note.is_some());
 }
 
@@ -260,8 +257,7 @@ fn caret_keys_go_past_a_picture_and_clicks_land_before_or_after_it() {
     host.pictures.lock().unwrap().insert("scene".into(), 300.0);
     v.site_changed();
     frame(&mut v);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let before = DOC.find("Before.").unwrap() + 7;
     let between = DOC.find("Between").unwrap();
     let closer_end = DOC.find("\n\nBetween").unwrap();
@@ -360,8 +356,7 @@ fn a_selection_holding_the_block_paints_over_the_picture() {
     v.site_changed();
     frame(&mut v);
     let opener = item_of(&v, ":::scene");
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut g = Geometry {
         view: &mut v,
         shaper: &mut f,

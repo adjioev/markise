@@ -289,7 +289,7 @@ impl MarkiseApp {
             Some(a) => Params::new().with("at", markise_doc::ParamValue::Int(a as i64)),
             None => Params::new(),
         };
-        let ok = d.viewer.run(ctx, self.parley.as_mut(), id, &params).is_ok();
+        let ok = d.viewer.run(ctx, &mut self.parley, id, &params).is_ok();
         if ok {
             d.viewer.request_refocus();
             self.review.list = None;

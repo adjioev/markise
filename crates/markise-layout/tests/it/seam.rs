@@ -1,12 +1,11 @@
-//! ADR 0005 T2: the `TextShaper` / `TextBlock` seam. The same geometric contract is checked on
-//! the epaint backend (egui's `FontsView`) and on the parley backend (`markise-text`), both over
-//! egui's bundled fonts.
+//! ADR 0005 T2: the `TextShaper` / `TextBlock` seam, checked on the parley backend
+//! (`markise-text`) over egui's bundled fonts (the epaint backend these tests also covered until
+//! T9 is gone).
 
 use epaint::emath::Align;
-use epaint::text::{FontFamily, FontId, LayoutJob, TextFormat};
-use epaint::{Color32, Stroke, pos2};
+use epaint::text::FontFamily;
+use epaint::{Color32, pos2};
 use markise_layout::block::{NoImages, Prim};
-use markise_layout::text::epaint_backend::to_layout_job;
 use markise_layout::text::{Affinity, LocalPos, ParleyBlock};
 use markise_layout::{FontRole, StyledText, TextShaper, TextStyle, testing};
 use markise_theme::Theme;
@@ -38,7 +37,6 @@ fn simple_text_contract(sh: &mut dyn TextShaper, what: &str) {
     assert_eq!(cs.len(), text.len(), "{what}");
     for w in cs.windows(2) {
         assert!(w[1].byte > w[0].byte, "{what}");
-        // epaint snaps glyph positions to pixels
         assert!((w[0].x + w[0].advance - w[1].x).abs() <= 1.0, "{what}: {w:?}");
     }
     assert_eq!(cs[5].ch, ' ', "{what}");
@@ -107,13 +105,6 @@ fn simple_text_contract(sh: &mut dyn TextShaper, what: &str) {
 }
 
 #[test]
-fn epaint_block_carets_hits_and_selection_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
-    simple_text_contract(&mut f, "epaint");
-}
-
-#[test]
 fn parley_block_carets_hits_and_selection_t2() {
     let mut p = testing::parley();
     simple_text_contract(&mut p, "parley");
@@ -126,89 +117,33 @@ fn parley_block_carets_hits_and_selection_t2() {
     assert!(!pb.glyph_runs().is_empty() && !pb.has_notdef());
 }
 
-/// Alignment follows epaint's anchor convention on both backends.
+/// Alignment follows the anchor convention of [`TextBlock::rect`].
 #[test]
-fn alignment_anchor_convention_on_both_backends_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+fn alignment_anchor_convention_t2() {
     let mut p = testing::parley();
-    let shapers: [(&mut dyn TextShaper, &str); 2] = [(&mut f, "epaint"), (&mut p, "parley")];
-    for (sh, what) in shapers {
-        for (a, check) in [(Align::Min, 0.0f32), (Align::Center, 0.5), (Align::Max, 1.0)] {
-            let mut t = StyledText::single("centred line", style());
-            t.halign = a;
-            let b = sh.shape(&t, Some(400.0));
-            let r = b.rect();
-            assert!((r.min.x + check * r.width()).abs() < 1.0, "{what} {a:?}: rect {r:?}");
-        }
+    let (sh, what): (&mut dyn TextShaper, &str) = (&mut p, "parley");
+    for (a, check) in [(Align::Min, 0.0f32), (Align::Center, 0.5), (Align::Max, 1.0)] {
+        let mut t = StyledText::single("centred line", style());
+        t.halign = a;
+        let b = sh.shape(&t, Some(400.0));
+        let r = b.rect();
+        assert!((r.min.x + check * r.width()).abs() < 1.0, "{what} {a:?}: rect {r:?}");
     }
 }
 
-/// Leading space (inline-box padding) moves the run on both backends.
+/// Leading space (inline-box padding) moves the run.
 #[test]
-fn run_lead_adds_space_on_both_backends_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+fn run_lead_adds_space_t2() {
     let mut p = testing::parley();
-    let shapers: [(&mut dyn TextShaper, &str); 2] = [(&mut f, "epaint"), (&mut p, "parley")];
-    for (sh, what) in shapers {
-        let x_of_b = |sh: &mut dyn TextShaper, lead: f32| {
-            let mut t = StyledText::default();
-            t.append("a", 0.0, style());
-            t.append("b", lead, style());
-            sh.shape(&t, None).clusters()[1].x
-        };
-        let d = x_of_b(sh, 10.0) - x_of_b(sh, 0.0);
-        assert!((d - 10.0).abs() <= 1.0, "{what}: lead moved by {d}");
-    }
-}
-
-/// The epaint conversion is exact: the job equals the one M1 built by hand (pixel identity).
-#[test]
-fn epaint_job_conversion_is_exact_t2() {
-    let mut st = style();
-    st.italic = true;
-    st.letter_spacing = 0.5;
-    let mut bold = style();
-    bold.role = FontRole::Bold;
-    bold.strike = true;
-    let mut t = StyledText::default();
-    t.append("one ", 0.0, st.clone());
-    t.append("two", 0.0, st.clone()); // merged
-    t.append(" three", 2.0, bold.clone());
-    t.halign = Align::Center;
-    let job = to_layout_job(&t, Some(120.0));
-
-    let fmt = |s: &TextStyle, fam: &str| TextFormat {
-        font_id: FontId::new(s.size, FontFamily::Name(fam.into())),
-        extra_letter_spacing: s.letter_spacing,
-        line_height: Some(s.line_height),
-        color: s.color,
-        background: Color32::TRANSPARENT,
-        expand_bg: 0.0,
-        italics: s.italic,
-        underline: Stroke::NONE,
-        strikethrough: if s.strike {
-            Stroke::new(1.0, s.color)
-        } else {
-            Stroke::NONE
-        },
-        valign: Align::BOTTOM,
-        coords: Default::default(),
+    let (sh, what): (&mut dyn TextShaper, &str) = (&mut p, "parley");
+    let x_of_b = |sh: &mut dyn TextShaper, lead: f32| {
+        let mut t = StyledText::default();
+        t.append("a", 0.0, style());
+        t.append("b", lead, style());
+        sh.shape(&t, None).clusters()[1].x
     };
-    let mut want = LayoutJob::default();
-    want.append("one ", 0.0, fmt(&st, markise_layout::FAMILY_BODY));
-    want.append("two", 0.0, fmt(&st, markise_layout::FAMILY_BODY));
-    want.append(" three", 2.0, fmt(&bold, markise_layout::FAMILY_BOLD));
-    want.wrap.max_width = 120.0;
-    want.halign = Align::Center;
-    // trailing spaces count for centred rows (spaces typed after a centred heading's text)
-    want.keep_trailing_whitespace = true;
-    assert_eq!(job, want);
-    assert_eq!(
-        to_layout_job(&StyledText::single("x", style()), None).wrap.max_width,
-        f32::INFINITY
-    );
+    let d = x_of_b(sh, 10.0) - x_of_b(sh, 0.0);
+    assert!((d - 10.0).abs() <= 1.0, "{what}: lead moved by {d}");
 }
 
 const DOC: &str = "# Title\n\nSee [the docs](https://example.com) and **bold** `code`.\n\n\
@@ -248,7 +183,9 @@ fn document_layout_on_the_parley_backend_t2() {
         Some("https://example.com")
     );
     assert_eq!(para.link_at(*pos + epaint::vec2(1.0, c.center().y)), None);
-    // no cache sharing between backends: the generation salts the keys
+    // a new shaper starts at generation 0; replacing its fonts changes it
+    assert_eq!(TextShaper::generation(&p), 0);
+    p.set_font_definitions(&testing::font_definitions());
     assert_ne!(TextShaper::generation(&p), 0);
 }
 
@@ -256,8 +193,7 @@ fn document_layout_on_the_parley_backend_t2() {
 #[test]
 fn text_prims_carry_fragment_ids_t2() {
     use markise_layout::FragmentKind;
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = markise_layout::testing::Shown::new(Arc::new(markise_md::parse(DOC))).view(Theme::light(), 600.0, 1.0);
     let vis = v.frame(2000.0, 0.0, &mut f, &NoImages);
     let kinds: Vec<FragmentKind> = vis
@@ -334,13 +270,6 @@ fn soft_wrap_affinity(sh: &mut dyn TextShaper, what: &str) {
     assert!(sel.iter().all(|r| r.max.y <= row0.end + 0.5), "{what}: {sel:?}");
     let sel = b.selection_rects(LocalPos::down(at), LocalPos::up(lines[1].range.end));
     assert!(sel.iter().all(|r| r.min.y >= row1.start - 0.5), "{what}: {sel:?}");
-}
-
-#[test]
-fn soft_wrap_affinity_epaint_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
-    soft_wrap_affinity(&mut f, "epaint");
 }
 
 #[test]
@@ -458,70 +387,58 @@ fn ligature_clusters_and_carets_parley_t2() {
 /// Control characters get no decoration ink on either backend.
 #[test]
 fn control_characters_have_no_ink_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
     let mut p = testing::parley();
-    let shapers: [(&mut dyn TextShaper, &str); 2] = [(&mut f, "epaint"), (&mut p, "parley")];
-    for (sh, what) in shapers {
-        let b = sh.shape(&StyledText::single("ab\tcd", style()), None);
-        let sp = b.ink_spans(&(0..5));
-        assert_eq!(sp.len(), 2, "{what}: {sp:?}");
-        assert!(sp[1].x0 > sp[0].x1, "{what}: {sp:?}");
-        let tab = b.caret_rect(LocalPos::down(3)).min.x - b.caret_rect(LocalPos::down(2)).min.x;
-        assert!(tab > 0.0, "{what}: the tab advances");
-    }
+    let (sh, what): (&mut dyn TextShaper, &str) = (&mut p, "parley");
+    let b = sh.shape(&StyledText::single("ab\tcd", style()), None);
+    let sp = b.ink_spans(&(0..5));
+    assert_eq!(sp.len(), 2, "{what}: {sp:?}");
+    assert!(sp[1].x0 > sp[0].x1, "{what}: {sp:?}");
+    let tab = b.caret_rect(LocalPos::down(3)).min.x - b.caret_rect(LocalPos::down(2)).min.x;
+    assert!(tab > 0.0, "{what}: the tab advances");
 }
 
 /// An inline box (run lead) sits between the runs: the caret after it includes its width and
 /// hit testing on either side of the box stays on the right characters.
 #[test]
 fn inline_box_lead_carets_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
     let mut p = testing::parley();
-    let shapers: [(&mut dyn TextShaper, &str); 2] = [(&mut f, "epaint"), (&mut p, "parley")];
-    for (sh, what) in shapers {
-        let mut t = StyledText::default();
-        t.append("ab", 0.0, style());
-        t.append("cd", 12.0, style());
-        let b = sh.shape(&t, None);
-        let cs = b.clusters();
-        let gap = cs[2].x - (cs[1].x + cs[1].advance);
-        assert!((gap - 12.0).abs() <= 1.0, "{what}: box width {gap}");
-        assert!(b.size().x >= cs[3].x + cs[3].advance - 0.5, "{what}");
-        let y = b.first_line_height().unwrap() * 0.5;
-        assert_eq!(b.char_at(pos2(cs[2].x + 1.0, y)), Some(2), "{what}");
-        assert_eq!(b.char_at(pos2(cs[1].x + 1.0, y)), Some(1), "{what}");
-        assert_eq!(b.hit(pos2(cs[3].x + cs[3].advance + 0.5, y)).byte, 4, "{what}");
-    }
+    let (sh, what): (&mut dyn TextShaper, &str) = (&mut p, "parley");
+    let mut t = StyledText::default();
+    t.append("ab", 0.0, style());
+    t.append("cd", 12.0, style());
+    let b = sh.shape(&t, None);
+    let cs = b.clusters();
+    let gap = cs[2].x - (cs[1].x + cs[1].advance);
+    assert!((gap - 12.0).abs() <= 1.0, "{what}: box width {gap}");
+    assert!(b.size().x >= cs[3].x + cs[3].advance - 0.5, "{what}");
+    let y = b.first_line_height().unwrap() * 0.5;
+    assert_eq!(b.char_at(pos2(cs[2].x + 1.0, y)), Some(2), "{what}");
+    assert_eq!(b.char_at(pos2(cs[1].x + 1.0, y)), Some(1), "{what}");
+    assert_eq!(b.hit(pos2(cs[3].x + cs[3].advance + 0.5, y)).byte, 4, "{what}");
 }
 
 /// Every row of a wrapped, centred / right-aligned block follows the anchor convention.
 #[test]
-fn multiline_alignment_on_both_backends_t2() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+fn multiline_alignment_t2() {
     let mut p = testing::parley();
-    let shapers: [(&mut dyn TextShaper, &str); 2] = [(&mut f, "epaint"), (&mut p, "parley")];
-    for (sh, what) in shapers {
-        for (a, k) in [(Align::Center, 0.5f32), (Align::Max, 1.0)] {
-            let mut t = StyledText::single("a short line and then a much longer second line of text", style());
-            t.halign = a;
-            let b = sh.shape(&t, Some(160.0));
-            let lines = b.lines();
-            assert!(lines.len() >= 2, "{what}");
-            for l in &lines {
-                assert!((l.origin.x + k * l.size.x).abs() <= 1.0, "{what} {a:?}: {l:?}");
-            }
-            // hit testing inside a centred row lands in that row
-            let l = &lines[1];
-            let hit = b.hit(pos2(l.origin.x + l.size.x * 0.5, l.origin.y + l.size.y * 0.5));
-            assert!(
-                l.range.contains(&hit.byte),
-                "{what} {a:?}: {hit:?} not in {:?}",
-                l.range
-            );
+    let (sh, what): (&mut dyn TextShaper, &str) = (&mut p, "parley");
+    for (a, k) in [(Align::Center, 0.5f32), (Align::Max, 1.0)] {
+        let mut t = StyledText::single("a short line and then a much longer second line of text", style());
+        t.halign = a;
+        let b = sh.shape(&t, Some(160.0));
+        let lines = b.lines();
+        assert!(lines.len() >= 2, "{what}");
+        for l in &lines {
+            assert!((l.origin.x + k * l.size.x).abs() <= 1.0, "{what} {a:?}: {l:?}");
         }
+        // hit testing inside a centred row lands in that row
+        let l = &lines[1];
+        let hit = b.hit(pos2(l.origin.x + l.size.x * 0.5, l.origin.y + l.size.y * 0.5));
+        assert!(
+            l.range.contains(&hit.byte),
+            "{what} {a:?}: {hit:?} not in {:?}",
+            l.range
+        );
     }
 }
 
@@ -765,4 +682,62 @@ fn text_presentation_prefers_the_monochrome_emoji_face_t5() {
         9.0,
         "😀 (emoji presentation) stays colour"
     );
+}
+
+/// `n` words, every other one a decorated run (Source mode: inline code and marks).
+fn decorated_runs(words: &str) -> StyledText {
+    let mut t = StyledText::default();
+    for (i, w) in words.split(' ').enumerate() {
+        let mut st = style();
+        if i % 2 == 1 {
+            st.background = Color32::YELLOW;
+            st.underline = true;
+        }
+        t.append(w, 0.0, st.clone());
+        t.append(" ", 0.0, style());
+    }
+    t
+}
+
+/// Codex P2 on PR #282: decorations were rebuilt every frame, each decorated run walking every
+/// cluster of its lines (quadratic in the runs per line). They are measured once per layout in
+/// one walk: shaping a paragraph and reading its decorations scales linearly with its runs.
+#[test]
+#[ignore = "heavy: adversarial scaling; cargo xtask heavy"]
+fn heavy_suite_run_decorations_scale_linearly_t9_r1() {
+    let generate = |n: usize| "word ".repeat(n / 5).trim_end().to_string();
+    markise_corpus::assert_scales_linearly("decorated runs", generate, &|words| {
+        let mut sh = testing::parley();
+        let b = sh.shape(&decorated_runs(words), None);
+        let pb = b.as_any().downcast_ref::<ParleyBlock>().unwrap();
+        assert!(!pb.decorations().is_empty());
+    });
+}
+
+/// The decorations of many runs on one row, measured in one walk, are each run's own spans.
+#[test]
+fn decorations_of_many_runs_match_their_ink_spans_t9_r1() {
+    let t = decorated_runs(&"word ".repeat(40));
+    let mut sh = testing::parley();
+    let b = sh.shape(&t, Some(300.0));
+    let pb = b.as_any().downcast_ref::<ParleyBlock>().unwrap();
+    let fills: Vec<f32> = pb
+        .decorations()
+        .iter()
+        .filter_map(|d| match d {
+            markise_layout::text::Decoration::Fill { rect, .. } => Some(rect.min.x),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<f32> = pb
+        .styled_runs()
+        .iter()
+        .filter(|r| r.style.background != Color32::TRANSPARENT)
+        .flat_map(|r| b.ink_spans(&r.range))
+        .map(|sp| sp.x0)
+        .collect();
+    assert_eq!(fills.len(), want.len());
+    for (a, w) in fills.iter().zip(&want) {
+        assert!((a - w).abs() < 0.01, "{fills:?} vs {want:?}");
+    }
 }

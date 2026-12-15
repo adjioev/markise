@@ -21,8 +21,9 @@ in the same process. The diagnostics log (`markise.log`, folder per platform: se
 
 ## Text weight (issue #172)
 
-The default text backend rasterises glyphs into egui's atlas with these settings, chosen from
-the theme's brightness and the display density (`crates/markise-ui-egui/src/text_look.rs`):
+Document text (rasterised into Markise's own glyph atlas) and window chrome (egui's atlas) use
+these settings, chosen from the theme's brightness and the display density
+(`crates/markise-ui-egui/src/text_look.rs`):
 
 | | 1× (below 1.5 pixels per point, zoom included) | high density, dark theme | high density, light theme |
 |---|---|---|---|
@@ -57,22 +58,19 @@ Hinting rounds horizontal strokes up to 3 px and takes 2 px off the height of a 
 (29 rows against 31 in every other renderer); vertical strokes are not fitted. Stroke-rich scripts
 such as Cyrillic show it most.
 
-## Text backend (ADR 0005)
+## Document text (ADR 0005)
 
-Document text is shaped and drawn by epaint by default. `MARKISE_TEXT=parley` switches the
-document panes to the parley path (`crates/markise-layout/src/text/parley_backend.rs`) and its
-glyph atlas (`crates/markise-ui-egui/src/text_paint/`); window chrome keeps egui's text. The
-switch is for development and comparison until the parley path becomes the default.
+Document text is shaped with parley (`crates/markise-text`, through
+`crates/markise-layout/src/text/parley_backend.rs`) and drawn from Markise's own glyph atlas
+(`crates/markise-ui-egui/src/text_paint/`). Since ADR 0005 T9 this is the only document text path:
+the former `MARKISE_TEXT` switch and the epaint galley path are gone, and setting the variable
+has no effect. Window chrome (menus, buttons, dialogs, Preferences, the sidebar and outline, the
+status bar, comment cards, the code block language field) keeps egui's own text.
 
-| Variable | Effect |
-|---|---|
-| `MARKISE_TEXT=parley` | parley shaping and the glyph atlas for document text (anything else: epaint) |
-
-The parley path uses the same faces as epaint and follows the same hinting and coverage curve,
-so `MARKISE_TEXT_GAMMA` and `MARKISE_TEXT_HINTING` above apply to it too. Its atlas holds at most
-four monochrome and two colour pages of 512² pixels; when full, the least recently used page is
-cleared and reused. `cargo bench -p markise-ui-egui --bench viewer` honours the switch and then
-also prints the atlas counters (pages, glyphs, rasterisations, evictions, bytes uploaded).
+`MARKISE_TEXT_GAMMA` and `MARKISE_TEXT_HINTING` above apply to both. The atlas holds at most four
+monochrome and two colour pages of 512² pixels; when full, the least recently used page is
+cleared and reused. `cargo bench -p markise-ui-egui --bench viewer` prints the atlas counters
+(pages, glyphs, rasterisations, evictions, bytes uploaded) after its scrolling runs.
 
 ## Scrolling (issue #86)
 

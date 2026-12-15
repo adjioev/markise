@@ -423,8 +423,7 @@ fn paged_view(src: &str, tops: usize) -> View {
 
 #[test]
 fn the_view_materializes_near_the_viewport_and_stays_bounded() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = paged_view(&doc(5000), 16);
     let n0 = v.len();
     assert!(n0 < 400, "{n0} items at open (pages of 16 of ~5,100 blocks)");
@@ -459,8 +458,7 @@ fn the_view_materializes_near_the_viewport_and_stays_bounded() {
 
 #[test]
 fn materializing_pages_above_does_not_move_the_content() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = doc(3000);
     let mut v = paged_view(&src, 8);
     v.scroll_to_y(v.total_height() * 0.6);
@@ -486,8 +484,7 @@ fn materializing_pages_above_does_not_move_the_content() {
 
 #[test]
 fn jumps_into_unloaded_pages_land_on_their_target() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = doc(3000);
     let mut v = paged_view(&src, 8);
     v.frame(800.0, 400.0, &mut f, &NoImages);
@@ -681,8 +678,7 @@ fn a_card_draws_its_label_and_edges() {
     let doc: Arc<dyn FormatDoc> = Arc::new(md(src));
     let m = Arc::new(full(&*doc));
     let mut v = View::new(doc.clone(), m.clone(), Theme::light(), 600.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let texts = |l: &markise_layout::BlockLayout| -> Vec<String> {
         l.prims
             .iter()
@@ -885,8 +881,7 @@ fn measured_page_heights_follow_document_level_inputs() {
 fn paged_and_full_views_show_the_same() {
     let src = big_docs().swap_remove(0);
     let doc: Arc<dyn FormatDoc> = Arc::new(md(&src));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let shown = |v: &mut View, f: &mut dyn markise_layout::TextShaper| -> Vec<(usize, i32, String)> {
         let vis = v.frame(800.0, 300.0, f, &NoImages);
         vis.iter()
@@ -1012,8 +1007,7 @@ fn typing_does_no_document_wide_disclosure_work() {
     }
     let mut d = md(&src);
     let doc: Arc<dyn FormatDoc> = Arc::new(d.clone());
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = View::new(doc.clone(), Arc::new(paged(&*doc, 16)), Theme::light(), 700.0, 1.0);
     v.frame(800.0, 300.0, &mut f, &NoImages);
     let pairings = v.model().cross.pairings;
@@ -1055,8 +1049,7 @@ fn the_item_after_a_closed_disclosure_is_materialized_before_layout() {
         src.push_str(&format!("after {i}\n\n"));
     }
     let doc: Arc<dyn FormatDoc> = Arc::new(md(&src));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = View::new(doc.clone(), Arc::new(paged(&*doc, 2)), Theme::light(), 700.0, 1.0);
     // the anchor on the closed disclosure's (hidden) content
     let at = src.find("hidden 3").unwrap();
@@ -1087,8 +1080,7 @@ fn heavy_suite_typing_cost_does_not_grow_with_disclosures() {
         }
         let mut d = md(&src);
         let doc: Arc<dyn FormatDoc> = Arc::new(d.clone());
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut v = View::new(doc.clone(), Arc::new(paged(&*doc, 128)), Theme::light(), 700.0, 1.0);
         v.frame(800.0, 300.0, &mut f, &NoImages);
         let mut at = 6;
@@ -1132,8 +1124,7 @@ fn comment_cards_and_jumps_match_the_full_view() {
         src.push_str(".\n\n");
     }
     let doc: Arc<dyn FormatDoc> = Arc::new(md(&src));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let comments = |v: &mut View, f: &mut dyn markise_layout::TextShaper| -> Vec<(usize, i32, String)> {
         let vis = v.frame(800.0, 300.0, f, &NoImages);
         let mut out = Vec::new();
@@ -1255,8 +1246,7 @@ fn edit_view(v: &mut View, d: &mut markise_md::Document, at: std::ops::Range<usi
 
 #[test]
 fn scroll_position_survives_region_edits_and_rebuilds() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     // a later segment of a long TOC: an edit far below that changes the outline (headings
     // deleted in unloaded pages) replaces the model; the view stays on that segment
     let mut src = String::from("intro\n\n[toc]\n\n");
@@ -1316,8 +1306,7 @@ fn scroll_position_survives_region_edits_and_rebuilds() {
 /// deletions are lines of text with all markup and nothing in Final).
 #[test]
 fn evicted_page_heights_follow_the_review_view() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let long = "deleted words ".repeat(40);
     let mut src = String::new();
     for i in 0..3000 {
@@ -1375,8 +1364,7 @@ fn card_frames_are_continuous_for_every_kind_of_item() {
     let doc: Arc<dyn FormatDoc> = Arc::new(md(src));
     let m = Arc::new(full(&*doc));
     let mut v = View::new(doc.clone(), m.clone(), Theme::light(), 600.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let n = m.items.len();
     let mut seen = 0;
     for i in 0..n {
@@ -1443,8 +1431,7 @@ fn card_estimates_match_their_layout() {
     let mut v = View::new(doc.clone(), f_m.clone(), Theme::light(), 600.0, 1.0);
     let est = v.total_height();
     assert!((p.total_height() / est - 1.0).abs() < 0.02);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     for i in 0..f_m.items.len() {
         v.layout(i, &mut f, &NoImages);
     }
@@ -1462,8 +1449,7 @@ fn a_huge_label_is_shown_shortened() {
     let doc: Arc<dyn FormatDoc> = Arc::new(md(&src));
     let m = Arc::new(full(&*doc));
     let mut v = View::new(doc.clone(), m, Theme::light(), 600.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let l = v.layout(0, &mut f, &NoImages);
     let shown: Vec<String> = l
         .prims

@@ -87,8 +87,7 @@ fn view_of(src: &str) -> View {
 }
 
 fn texts(v: &mut View) -> Vec<String> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut out = Vec::new();
     for s in v.frame(4000.0, 0.0, &mut f, &NoImages) {
         for p in &s.layout.prims {
@@ -193,8 +192,7 @@ fn every_kind_keeps_the_same_heights_and_estimates_hold() {
     ] {
         let mut v = view_of(BLOCK);
         v.set_block_views(Some(stand(kind)));
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let i = item_of(&v, BLOCK.find("The title").unwrap());
         let est = v.estimate(i);
         let vis = v.frame(4000.0, 0.0, &mut f, &NoImages);
@@ -224,8 +222,7 @@ fn zoom_scales_a_native_block_with_the_theme() {
     };
     let mut big = testing::Shown::full(Arc::new(markise_md::parse(BLOCK))).view(big_theme, 700.0, 1.0);
     big.set_block_views(Some(stand(NativeKind::Callout)));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let title = item_of(&small, BLOCK.find("The title").unwrap());
     let a = small.frame(4000.0, 0.0, &mut f, &NoImages)[title].layout.height;
     let b = big.frame(4000.0, 0.0, &mut f, &NoImages)[title].layout.height;
@@ -316,8 +313,7 @@ fn a_warning_is_cut_to_its_row_and_keeps_the_height() {
         }
     }
     let src = ":::any\n\nBody.\n\n:::\n";
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut plain = view_of(src);
     let h0 = plain.frame(4000.0, 0.0, &mut f, &NoImages)[0].layout.height;
     let mut v = view_of(src);
@@ -338,8 +334,7 @@ fn an_icon_takes_its_place_when_the_host_has_it_and_only_then() {
     });
     let mut v = view_of(BLOCK);
     v.set_block_views(Some(shown.clone()));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let h = v.frame(4000.0, 0.0, &mut f, &NoImages)[0].layout.height;
     let icons = |l: &markise_layout::BlockLayout| l.prims.iter().filter(|p| matches!(p, Prim::Icon { .. })).count();
     assert_eq!(
@@ -420,8 +415,7 @@ fn a_label_is_one_row_whatever_the_package_wrote() {
             })
         }
     }
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut plain = view_of(BLOCK);
     let h0 = plain.frame(4000.0, 0.0, &mut f, &NoImages)[0].layout.height;
     for label in ["Tip\n".repeat(1024), "word ".repeat(1000)] {
@@ -479,8 +473,7 @@ fn a_long_name_leaves_room_for_the_warning_and_an_icon_for_the_label() {
             })
         }
     }
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     // a name far wider than the card: the warning is still there, with its symbol
     let name = "n".repeat(400);
     let src = format!(":::{name} and some more arguments\n\nBody.\n\n:::\n");
@@ -562,8 +555,7 @@ fn options(kind: NativeKind, accent: &'static str, fill: bool, label_row: bool) 
 fn chrome(views: Arc<dyn BlockViews>, theme: Theme) -> (Vec<Band>, Vec<Prim>) {
     let mut v = testing::Shown::full(Arc::new(markise_md::parse(BLOCK))).view(theme, 700.0, 1.0);
     v.set_block_views(Some(views));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let (mut bands, mut prims) = (Vec::new(), Vec::new());
     for s in v.frame(4000.0, 0.0, &mut f, &NoImages) {
         bands.extend(s.layout.bands.iter().copied());
@@ -631,8 +623,7 @@ fn no_accent_is_neutral_in_both_themes_with_a_thin_line() {
 
 #[test]
 fn no_label_row_takes_the_row_away_and_the_estimates_follow() {
-    let mut f_fonts = testing::fonts();
-    let mut f = f_fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     for theme in [Theme::light(), Theme::dark()] {
         let src = format!("Before.\n\n{BLOCK}");
         let mut with = testing::Shown::full(Arc::new(markise_md::parse(&src))).view(theme.clone(), 700.0, 1.0);
@@ -693,8 +684,7 @@ fn a_page_estimate_follows_a_view_with_no_label_row() {
     let in_page = model.page_items(&*doc, page).len() as f32 / 4.0;
     // the row, as laid out
     let row = {
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut height = |label_row| {
             let mut v = view_of(BLOCK);
             v.set_block_views(Some(options(NativeKind::Callout, "blue", true, label_row)));
@@ -712,8 +702,7 @@ fn a_page_estimate_follows_a_view_with_no_label_row() {
     let full = testing::Shown::full(doc.clone());
     let mut items = View::new(doc.clone(), full.model.clone(), Theme::light(), 700.0, 1.0);
     items.set_block_views(Some(options(NativeKind::Callout, "blue", true, false)));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let shown = items.frame(1200.0, 0.0, &mut f, &NoImages);
     let opener = |at: usize| full.model.items[shown[at].idx].kind == (ItemKind::ContainerMarker { close: false });
     let first = (0..shown.len()).find(|&i| opener(i)).unwrap();
@@ -782,8 +771,7 @@ fn another_block_is_another_band_and_so_is_what_a_gap_of_items_lets_through() {
 #[test]
 fn an_opener_with_no_label_row_stays_while_its_controls_are_in_view() {
     let src = format!("Before.\n\n{BLOCK}\n{}", "After.\n\n".repeat(100));
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut first_at = |label_row: bool, below: f64| {
         let mut v = testing::Shown::full(Arc::new(markise_md::parse(&src))).view(Theme::light(), 700.0, 1.0);
         v.set_block_views(Some(options(NativeKind::Callout, "blue", true, label_row)));
@@ -887,8 +875,7 @@ fn a_block_with_nothing_to_practise_has_no_row_in_heights_or_page_estimates() {
             .filter(|&i| v.practice_item_of(i) == Some(markise_layout::PracticeItem::Row))
             .count();
         let est = v.estimate(closer);
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let laid = v.frame(4000.0, 0.0, &mut f, &NoImages)[closer].layout.height;
         // with no row, the closer's estimate is its layout (a row's own estimate is corrected when laid out)
         if !src.contains('>') {

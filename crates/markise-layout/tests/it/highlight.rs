@@ -69,16 +69,13 @@ impl Highlights for Fake {
 
 /// `(text, color)` of every text section of item `i`'s layout.
 fn sections(v: &mut View, i: usize) -> Vec<(String, epaint::Color32)> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let l = v.layout(i, &mut f, &NoImages);
     let mut out = Vec::new();
     for p in &l.prims {
         if let Prim::Text { text, .. } = p {
-            let galley = text.galley().unwrap();
-            for s in &galley.job.sections {
-                let t = &galley.job.text[s.byte_range.start.0..s.byte_range.end.0];
-                out.push((t.to_string(), s.format.color));
+            for run in testing::parley_block(text.as_ref()).styled_runs() {
+                out.push((text.text()[run.range.clone()].to_string(), run.style.color));
             }
         }
     }
@@ -141,8 +138,7 @@ fn no_language_and_indented_code_are_not_queried() {
     let fake = Arc::new(Fake::default());
     let mut v = m.view(Theme::light(), 600.0, 1.0);
     v.set_highlights(fake.clone());
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.frame(800.0, 0.0, &mut f, &NoImages);
     assert_eq!(fake.wants.load(Ordering::Relaxed), 0);
 }
@@ -154,8 +150,7 @@ fn heights_unchanged_by_highlighting() {
     let fake = Arc::new(Fake::default());
     let mut v = m.view(theme, 600.0, 1.0);
     v.set_highlights(fake.clone());
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let h0 = v.layout(0, &mut f, &NoImages).height;
     fake.deliver();
     let h1 = v.layout(0, &mut f, &NoImages).height;

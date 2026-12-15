@@ -19,7 +19,7 @@ const VH: f32 = 900.0;
 
 pub(crate) struct Surface {
     pub ed: EditorView,
-    fonts: epaint::text::Fonts,
+    fonts: markise_layout::ParleyShaper,
 }
 
 pub(crate) fn surface(text: &str) -> Surface {
@@ -30,7 +30,7 @@ pub(crate) fn surface(text: &str) -> Surface {
     ed.set_block_fields(Some(views));
     let mut s = Surface {
         ed,
-        fonts: testing::fonts(),
+        fonts: testing::parley(),
     };
     s.frame();
     s
@@ -38,7 +38,7 @@ pub(crate) fn surface(text: &str) -> Surface {
 
 impl Surface {
     pub fn frame(&mut self) {
-        let mut f = self.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut self.fonts;
         self.ed.view.frame(VH * 4.0, 0.0, &mut f, &NoImages);
     }
 
@@ -63,7 +63,7 @@ impl Surface {
 
     pub fn run(&mut self, id: &str, params: &Params) -> Result<(), String> {
         let r = {
-            let mut f = self.fonts.with_pixels_per_point(1.0);
+            let mut f = &mut self.fonts;
             self.ed.execute(id, params, &mut f, &NoImages, VH)
         };
         self.ed.refresh_focus();
@@ -253,7 +253,7 @@ fn a_selection_from_outside_holds_the_block_whole() {
     assert!(!s.ed.in_native_block());
     s.frame();
     {
-        let mut f = s.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut s.fonts;
         assert!(!s.ed.fix_selection(&mut f, &NoImages), "and that is where it stays");
     }
     s.typed("x");

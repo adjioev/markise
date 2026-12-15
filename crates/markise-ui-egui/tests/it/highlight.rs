@@ -48,14 +48,13 @@ fn code_colors(a: &mut MarkiseApp) -> Vec<egui::Color32> {
         .position(|i| matches!(i.kind, markise_layout::ItemKind::Code { .. }))
         .unwrap();
     let v = a.viewer().unwrap();
-    let mut fonts = markise_layout::testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = markise_layout::testing::parley();
     let l = v.ed.view.layout(idx, &mut f, &markise_layout::block::NoImages);
     let mut out = Vec::new();
     for p in &l.prims {
         if let Prim::Text { text, .. } = p {
-            let galley = text.galley().unwrap();
-            out.extend(galley.job.sections.iter().map(|s| s.format.color));
+            let runs = markise_layout::testing::parley_block(text.as_ref()).styled_runs();
+            out.extend(runs.iter().map(|r| r.style.color));
         }
     }
     out

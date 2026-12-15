@@ -516,6 +516,26 @@ pub struct SysFace {
     pub italic: bool,
     /// Width in percent of normal (OS/2 `usWidthClass`, as CSS `font-stretch` keywords).
     pub stretch: f32,
+    /// Bit `i` set: the face has every letter of
+    /// [`SCRIPT_SAMPLES`](markise_text::script_fallback::SCRIPT_SAMPLES)`[i]`.
+    pub scripts: u64,
+}
+
+/// Apple's last-resort font draws a placeholder for every character: never a fallback.
+fn is_last_resort(family: &str) -> bool {
+    family.trim_start_matches('.').eq_ignore_ascii_case("LastResort")
+}
+
+/// The [`SCRIPT_SAMPLES`](markise_text::script_fallback::SCRIPT_SAMPLES) a face covers, as bits.
+fn script_coverage(face: &ttf_parser::Face) -> u64 {
+    let samples = markise_text::script_fallback::SCRIPT_SAMPLES;
+    let mut bits = 0;
+    for (i, (_, sample)) in samples.iter().enumerate().take(64) {
+        if sample.chars().all(|c| face.glyph_index(c).is_some()) {
+            bits |= 1 << i;
+        }
+    }
+    bits
 }
 
 /// Index of the installed fonts by lowercase family, full and PostScript name. The same scan
@@ -654,6 +674,7 @@ impl SystemFonts {
                     weight: face.weight().to_number(),
                     italic: face.is_italic() || face.is_oblique(),
                     stretch: stretch_percent(face.width()),
+                    scripts: script_coverage(&face),
                 });
                 names.push(family.to_lowercase());
                 names.sort();
@@ -670,6 +691,19 @@ impl SystemFonts {
     pub fn global() -> &'static SystemFonts {
         static INDEX: OnceLock<SystemFonts> = OnceLock::new();
         INDEX.get_or_init(|| SystemFonts::scan(&font_dirs()))
+    }
+
+    /// The installed family that best draws sample `i` of
+    /// [`SCRIPT_SAMPLES`](markise_text::script_fallback::SCRIPT_SAMPLES) by coverage: a visible
+    /// family before a hidden one (`.SF …`), then the most specialised (fewest scripts), then
+    /// the scan order; never the last-resort font.
+    pub fn family_covering(&self, i: usize) -> Option<&str> {
+        let bit = 1u64.checked_shl(i as u32)?;
+        self.faces
+            .iter()
+            .filter(|f| f.scripts & bit != 0 && !is_last_resort(&f.family))
+            .min_by_key(|f| (f.family.starts_with('.'), f.scripts.count_ones()))
+            .map(|f| f.family.as_str())
     }
 
     /// The `local()` name index built by the same scan (full, PostScript and "family subfamily"
@@ -751,10 +785,8 @@ pub struct FontRequest {
     pub sidebar: Vec<String>,
     pub locals: Vec<(String, String)>,
     pub scripts: std::collections::BTreeMap<String, String>,
-    /// The theme's `@font-face` rules (loaded only for the parley path).
+    /// The theme's `@font-face` rules (loaded for the document text's font plan).
     pub faces: Vec<FontFace>,
-    /// Also build the parley path's font plan ([`ResolvedFonts::parley`], ADR 0005 T4).
-    pub parley: bool,
 }
 
 impl FontRequest {
@@ -777,7 +809,6 @@ impl FontRequest {
             locals,
             scripts: Default::default(),
             faces: theme.fonts.faces.clone(),
-            parley: false,
         }
     }
 
@@ -806,7 +837,7 @@ pub struct ResolvedFonts {
     pub chosen: Vec<(&'static str, Vec<String>)>,
     /// Stack names that are not installed (or are `@font-face` files, not loaded yet).
     pub missing: Vec<String>,
-    /// Theme fonts of the parley path (empty unless [`FontRequest::parley`]).
+    /// Theme fonts of the document text (parley, ADR 0005 T4).
     pub parley: ParleyFontPlan,
 }
 
@@ -955,9 +986,7 @@ pub fn resolve_with(req: &FontRequest, idx: &SystemFonts) -> ResolvedFonts {
         mono: mono.unwrap_or_default(),
         sidebar,
     };
-    if req.parley {
-        out.parley = parley_plan(req, idx, &mut out.missing);
-    }
+    out.parley = parley_plan(req, idx, &mut out.missing);
     out
 }
 
@@ -1104,27 +1133,77 @@ pub fn resolve(req: &FontRequest, fallback: bool) -> ResolvedFonts {
         resolve_with(req, SystemFonts::global())
     };
     r.defaults = load_defaults(fallback);
-    if req.parley && fallback {
-        add_script_fallbacks(&mut r.parley, SystemFonts::global());
+    if fallback {
+        add_script_fallbacks(&mut r.parley, SystemFonts::global(), &r.defaults);
     }
     r
 }
 
-/// The parley path's per-script fallback (ADR 0005 §4.6, T6): for each script row of this
-/// platform's table ([`markise_text::script_fallback`]) the first installed family, loaded into
-/// `plan` (all its style faces; mapped when they live in the OS-protected folder). The CJK rows
-/// are skipped: the CJK face of [`DefaultFaces`] serves them, as on the epaint path. Loaded with
-/// the CJK and symbol fallback, i.e. once a document shows a character no loaded face has.
-pub fn add_script_fallbacks(plan: &mut ParleyFontPlan, idx: &SystemFonts) {
-    use markise_text::script_fallback::{CJK_SCRIPTS, platform_table};
-    for row in platform_table().iter().filter(|r| !CJK_SCRIPTS.contains(&r.script)) {
-        let Some(i) = row.families.iter().find_map(|name| installed_family(name, idx, plan)) else {
+/// The parley path's per-script fallback (ADR 0005 §4.6, T6), loaded with the CJK and symbol
+/// fallback, i.e. once a document shows a character no loaded face has:
+/// 1. each row of this platform's table ([`markise_text::script_fallback`]): its first installed
+///    family, loaded into `plan` (all its style faces; mapped when they live in the OS-protected
+///    folder); a CJK row only when the default CJK face lacks that script (Hiragino Sans GB and
+///    Microsoft YaHei have no Hangul);
+/// 2. every other script of [`SCRIPT_SAMPLES`] that neither the default faces nor the families
+///    of step 1 cover: the installed family that covers it ([`SystemFonts::family_covering`]),
+///    so a script the tables miss still renders when a font for it is installed.
+///
+/// [`SCRIPT_SAMPLES`]: markise_text::script_fallback::SCRIPT_SAMPLES
+pub fn add_script_fallbacks(plan: &mut ParleyFontPlan, idx: &SystemFonts, defaults: &DefaultFaces) {
+    use markise_text::script_fallback::{CJK_SCRIPTS, SCRIPT_SAMPLES, platform_table};
+    for row in platform_table() {
+        if CJK_SCRIPTS.contains(&row.script) && defaults_cover(defaults, &row.script) {
             continue;
-        };
-        if !plan.scripts.contains(&i) {
-            plan.scripts.push(i);
+        }
+        if let Some(i) = row.families.iter().find_map(|name| installed_family(name, idx, plan)) {
+            add_script_family(plan, i);
         }
     }
+    for (n, (script, sample)) in SCRIPT_SAMPLES.iter().enumerate() {
+        let chars: Vec<char> = sample.chars().collect();
+        if defaults_cover(defaults, script) || script_families_cover(plan, &chars) {
+            continue;
+        }
+        let family = idx.family_covering(n).map(str::to_owned);
+        if let Some(i) = family.and_then(|f| installed_family(&f, idx, plan)) {
+            add_script_family(plan, i);
+        }
+    }
+}
+
+/// Adds installed family `i` of `plan` to its per-script fallbacks (once).
+fn add_script_family(plan: &mut ParleyFontPlan, i: usize) {
+    if !plan.scripts.contains(&i) {
+        plan.scripts.push(i);
+    }
+}
+
+/// Whether one of the default faces (body, CJK, symbols) has every letter of `script`'s sample.
+fn defaults_cover(defaults: &DefaultFaces, script: &[u8; 4]) -> bool {
+    let Some((_, sample)) = markise_text::script_fallback::SCRIPT_SAMPLES
+        .iter()
+        .find(|(s, _)| s == script)
+    else {
+        return false;
+    };
+    let chars: Vec<char> = sample.chars().collect();
+    [&defaults.body, &defaults.cjk, &defaults.symbols]
+        .into_iter()
+        .flatten()
+        .any(|(_, d)| font_covers(d, &chars))
+}
+
+/// Whether a per-script fallback family already in `plan` has every one of `chars`.
+fn script_families_cover(plan: &ParleyFontPlan, chars: &[char]) -> bool {
+    plan.scripts
+        .iter()
+        .filter_map(|&i| plan.installed.get(i))
+        .any(|f| f.faces.iter().any(|d| font_covers(d, chars)))
+}
+
+fn font_covers(d: &FontData, chars: &[char]) -> bool {
+    markise_text::fallback::covers(d.font.as_ref().as_ref(), d.index, chars)
 }
 
 #[cfg(test)]
@@ -1271,10 +1350,28 @@ mod tests {
         out.into_iter().collect()
     }
 
+    /// Characters of `text` the document's parley shaper cannot draw in `role`.
+    fn missing_in_document(
+        sh: &mut markise_layout::ParleyShaper,
+        role: markise_layout::FontRole,
+        text: &str,
+    ) -> String {
+        use markise_layout::TextShaper;
+        let style = markise_layout::TextStyle::new(14.0, 20.0, role, egui::Color32::BLACK);
+        let mut buf = [0u8; 4];
+        let mut out: Vec<char> = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control() && !sh.has_glyphs(&style, c.encode_utf8(&mut buf)))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out.into_iter().collect()
+    }
+
     /// Issue #131: with only the bundled fonts (no system font installed — the worst case on
     /// any platform), every character of the welcome tutorial and of the ⌘? cheat sheet (both
     /// platforms; labels, chords, group titles) and every macOS menu shortcut hint has a glyph,
-    /// in the document's families (body, bold, headings, source view) and in egui's UI fonts.
+    /// in the document's roles (body, bold, headings, source view; parley) and in egui's UI fonts.
     #[test]
     fn tutorial_cheat_sheet_and_menu_hints_have_no_missing_glyphs() {
         use markise_engine::editor::command::Registry;
@@ -1297,21 +1394,13 @@ mod tests {
             }
         }
         text.extend(markise_text::keys::SYMBOLS);
+        let mut doc = markise_layout::ParleyShaper::from_font_definitions(&for_parley(&definitions(false), false));
+        for role in markise_layout::FontRole::ALL {
+            assert_eq!(missing_in_document(&mut doc, role, &text), "", "{role:?}");
+        }
         let mut fonts = egui::epaint::text::Fonts::new(Default::default(), definitions(false));
-        let families = [
-            markise_layout::FAMILY_BODY,
-            markise_layout::FAMILY_BOLD,
-            markise_layout::FAMILY_HEADING,
-            markise_layout::FAMILY_HEADING_BOLD,
-            markise_layout::FAMILY_MONO,
-            markise_layout::FAMILY_MONO_BOLD,
-        ]
-        .map(|n| FontFamily::Name(n.into()));
-        for fam in families
-            .iter()
-            .chain(&[FontFamily::Proportional, FontFamily::Monospace])
-        {
-            assert_eq!(missing(&mut fonts, fam, &text), "", "{fam:?}");
+        for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+            assert_eq!(missing(&mut fonts, &fam, &text), "", "{fam:?}");
         }
         // the symbols come from the bundled face, not from emoji fonts
         let chars = fonts
@@ -1377,16 +1466,19 @@ mod tests {
             #[cfg(not(target_os = "macos"))]
             return;
         }
-        let mut fonts =
-            egui::epaint::text::Fonts::new(Default::default(), definitions_with(&defaults, &FontSet::default()));
+        let defs = definitions_with(&defaults, &FontSet::default());
+        let mut fonts = egui::epaint::text::Fonts::new(Default::default(), defs.clone());
         for fam in [
             FontFamily::Name(markise_layout::FAMILY_SIDEBAR.into()),
-            FontFamily::Name(markise_layout::FAMILY_HEADING_BOLD.into()),
-            FontFamily::Name(markise_layout::FAMILY_BODY.into()),
             FontFamily::Proportional,
             FontFamily::Monospace,
         ] {
             assert_eq!(missing(&mut fonts, &fam, "🧪 Lab 🧠 🫠"), "", "{fam:?}");
+        }
+        // the document's text (parley)
+        let mut doc = markise_layout::ParleyShaper::from_font_definitions(&for_parley(&defs, false));
+        for role in [markise_layout::FontRole::HeadingBold, markise_layout::FontRole::Body] {
+            assert_eq!(missing_in_document(&mut doc, role, "🧪 Lab 🧠 🫠"), "", "{role:?}");
         }
         // egui's own fonts alone lack it: this is what the platform's face is for
         let mut bundled = egui::epaint::text::Fonts::new(Default::default(), definitions(false));
@@ -1534,8 +1626,7 @@ mod tests {
         std::fs::write(theme_dir.path().join("t.css"), css).unwrap();
         let path = theme_dir.path().join("t.css");
         let imported = markise_theme::import_theme_file(&path, &Default::default()).unwrap();
-        let mut req = FontRequest::of(imported.variant(false));
-        req.parley = true;
+        let req = FontRequest::of(imported.variant(false));
         let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
         let r = resolve_with(&req, &idx);
         let plan = &r.parley;
@@ -1548,9 +1639,6 @@ mod tests {
         assert_eq!(plan.installed[0].faces.len(), 2, "regular and bold");
         let heading = plan.heading.as_ref().expect("heading stack");
         assert_eq!(heading[0], PlanEntry::Theme("Heavy".into()));
-        // without the parley flag no theme face is read
-        req.parley = false;
-        assert!(resolve_with(&req, &idx).parley.is_empty());
     }
 
     /// ADR 0005 T6: the parley path's per-script fallback loads the first installed family of
@@ -1572,7 +1660,7 @@ mod tests {
         std::fs::write(fonts.path().join("deva.ttf"), deva_font.build()).unwrap();
         let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
         let mut plan = ParleyFontPlan::default();
-        add_script_fallbacks(&mut plan, &idx);
+        add_script_fallbacks(&mut plan, &idx, &DefaultFaces::default());
         let names: Vec<&str> = plan.scripts.iter().map(|&i| plan.installed[i].name.as_str()).collect();
         assert_eq!(names, [thai, deva]);
 
@@ -1591,6 +1679,62 @@ mod tests {
         }
     }
 
+    /// PR #282 owner report (Georgian as boxes on macOS): a script none of the tables' families
+    /// serves still gets an installed family that covers it, by cmap coverage; the last-resort
+    /// font is never picked.
+    #[test]
+    fn a_script_beyond_the_tables_falls_back_by_coverage_t9() {
+        use markise_text::testing::TestFont;
+        let fonts = tempfile::tempdir().unwrap();
+        let georgian = TestFont::new("Zed Mkhedruli").with_range('\u{10D0}', '\u{10FA}', 600);
+        // the last-resort font has every character (here: Latin and Georgian)
+        let last_resort = TestFont::new("LastResort")
+            .with_range(' ', '~', 500)
+            .with_range('\u{10D0}', '\u{10FA}', 500);
+        std::fs::write(fonts.path().join("a-last.ttf"), last_resort.build()).unwrap();
+        std::fs::write(fonts.path().join("z-geor.ttf"), georgian.build()).unwrap();
+        let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
+        let mut plan = ParleyFontPlan::default();
+        add_script_fallbacks(&mut plan, &idx, &DefaultFaces::default());
+        let names: Vec<&str> = plan.scripts.iter().map(|&i| plan.installed[i].name.as_str()).collect();
+        assert_eq!(names, ["Zed Mkhedruli"]);
+    }
+
+    /// PR #282 owner report (Korean as boxes on macOS): the CJK face of the defaults may lack
+    /// Hangul (Hiragino Sans GB, Microsoft YaHei); then the table's Hangul family is loaded.
+    #[test]
+    fn hangul_gets_its_own_family_when_the_cjk_face_lacks_it_t9() {
+        use markise_text::testing::TestFont;
+        let table = markise_text::script_fallback::platform_table();
+        let hangul = table.iter().find(|r| &r.script == b"Hang").unwrap().families[0];
+        let fonts = tempfile::tempdir().unwrap();
+        let font = TestFont::new(hangul).with_chars("한국어", 900);
+        std::fs::write(fonts.path().join("hang.ttf"), font.build()).unwrap();
+        let idx = SystemFonts::scan(&[fonts.path().to_path_buf()]);
+        let han_only = TestFont::new("Han Only").with_chars("汉字", 900).build();
+        let defaults = DefaultFaces {
+            cjk: Some(("sys-cjk".into(), Arc::new(FontData::from_owned(han_only)))),
+            ..DefaultFaces::default()
+        };
+        let mut plan = ParleyFontPlan::default();
+        add_script_fallbacks(&mut plan, &idx, &defaults);
+        let names: Vec<&str> = plan.scripts.iter().map(|&i| plan.installed[i].name.as_str()).collect();
+        assert_eq!(names, [hangul]);
+        // a CJK face with Hangul serves it: no extra family
+        let with_hangul = TestFont::new("All CJK").with_chars("汉字한국어", 900).build();
+        let defaults = DefaultFaces {
+            cjk: Some(("sys-cjk".into(), Arc::new(FontData::from_owned(with_hangul)))),
+            ..DefaultFaces::default()
+        };
+        let mut plan = ParleyFontPlan::default();
+        add_script_fallbacks(&mut plan, &idx, &defaults);
+        assert!(
+            plan.scripts.is_empty(),
+            "{:?}",
+            plan.installed.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+    }
+
     fn sys_face(name: &str, weight: u16, italic: bool, stretch: f32) -> SysFace {
         SysFace {
             path: PathBuf::from(name),
@@ -1599,6 +1743,7 @@ mod tests {
             weight,
             italic,
             stretch,
+            scripts: 0,
         }
     }
 

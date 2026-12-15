@@ -110,7 +110,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
         "{label}: {:.1} MiB, {blocks} blocks",
         text.len() as f64 / (1 << 20) as f64
     );
-    let mut fonts = testing::fonts();
+    let mut fonts = testing::parley_at(2.0);
     let format: Arc<dyn DocumentFormat> = Arc::new(MarkdownFormat::default());
     let t = Instant::now();
     let mut ed = EditorView::open(format, text, Theme::light(), 700.0);
@@ -122,7 +122,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
     let open = t.elapsed();
     let t = Instant::now();
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         ed.view.frame(VH, VH * 0.5, &mut f, &NoImages);
     }
     println!(
@@ -133,7 +133,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
     // a frame per wheel notch, as far as this goes: new items come into view on most of them
     let mut scroll = Vec::new();
     for _ in 0..200 {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let t0 = Instant::now();
         ed.view.scroll_by(120.0);
         ed.view.frame(VH, VH * 0.5, &mut f, &NoImages);
@@ -147,7 +147,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
         let first = ed.session.text().find(":::poll").unwrap_or(0);
         let answer = first + ed.session.text()[first..].find("That one").unwrap_or(0);
         {
-            let mut f = fonts.with_pixels_per_point(2.0);
+            let mut f = &mut fonts;
             ed.view.scroll_to_y(0.0);
             ed.set_caret(DocPos::new(answer), false);
             ed.refresh_focus();
@@ -155,7 +155,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
             ed.view.frame(VH, VH * 0.5, &mut f, &NoImages);
         }
         for _ in 0..50 {
-            let mut f = fonts.with_pixels_per_point(2.0);
+            let mut f = &mut fonts;
             let t0 = Instant::now();
             ed.practice_press(answer);
             ed.practice_check(first);
@@ -180,7 +180,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
         p + 1
     };
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         ed.set_caret(DocPos::new(at), false);
         ed.refresh_focus();
         ed.scroll_to_caret(VH, &mut f, &NoImages);
@@ -188,7 +188,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
     }
     let mut letters = Vec::new();
     for c in "the quick brown fox jumps over the lazy dog ".repeat(5).chars() {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let t0 = Instant::now();
         let _ = ed.execute(
             "edit.insertText",
@@ -212,7 +212,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
     };
     if let Some(at) = in_field.filter(|&at| ed.view.native_block(at).is_some()) {
         {
-            let mut f = fonts.with_pixels_per_point(2.0);
+            let mut f = &mut fonts;
             ed.set_caret(DocPos::new(at), false);
             ed.refresh_focus();
             ed.scroll_to_caret(VH, &mut f, &NoImages);
@@ -220,7 +220,7 @@ fn run_in(label: &str, text: String, views: Option<Arc<PackageViews>>, practice:
         }
         let mut field = Vec::new();
         for c in "the quick brown fox jumps over the lazy dog ".repeat(5).chars() {
-            let mut f = fonts.with_pixels_per_point(2.0);
+            let mut f = &mut fonts;
             let t0 = Instant::now();
             let _ = ed.execute(
                 "edit.insertText",

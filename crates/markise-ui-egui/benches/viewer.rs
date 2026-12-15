@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Context, Event, MouseWheelSource, MouseWheelUnit, Pos2, RawInput, TouchPhase, ViewportId, vec2};
 use markise_corpus::{Profile, generate_profile};
-use markise_ui_egui::{AppOptions, MarkiseApp, TextBackend, rss_mb};
+use markise_ui_egui::{AppOptions, MarkiseApp, rss_mb};
 
 const W: f32 = 1100.0;
 const H: f32 = 780.0;
@@ -64,7 +64,7 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() as f64 - 1.0) * p).round() as usize]
 }
 
-/// The parley path's glyph atlas after the scrolling runs (pages, glyphs, raster and upload work).
+/// The glyph atlas after the scrolling runs (pages, glyphs, raster and upload work).
 fn print_atlas(s: &markise_ui_egui::text_paint::AtlasStats) {
     println!(
         "  glyph atlas: {} mono + {} colour pages, {} glyphs, {} rasterised, {} pages evicted, \
@@ -80,13 +80,9 @@ fn print_atlas(s: &markise_ui_egui::text_paint::AtlasStats) {
     );
 }
 
-/// App options of every run: the text backend comes from `MARKISE_TEXT` (`parley` or epaint),
-/// so both shapers are measured by the same bench (ADR 0005 T3 gate).
+/// App options of every run.
 fn bench_options() -> AppOptions {
-    AppOptions {
-        text_backend: TextBackend::from_env(),
-        ..AppOptions::default()
-    }
+    AppOptions::default()
 }
 
 /// Starts an app, waits until the fonts are in, then opens `path` and measures to the first
@@ -233,11 +229,7 @@ fn main() {
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
 
-    println!(
-        "M1 headless measurements (release, {}, text backend {:?})",
-        std::env::consts::ARCH,
-        TextBackend::from_env()
-    );
+    println!("M1 headless measurements (release, {})", std::env::consts::ARCH);
     for (label, path, budget, mem_budget) in [("1 MB", &one, 200.0, 80), ("10 MB", &ten, 1000.0, 300)] {
         let mut runs = Vec::new();
         for _ in 0..5 {
@@ -341,9 +333,7 @@ fn main() {
         cache.len(),
         cache.bytes() >> 20
     );
-    if let Some(atlas) = app.glyph_atlas_stats() {
-        print_atlas(&atlas);
-    }
+    print_atlas(&app.glyph_atlas_stats());
 
     // ---- idle
     frame(&ctx, &mut app, vec![Event::PointerGone]);

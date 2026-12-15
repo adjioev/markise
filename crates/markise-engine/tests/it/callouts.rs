@@ -95,7 +95,7 @@ fn backspace_leaves_a_tag_alone_when_it_is_not_a_callout() {
         );
         let mut t = T {
             ed: EditorView::new(session, view, None),
-            fonts: testing::fonts(),
+            fonts: testing::parley(),
             clock,
             fix_selection: false,
         };

@@ -1,20 +1,20 @@
 //! parley + fontique (through `markise-text`) behind the seam: [`ParleyShaper`] → [`ParleyBlock`].
 //!
-//! Interim backend for ADR 0005 T2/T3 (developer switch `MARKISE_TEXT=parley` in the UI, default
-//! off). It shapes, breaks and measures with parley and answers every [`TextBlock`] query; the
-//! egui front end paints its glyph runs through a vello_cpu glyph atlas.
+//! The document text path (ADR 0005; the only one since T9). It shapes, breaks and measures with
+//! parley and answers every [`TextBlock`] query; the egui front end paints its glyph runs through
+//! a vello_cpu glyph atlas, and the run decorations of [`ParleyBlock::decorations`] with them.
 //!
-//! Known gaps against the epaint backend (T3–T5 work, see ADR 0005 §5):
-//! - run backgrounds and backend underline/strikethrough are ignored (the layout draws its own
-//!   decorations from [`TextBlock::ink_spans`]); `valign` is replaced by the CSS baseline shift
-//!   of [`TextStyle::baseline_shift`] (superscript, subscript, footnote references), applied
-//!   when painting (ADR 0005 T5);
-//! - of epaint's `FontTweak`s only `tab_size` is matched (a tab is four spaces, in
-//!   `markise-text`); size scale and y offset of the egui fonts are not applied;
-//! - fonts (T4): the theme's CSS stacks ([`ParleyFontPlan`]: `@font-face` faces matched per CSS
-//!   Fonts 4, installed families with all their faces) come first; the faces of the epaint
-//!   families follow as the fallback tail, in epaint's order (a face of a collection file is
-//!   copied out on registration).
+//! - Run backgrounds, underline and strikethrough of a [`TextStyle`] (Source mode tokens, IME
+//!   preedits) are painted from [`ParleyBlock::decorations`]; the rendered view draws its own
+//!   decorations as layout primitives from [`TextBlock::ink_spans`]. Superscript, subscript and
+//!   footnote references use the CSS baseline shift of [`TextStyle::baseline_shift`], applied
+//!   when painting (ADR 0005 T5).
+//! - The faces come from egui font definitions (the `markise-*` families): of their `FontTweak`s
+//!   only `tab_size` is matched (a tab is four spaces, in `markise-text`).
+//! - Fonts (T4): the theme's CSS stacks ([`ParleyFontPlan`]: `@font-face` faces matched per CSS
+//!   Fonts 4, installed families with all their faces) come first; the faces of the font
+//!   definitions' families follow as the fallback tail, in their order (a face of a collection
+//!   file is copied out on registration).
 
 use std::any::Any;
 use std::ops::Range;
@@ -29,7 +29,7 @@ use markise_text::{
 };
 
 use super::theme_fonts::{ParleyFontPlan, PlanEntry};
-use super::{Cluster, FontRole, InkSpan, LineInfo, LocalPos, StyledText, TextBlock, TextShaper, TextStyle};
+use super::{Cluster, FontRole, InkSpan, LineInfo, LocalPos, StyledText, TextBlock, TextRun, TextShaper, TextStyle};
 
 /// Font families per [`FontRole`] (index = [`FontRole::index`]), in fallback order.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,8 +80,8 @@ fn role_weight(role: FontRole) -> f32 {
 impl RoleFamilies {
     /// Registers every face of `defs` in `store` twice without copying the font bytes — as a
     /// regular (weight 400) and as a bold (weight 700) family of its own — and returns the roles
-    /// in epaint's fallback order, so both backends use the same fonts. A face in a bold role's
-    /// chain is registered at 700 so a bold request never emboldens it again (epaint parity).
+    /// in the definitions' fallback order (the order window chrome uses too). A face in a bold
+    /// role's chain is registered at 700 so a bold request never emboldens it again.
     pub fn from_font_definitions(defs: &FontDefinitions, store: &mut FontStore) -> Self {
         let registered = register_egui_faces(defs, store);
         let mut roles: [Vec<Family>; 6] = Default::default();
@@ -202,12 +202,13 @@ fn plan_families(stack: &[PlanEntry], store: &FontStore) -> Vec<Family> {
 }
 
 /// The paragraph's `line-height` as a factor of its font size (CSS "strut"): that of its first
-/// non-monospace run; `None` for text that is all monospace (a code block keeps its own).
+/// non-monospace text run (not an inline formula's placeholder, whose line height is the
+/// formula's room); `None` for text that is all monospace (a code block keeps its own).
 fn strut_factor(text: &StyledText) -> Option<f32> {
     let r = text
         .runs
         .iter()
-        .find(|r| !is_mono(r.style.role) && r.style.size > 0.0)?;
+        .find(|r| !is_mono(r.style.role) && !r.style.keep_together && r.style.size > 0.0)?;
     Some(r.style.line_height / r.style.size)
 }
 
@@ -382,9 +383,6 @@ fn text_presentation_order(families: &mut Vec<Family>, bold: bool) {
     }
 }
 
-/// Generation salt: parley layouts never share cache keys with epaint ones.
-const PARLEY_SALT: u64 = 0x7061_726c_6579_0000;
-
 /// The parley backend.
 pub struct ParleyShaper {
     engine: TextEngine,
@@ -397,6 +395,9 @@ pub struct ParleyShaper {
     scale: f32,
     /// Bumped when the font store is replaced (its own generation restarts).
     epoch: u64,
+    /// The store's generation once the fonts it was built with are registered: a new shaper
+    /// starts at generation 0.
+    base_gen: u64,
     /// The colour emoji face is registered and preferred (not `monocolorEmoji`): emoji
     /// presentation clusters try it first ([`emoji_split`]).
     colour_emoji: bool,
@@ -410,6 +411,7 @@ impl ParleyShaper {
             font_defs: None,
             scale: 1.0,
             epoch: 0,
+            base_gen: 0,
             prefix: Default::default(),
             colour_emoji: false,
         }
@@ -426,7 +428,9 @@ impl ParleyShaper {
     pub fn with_fonts(defs: &FontDefinitions, plan: &ParleyFontPlan) -> Self {
         let mut store = FontStore::new();
         let roles = RoleFamilies::with_plan(defs, plan, &mut store);
+        let base_gen = store.generation();
         let mut this = Self::new(TextEngine::new(store), roles);
+        this.base_gen = base_gen;
         this.prefix = prefix_faces(plan);
         this.colour_emoji = prefers_colour_emoji(defs);
         this.font_defs = Some(defs.clone());
@@ -444,6 +448,7 @@ impl ParleyShaper {
         self.roles = RoleFamilies::with_plan(defs, plan, &mut store);
         self.prefix = prefix_faces(plan);
         self.colour_emoji = prefers_colour_emoji(defs);
+        self.base_gen = store.generation();
         self.engine = TextEngine::new(store);
         self.epoch += 1;
         self.font_defs = Some(defs.clone());
@@ -476,6 +481,7 @@ impl ParleyShaper {
             strikethrough: s.strike,
             letter_spacing: s.letter_spacing,
             line_height: line_factor(s, strut),
+            break_words: !s.keep_together,
             ..MtStyle::default()
         }
     }
@@ -567,7 +573,7 @@ impl ParleyShaper {
 
     /// Applies a fallback resolver choice to `style`. With theme fonts the theme's families stay
     /// in front (CSS matching gives them every cluster they cover) and nothing is rescaled; a
-    /// script font from Preferences replaces the stack as on the epaint path.
+    /// script font from Preferences replaces the stack.
     fn apply_choice(&self, style: &mut MtStyle, run: &TextStyle, choice: &super::fallback::Choice) {
         let Some(defs) = &self.font_defs else { return };
         let Some(names) = defs.families.get(&FontFamily::Name(choice.family.clone().into())) else {
@@ -606,7 +612,10 @@ impl ParleyShaper {
         // justified rows are rebuilt one by one and never wrap: `break_on_newline` false only
         // occurs there (and their text holds no `\n`)
         let layout = self.engine.layout(&mt, width, self.scale);
-        ParleyBlock::new(layout, paints, text.halign)
+        let mut block = ParleyBlock::new(layout, paints, text.halign);
+        block.input_runs = text.runs.clone();
+        block.decorations = block.measure_decorations();
+        block
     }
 }
 
@@ -630,9 +639,97 @@ impl TextShaper for ParleyShaper {
     }
 
     fn generation(&self) -> u64 {
-        PARLEY_SALT ^ (self.epoch << 32) ^ self.engine.fonts.generation()
+        (self.epoch << 32) ^ self.engine.fonts.generation().wrapping_sub(self.base_gen)
     }
 }
+
+/// A run decoration painted with its block (points, relative to the block's anchor):
+/// backgrounds before the glyphs, lines after them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Decoration {
+    /// A background behind the glyphs ([`TextStyle::background`], grown by `expand_bg`).
+    Fill { rect: Rect, color: Color32 },
+    /// An underline or a strikethrough from `x0` to `x1` at `y`.
+    Line {
+        x0: f32,
+        x1: f32,
+        y: f32,
+        width: f32,
+        color: Color32,
+    },
+}
+
+impl Decoration {
+    /// Whether this is a background (painted under the glyphs).
+    pub fn is_fill(&self) -> bool {
+        matches!(self, Decoration::Fill { .. })
+    }
+}
+
+/// The decorations a run asks for (only runs that have any are kept).
+#[derive(Clone, Debug, PartialEq)]
+struct RunDeco {
+    range: Range<usize>,
+    background: Color32,
+    expand: f32,
+    underline: bool,
+    strike: bool,
+    color: Color32,
+}
+
+impl RunDeco {
+    fn of(range: Range<usize>, s: &TextStyle) -> Option<Self> {
+        let fill = s.background.a() > 0;
+        (fill || s.underline || s.strike).then_some(RunDeco {
+            range,
+            background: s.background,
+            expand: s.expand_bg,
+            underline: s.underline,
+            strike: s.strike,
+            color: s.color,
+        })
+    }
+
+    /// The shapes of this run on one row.
+    fn push_shapes(&self, sp: &InkSpan, out: &mut Vec<Decoration>) {
+        if self.background.a() > 0 {
+            let rect = Rect::from_min_max(
+                pos2(sp.x0, sp.baseline - sp.ascent),
+                pos2(sp.x1, sp.baseline + sp.descent),
+            );
+            out.push(Decoration::Fill {
+                rect: rect.expand(self.expand),
+                color: self.background,
+            });
+        }
+        let line = |y: f32| Decoration::Line {
+            x0: sp.x0,
+            x1: sp.x1,
+            y,
+            width: sp.stroke,
+            color: self.color,
+        };
+        if self.underline {
+            out.push(line(sp.baseline + sp.stroke.max(1.0)));
+        }
+        if self.strike {
+            out.push(line(sp.baseline - sp.ascent * STRIKE_HEIGHT));
+        }
+    }
+}
+
+/// The index of the range of sorted, disjoint `ranges` that holds `byte`.
+fn range_index(ranges: &[Range<usize>], byte: usize) -> Option<usize> {
+    let i = ranges.partition_point(|r| r.end <= byte);
+    ranges.get(i).filter(|r| r.contains(&byte)).map(|_| i)
+}
+
+/// The spaces that hang past a soft wrap (CSS `white-space: normal`): ordinary spaces and tabs.
+const HANGING_SPACES: [char; 2] = [' ', '\t'];
+
+/// Height of a strikethrough above the baseline as a share of the ascent (about half the
+/// x-height of common faces).
+const STRIKE_HEIGHT: f32 = 0.3;
 
 /// How the glyphs of one style are painted: colour and baseline shift (points, up).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -721,6 +818,10 @@ pub struct ParleyBlock {
     rect: Rect,
     runs: OnceLock<Vec<GlyphRun>>,
     map: Option<Arc<super::SourceMap>>,
+    /// The style runs of the shaping input ([`ParleyBlock::styled_runs`]).
+    input_runs: Vec<TextRun>,
+    /// Run backgrounds and lines, measured once when the block is shaped.
+    decorations: Vec<Decoration>,
 }
 
 impl std::fmt::Debug for ParleyBlock {
@@ -763,6 +864,8 @@ impl ParleyBlock {
             rows,
             runs: OnceLock::new(),
             map: None,
+            input_runs: Vec::new(),
+            decorations: Vec::new(),
         }
     }
 
@@ -807,9 +910,141 @@ impl ParleyBlock {
         self.line_dy_px(run.line) - (shift * self.layout.scale()).round()
     }
 
+    /// The run backgrounds, underlines and strikethroughs of the block, row by row (measured
+    /// when the block was shaped).
+    pub fn decorations(&self) -> &[Decoration] {
+        &self.decorations
+    }
+
+    /// [`ParleyBlock::decorations`] of the decorated input runs, in one walk over the clusters.
+    fn measure_decorations(&self) -> Vec<Decoration> {
+        let decos: Vec<RunDeco> = self
+            .input_runs
+            .iter()
+            .filter_map(|r| RunDeco::of(r.range.clone(), &r.style))
+            .collect();
+        let ranges: Vec<Range<usize>> = decos.iter().map(|d| d.range.clone()).collect();
+        let mut out = Vec::new();
+        for (k, sp) in self.spans_of_ranges(&ranges) {
+            decos[k].push_shapes(&sp, &mut out);
+        }
+        out
+    }
+
+    /// The style runs this block was shaped from (byte ranges into [`TextBlock::text`]).
+    pub fn styled_runs(&self) -> &[TextRun] {
+        &self.input_runs
+    }
+
     /// Whether a glyph run uses `.notdef` (a character no font could draw).
     pub fn has_notdef(&self) -> bool {
         self.glyph_runs().iter().any(|r| r.glyphs.iter().any(|g| g.id == 0))
+    }
+
+    /// Ink spans of several sorted, disjoint byte ranges in one walk over the clusters of the
+    /// lines they touch: `(index into ranges, span)`, row by row. Whitespace hanging past a
+    /// soft wrap and control characters have no ink.
+    fn spans_of_ranges(&self, ranges: &[Range<usize>]) -> Vec<(usize, InkSpan)> {
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            return Vec::new();
+        };
+        let lines = self.lines_touching(&(first.start..last.end));
+        let hang = self.hanging_starts(lines.clone());
+        let mut out = Vec::new();
+        let mut cur: Option<(usize, usize, InkSpan)> = None;
+        for c in self.clusters_of(lines.clone()) {
+            let hanging = hang.get(c.line - lines.start).is_some_and(|&h| c.byte >= h);
+            let k = range_index(ranges, c.byte).filter(|_| !c.ch.is_control() && !hanging);
+            if let Some((ck, line, sp)) = cur
+                && (k != Some(ck) || line != c.line)
+            {
+                out.push((ck, sp));
+                cur = None;
+            }
+            let Some(k) = k else { continue };
+            cur = Some(match cur {
+                Some((ck, line, sp)) => (
+                    ck,
+                    line,
+                    InkSpan {
+                        x1: c.x + c.advance,
+                        ..sp
+                    },
+                ),
+                None => (k, c.line, self.span_start(&c)),
+            });
+        }
+        if let Some((ck, _, sp)) = cur {
+            out.push((ck, sp));
+        }
+        out
+    }
+
+    /// A span of one cluster: its row's baseline and font extents.
+    fn span_start(&self, c: &Cluster) -> InkSpan {
+        let s = self.layout.scale();
+        let l = &self.lines[c.line];
+        let (ascent, descent) = (l.ascent / s, l.descent / s);
+        InkSpan {
+            x0: c.x,
+            x1: c.x + c.advance,
+            baseline: self.rows[c.line].baseline / s,
+            ascent,
+            descent: descent * 0.8,
+            stroke: ((ascent + descent) * 0.06).clamp(1.0, 2.5),
+        }
+    }
+
+    /// Clusters of the lines in `lines` (see [`TextBlock::clusters`]).
+    fn clusters_of(&self, lines: Range<usize>) -> Vec<Cluster> {
+        let s = self.layout.scale();
+        let text = self.layout.text();
+        self.layout
+            .line_clusters(lines)
+            .into_iter()
+            .map(|c| Cluster {
+                line: c.line,
+                byte: c.text_range.start,
+                ch: text[c.text_range.start..].chars().next().unwrap_or(' '),
+                x: self.dx.get(c.line).copied().unwrap_or(0.0) + c.x / s,
+                advance: c.advance / s,
+            })
+            .collect()
+    }
+
+    /// The lines whose text overlaps `range` (an empty range at the end of the block when none).
+    fn lines_touching(&self, range: &Range<usize>) -> Range<usize> {
+        let first = self.lines.iter().position(|l| l.text_range.1 > range.start);
+        let Some(first) = first else {
+            return self.lines.len()..self.lines.len();
+        };
+        let end = self.lines[first..]
+            .iter()
+            .position(|l| l.text_range.0 >= range.end)
+            .map_or(self.lines.len(), |n| first + n);
+        first..end.max(first + 1)
+    }
+
+    /// Per line of `lines`: where the whitespace that hangs past a soft wrap starts (CSS: it is not
+    /// painted, so decorations stop at the last visible character); the line's end elsewhere.
+    fn hanging_starts(&self, lines: Range<usize>) -> Vec<usize> {
+        let text = self.layout.text();
+        let last = self.lines.len().saturating_sub(1);
+        self.lines[lines.clone()]
+            .iter()
+            .zip(lines)
+            .map(|(l, i)| {
+                let (a, b) = l.text_range;
+                let row = &text[a..b];
+                if i == last || row.ends_with('\n') {
+                    b
+                } else {
+                    // only breakable spaces hang; a no-break space is content (an inline
+                    // formula's placeholder ends with two)
+                    a + row.trim_end_matches(HANGING_SPACES).len()
+                }
+            })
+            .collect()
     }
 
     /// The line whose snapped row holds `y_pt` (points), the last one below the block.
@@ -894,64 +1129,14 @@ impl TextBlock for ParleyBlock {
     }
 
     fn clusters(&self) -> Vec<Cluster> {
-        let s = self.layout.scale();
-        let text = self.layout.text();
-        self.layout
-            .clusters()
-            .into_iter()
-            .map(|c| Cluster {
-                line: c.line,
-                byte: c.text_range.start,
-                ch: text[c.text_range.start..].chars().next().unwrap_or(' '),
-                x: self.dx.get(c.line).copied().unwrap_or(0.0) + c.x / s,
-                advance: c.advance / s,
-            })
-            .collect()
+        self.clusters_of(0..self.lines.len())
     }
 
     fn ink_spans(&self, range: &Range<usize>) -> Vec<InkSpan> {
-        let s = self.layout.scale();
-        let mut out = Vec::new();
-        let mut cur: Option<(usize, InkSpan)> = None;
-        for c in self.clusters() {
-            let hit = range.contains(&c.byte) && !c.ch.is_control();
-            if let Some((line, sp)) = cur
-                && (!hit || line != c.line)
-            {
-                out.push(sp);
-                cur = None;
-            }
-            if !hit {
-                continue;
-            }
-            let l = &self.lines[c.line];
-            let (ascent, descent) = (l.ascent / s, l.descent / s);
-            let stroke = ((ascent + descent) * 0.06).clamp(1.0, 2.5);
-            cur = Some(match cur {
-                Some((line, sp)) => (
-                    line,
-                    InkSpan {
-                        x1: c.x + c.advance,
-                        ..sp
-                    },
-                ),
-                None => (
-                    c.line,
-                    InkSpan {
-                        x0: c.x,
-                        x1: c.x + c.advance,
-                        baseline: self.rows[c.line].baseline / s,
-                        ascent,
-                        descent: descent * 0.8,
-                        stroke,
-                    },
-                ),
-            });
-        }
-        if let Some((_, sp)) = cur {
-            out.push(sp);
-        }
-        out
+        self.spans_of_ranges(std::slice::from_ref(range))
+            .into_iter()
+            .map(|(_, sp)| sp)
+            .collect()
     }
 
     fn hit(&self, pos: Pos2) -> LocalPos {
@@ -1018,9 +1203,192 @@ impl TextBlock for ParleyBlock {
             + self.dx.len() * 4
             + self.lines.len() * std::mem::size_of::<markise_text::LineInfo>()
             + self.rows.len() * std::mem::size_of::<Row>()
+            + self.input_runs.capacity() * std::mem::size_of::<TextRun>()
+            + self.decorations.capacity() * std::mem::size_of::<Decoration>()
     }
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use markise_text::Affinity;
+
+    fn heading(s: &str, halign: Align) -> StyledText {
+        let mut t = StyledText::single(
+            s.to_string(),
+            TextStyle::new(32.0, 40.0, FontRole::Heading, Color32::BLACK),
+        );
+        t.halign = halign;
+        t
+    }
+
+    fn caret_x(b: &dyn TextBlock, byte: usize, affinity: Affinity) -> f32 {
+        b.caret_rect(LocalPos::new(byte, affinity)).min.x
+    }
+
+    #[test]
+    fn trailing_spaces_of_a_right_aligned_row_move_the_caret() {
+        // right alignment: the row ends at the anchor; each trailing space moves the caret right
+        // of the previous position relative to the text start (the text shifts left by a space)
+        let mut f = crate::testing::parley();
+        let mut last: Option<(f32, f32)> = None;
+        for n in 0..4 {
+            let s = format!("Title{}", " ".repeat(n));
+            let b = f.shape(&heading(&s, Align::Max), Some(600.0));
+            let start = caret_x(&*b, 0, Affinity::Downstream);
+            let end = caret_x(&*b, s.len(), Affinity::Upstream);
+            assert!(end <= 0.5, "the row ends at the anchor: {end}");
+            if let Some((ps, pe)) = last {
+                assert!(end - start > pe - ps + 1.0, "space {n}: caret moves away from the text");
+                assert!(start < ps, "space {n}: the text moves left");
+            }
+            last = Some((start, end));
+        }
+    }
+
+    #[test]
+    fn selection_over_trailing_spaces_of_a_centred_row() {
+        // selecting the spaces after a centred heading's text highlights them: a rect of about
+        // n space widths right after the text
+        let mut f = crate::testing::parley();
+        let one = {
+            let b = f.shape(&heading("Title ", Align::Center), Some(600.0));
+            let r = b.selection_rects(
+                LocalPos::new(5, Affinity::Downstream),
+                LocalPos::new(6, Affinity::Upstream),
+            );
+            assert_eq!(r.len(), 1, "{r:?}");
+            r[0].width()
+        };
+        assert!(one > 2.0, "a space is visible when selected: {one}");
+        let b = f.shape(&heading("Title   ", Align::Center), Some(600.0));
+        let text_end = caret_x(&*b, 5, Affinity::Upstream);
+        let r = b.selection_rects(
+            LocalPos::new(5, Affinity::Downstream),
+            LocalPos::new(8, Affinity::Upstream),
+        );
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            (r[0].min.x - text_end).abs() < 0.5,
+            "starts at the text end: {r:?} vs {text_end}"
+        );
+        assert!(
+            (r[0].width() - 3.0 * one).abs() < 1.0,
+            "three spaces wide: {r:?} vs {one}"
+        );
+    }
+
+    #[test]
+    fn trailing_spaces_of_a_centred_row_move_the_caret() {
+        // a centred heading with spaces typed after its text (Classic H1): each space moves the
+        // caret right
+        let mut f = crate::testing::parley();
+        let mut last = None;
+        for n in 0..4 {
+            let s = format!("Title{}", " ".repeat(n));
+            let b = f.shape(&heading(&s, Align::Center), Some(600.0));
+            let x = caret_x(&*b, s.len(), Affinity::Upstream);
+            if let Some(prev) = last {
+                assert!(x > prev, "space {n}: {prev} -> {x}");
+            }
+            last = Some(x);
+        }
+    }
+
+    /// `plain` + `marked` + `plain`, the middle run styled by `deco`.
+    fn decorated(deco: impl Fn(&mut TextStyle)) -> ParleyBlock {
+        let base = TextStyle::new(16.0, 24.0, FontRole::Mono, Color32::BLACK);
+        let mut marked = base.clone();
+        deco(&mut marked);
+        let mut t = StyledText::single("one ", base.clone());
+        t.append("two", 0.0, marked);
+        t.append(" three", 0.0, base);
+        crate::testing::parley().layout(&t, None)
+    }
+
+    #[test]
+    fn run_backgrounds_underlines_and_strikes_are_painted_with_the_block_t9() {
+        // Source mode tokens and IME preedits decorate runs of the shaping input; with the
+        // epaint galleys gone (ADR 0005 T9) the parley block paints them itself
+        let plain = decorated(|_| {});
+        assert!(plain.decorations().is_empty());
+        let two = plain.ink_spans(&(4..7))[0];
+        let bg = decorated(|s| {
+            s.background = Color32::YELLOW;
+            s.expand_bg = 1.0;
+        });
+        let [Decoration::Fill { rect, color }] = bg.decorations()[..] else {
+            panic!("one fill: {:?}", bg.decorations());
+        };
+        assert_eq!(color, Color32::YELLOW);
+        assert!((rect.min.x - (two.x0 - 1.0)).abs() < 0.01 && (rect.max.x - (two.x1 + 1.0)).abs() < 0.01);
+        assert!(
+            rect.min.y < two.baseline && rect.max.y > two.baseline,
+            "{rect:?} around the baseline"
+        );
+        let lined = decorated(|s| {
+            s.underline = true;
+            s.strike = true;
+        });
+        let lines = lined.decorations();
+        let ys: Vec<f32> = lines
+            .iter()
+            .map(|d| match d {
+                Decoration::Line { y, x0, x1, .. } => {
+                    assert!((x0 - two.x0).abs() < 0.01 && (x1 - two.x1).abs() < 0.01, "{d:?}");
+                    *y
+                }
+                Decoration::Fill { .. } => panic!("no fill: {d:?}"),
+            })
+            .collect();
+        assert_eq!(ys.len(), 2, "{lines:?}");
+        assert!(ys[0] > two.baseline, "underline below the baseline: {ys:?}");
+        assert!(
+            ys[1] < two.baseline && ys[1] > two.baseline - two.ascent,
+            "strike through the glyphs: {ys:?}"
+        );
+    }
+
+    #[test]
+    fn ink_spans_of_a_range_walk_only_its_lines_t9() {
+        // a TOC chunk asks for one link's span per entry: the spans come from the lines the
+        // range touches and equal what a walk over every cluster gives
+        let style = TextStyle::new(16.0, 24.0, FontRole::Body, Color32::BLACK);
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(6);
+        let b = crate::testing::parley().layout(&StyledText::single(text.clone(), style), Some(160.0));
+        assert!(b.line_count() > 4);
+        for range in [0..5, 30..90, 120..121, 0..text.len(), text.len()..text.len()] {
+            let all: Vec<Cluster> = b.clusters();
+            let want: Vec<(usize, f32)> = all
+                .iter()
+                .filter(|c| range.contains(&c.byte))
+                .map(|c| (c.line, c.x))
+                .collect();
+            let spans = b.ink_spans(&range);
+            let rows: std::collections::BTreeSet<usize> = want.iter().map(|w| w.0).collect();
+            assert_eq!(spans.len(), rows.len(), "{range:?}: {spans:?}");
+            for sp in &spans {
+                assert!(want.iter().any(|w| (w.1 - sp.x0).abs() < 0.01), "{range:?}: {sp:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_formula_strut_is_not_the_paragraphs_line_height_reference_t9_r2() {
+        // a paragraph that starts with an inline formula: its 1 pt strut (line height = the
+        // formula's room) must not become the factor inline code inherits
+        let mut strut = TextStyle::new(1.0, 154.0, FontRole::Body, Color32::BLACK);
+        strut.keep_together = true;
+        let body = TextStyle::new(16.0, 25.6, FontRole::Body, Color32::BLACK);
+        let code = TextStyle::new(14.0, 25.6, FontRole::Mono, Color32::BLACK);
+        let mut t = StyledText::single("\u{a0}", strut);
+        t.append(" words ", 0.0, body.clone());
+        t.append("code", 0.0, code.clone());
+        assert_eq!(strut_factor(&t), Some(1.6));
+        assert_eq!(line_factor(&code, strut_factor(&t)), Some(1.6));
     }
 }

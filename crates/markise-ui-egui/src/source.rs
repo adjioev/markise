@@ -34,7 +34,7 @@ use markise_theme::Theme;
 
 use crate::smooth_scroll::{self, SmoothScroll};
 use crate::text_paint::ParleyText;
-use crate::viewer::{BLINK_FOR, DocViewer, chord_of, paint_text_block, with_shaper};
+use crate::viewer::{BLINK_FOR, DocViewer, chord_of, paint_text_backgrounds, paint_text_foreground, with_shaper};
 
 const SCROLLBAR_W: f32 = 10.0;
 const BLINK_HALF: f64 = 0.53;
@@ -172,7 +172,7 @@ impl SourceEditor {
         ui: &mut Ui,
         viewer: &mut DocViewer,
         theme: &Theme,
-        mut parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         prefs: &SourceSettings,
         editable: bool,
     ) -> SourceOutput {
@@ -189,6 +189,9 @@ impl SourceEditor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, color(theme.page_bg));
         let ctx = ui.ctx().clone();
+        // shape and rasterise for this display before any input or layout of the frame (the
+        // window may have moved to a display of another density)
+        parley.shaper.set_scale(ctx.pixels_per_point());
         let now = ctx.input(|i| i.time);
         let started = Instant::now();
         let vh = rect.height();
@@ -314,7 +317,7 @@ impl SourceEditor {
             let events = ui.input(|i| i.events.clone());
             let keymap = viewer.keymap().clone();
             let platform = viewer.platform();
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+            with_shaper(parley, |sh| {
                 for e in events {
                     follow |= self.handle_event(e, viewer, &keymap, platform, sh, editable, vh);
                 }
@@ -356,7 +359,7 @@ impl SourceEditor {
             };
             self.last_press = Some((now, pt, count));
             let cp = to_content(pt, viewer);
-            if let Some(pos) = with_shaper(&ctx, parley.as_deref_mut(), |sh| viewer.ed.source_hit(cp, sh)) {
+            if let Some(pos) = with_shaper(parley, |sh| viewer.ed.source_hit(cp, sh)) {
                 let unit = match count {
                     2 => Unit::Word,
                     3 => Unit::Line,
@@ -397,7 +400,7 @@ impl SourceEditor {
                         ctx.request_repaint();
                     }
                     let cp = to_content(pt, viewer);
-                    if let Some(pos) = with_shaper(&ctx, parley.as_deref_mut(), |sh| viewer.ed.source_hit(cp, sh)) {
+                    if let Some(pos) = with_shaper(parley, |sh| viewer.ed.source_hit(cp, sh)) {
                         let r = self.unit_range(viewer, pos, unit);
                         let sel = if pos.offset < anchor.start {
                             Selection::range(anchor.end, if unit == Unit::Char { pos.offset } else { r.start })
@@ -415,9 +418,7 @@ impl SourceEditor {
         }
 
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(&ctx, parley.as_deref_mut(), |sh| {
-                viewer.ed.source_scroll_to_caret(vh, sh)
-            });
+            with_shaper(parley, |sh| viewer.ed.source_scroll_to_caret(vh, sh));
         }
         out.edited = viewer.ed.session.revision().counter != rev0;
         out.moved = out.edited || viewer.ed.source.as_ref().map(|p| p.sel.clone()) != sel0;
@@ -431,16 +432,14 @@ impl SourceEditor {
             self.smooth.follow(a, false);
         }
         self.smooth.follow_x(self.hscroll, false);
-        let mut visible = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
-            viewer.ed.source_frame(vh, vh * 0.5, sh)
-        });
+        let mut visible = with_shaper(parley, |sh| viewer.ed.source_frame(vh, vh * 0.5, sh));
         // (layout moves the anchor on once estimated heights become real)
         if let Some(a) = source_anchor(viewer) {
             self.smooth.follow(a, true);
         }
         self.smooth.follow_x(self.hscroll, true);
         out.laid_out = viewer.ed.source.as_ref().map_or(0, |p| p.view.laid_out.len());
-        let (caret_rect, line_rect) = with_shaper(&ctx, parley.as_deref_mut(), |sh| {
+        let (caret_rect, line_rect) = with_shaper(parley, |sh| {
             (viewer.ed.source_caret_rect(sh), viewer.ed.source_line_rect(sh))
         });
         let scroll_y64 = viewer.ed.source.as_ref().map_or(0.0, |p| p.view.scroll_y());
@@ -485,6 +484,10 @@ impl SourceEditor {
             let r = Rect::from_min_max(pos2(text_clip.left(), top), pos2(text_clip.right(), top + lr.height()));
             painter.rect_filled(r, 0.0, color(theme.meta_text).gamma_multiply(0.08));
         }
+        // token backgrounds (inline code, marks) → find matches and selection → glyphs
+        for (ln, pos) in shown_lines(&visible, text_left, rect) {
+            paint_text_backgrounds(&tp, &ln.text, pos);
+        }
         if let Some((rev, matches, active)) = &viewer.find_matches
             && *rev == viewer.ed.session.revision().counter
             && let Some(p) = viewer.ed.source.as_ref()
@@ -516,14 +519,8 @@ impl SourceEditor {
                 tp.rect_filled(r.translate(vec2(text_left, rect.top())), 0.0, fill);
             }
         }
-        for v in &visible {
-            for ln in &v.layout.lines {
-                let pos = pos2(text_left, rect.top() + v.y + ln.y);
-                if pos.y > rect.bottom() || pos.y + ln.height < rect.top() {
-                    continue;
-                }
-                paint_text_block(&tp, ui, &ln.text, pos, parley.as_deref_mut());
-            }
+        for (ln, pos) in shown_lines(&visible, text_left, rect) {
+            paint_text_foreground(&tp, ui, &ln.text, pos, parley);
         }
         // SE-2: spaces and tabs only with "Show Whitespace"; the hard-break mark always (faint)
         self.paint_whitespace(
@@ -831,6 +828,21 @@ pub fn diff_patches(old: &str, new: &str) -> markise_doc::PatchSet {
             .collect()
     };
     markise_doc::PatchSet::new(ps).unwrap_or_else(|_| markise_doc::PatchSet::empty())
+}
+
+/// The shaped lines of `visible` that intersect the pane `rect`, with where each is drawn.
+fn shown_lines(
+    visible: &[SourceVisible],
+    text_left: f32,
+    rect: Rect,
+) -> impl Iterator<Item = (&markise_layout::SourceLine, Pos2)> {
+    visible.iter().flat_map(move |v| {
+        v.layout.lines.iter().filter_map(move |ln| {
+            let pos = pos2(text_left, rect.top() + v.y + ln.y);
+            let shown = pos.y <= rect.bottom() && pos.y + ln.height >= rect.top();
+            shown.then_some((ln, pos))
+        })
+    })
 }
 
 #[cfg(test)]

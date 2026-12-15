@@ -1,7 +1,9 @@
 //! ADR 0005 T5 platform gate (§5): on the OS this runs on, the parley path finds the platform's
 //! colour emoji face and CJK fallback face, shapes emoji sequences (ZWJ family, flag) as single
 //! glyphs, draws them in colour — and in the text colour with `monocolorEmoji` — and the real app
-//! paints a screenshot with colour emoji and CJK text.
+//! paints a screenshot with colour emoji and CJK text. Since T9 it also draws a line of each of
+//! eleven scripts (Cyrillic … Armenian) without a missing glyph wherever a font for it is
+//! installed.
 //!
 //! CI runs it on macOS (Apple Color Emoji, sbix; Hiragino Sans GB), Windows (Segoe UI Emoji,
 //! COLR; Microsoft YaHei) and Linux (Noto Color Emoji, Noto Sans CJK, installed by the job) and
@@ -14,7 +16,6 @@ use markise_layout::block::FontSet;
 use markise_layout::text::{FontRole, ParleyBlock, ParleyFontPlan, StyledText, TextStyle};
 use markise_layout::{TextBlock, TextShaper};
 use markise_text::GlyphRun;
-use markise_ui_egui::TextBackend;
 use markise_ui_egui::fonts::{DefaultFaces, definitions_with, load_defaults};
 use markise_ui_egui::text_paint::ParleyText;
 use markise_ui_egui::text_paint::raster::{RasterLook, Rasterizer, is_color_glyph};
@@ -262,13 +263,10 @@ fn copy_out(name: &str) {
 fn platform_gate_screenshot_t5() {
     let want = expected();
     let name = format!("gate-{}.png", want.os);
-    let setup = ShotSetup {
-        backend: TextBackend::Parley,
-        system_fonts: true,
-    };
+    let setup = ShotSetup { system_fonts: true };
     let (shot, h) = render_doc(setup, GATE_DOC, &name);
     copy_out(&name);
-    let stats = h.state().glyph_atlas_stats().expect("parley path");
+    let stats = h.state().glyph_atlas_stats();
     let colourful = colourful_pixels(&shot);
     eprintln!(
         "platform gate [{}]: screenshot {name}: {stats:?}, {colourful} colour pixels",
@@ -279,4 +277,147 @@ fn platform_gate_screenshot_t5() {
     }
     assert!(stats.color_pages >= 1, "no colour glyph drawn: {stats:?}");
     assert!(colourful > 400, "too few colour pixels: {colourful}");
+}
+
+/// One script of the multi-script check: a sample and, per OS, families that draw it (the
+/// check is skipped, with a reason, when none of them is installed).
+struct ScriptCase {
+    name: &'static str,
+    sample: &'static str,
+    macos: &'static [&'static str],
+    windows: &'static [&'static str],
+    linux: &'static [&'static str],
+}
+
+const SCRIPT_CASES: [ScriptCase; 11] = [
+    ScriptCase {
+        name: "Cyrillic",
+        sample: "Съешь же ещё этих булок",
+        macos: &["Helvetica", "Arial"],
+        windows: &["Segoe UI", "Arial"],
+        linux: &["DejaVu Sans", "Noto Sans"],
+    },
+    ScriptCase {
+        name: "Greek",
+        sample: "Ξεσκεπάζω την ψυχοφθόρα",
+        macos: &["Helvetica", "Arial"],
+        windows: &["Segoe UI", "Arial"],
+        linux: &["DejaVu Sans", "Noto Sans"],
+    },
+    ScriptCase {
+        name: "Japanese",
+        sample: "日本語の文章です。ひらがな、カタカナ",
+        macos: &["Hiragino Sans", "Hiragino Kaku Gothic ProN"],
+        windows: &["Yu Gothic", "Meiryo", "MS Gothic"],
+        linux: &["Noto Sans CJK JP"],
+    },
+    ScriptCase {
+        name: "Simplified Chinese",
+        sample: "我们正在测试新的文字引擎",
+        macos: &["Hiragino Sans GB", "PingFang SC"],
+        windows: &["Microsoft YaHei", "SimSun"],
+        linux: &["Noto Sans CJK SC"],
+    },
+    ScriptCase {
+        name: "Korean",
+        sample: "한국어 문장입니다. 안녕하세요",
+        macos: &["Apple SD Gothic Neo", "AppleGothic"],
+        windows: &["Malgun Gothic", "Gulim"],
+        linux: &["Noto Sans CJK KR", "NanumGothic"],
+    },
+    ScriptCase {
+        name: "Thai",
+        sample: "ภาษาไทยเป็นภาษาที่ไม่มีการเว้นวรรค",
+        macos: &["Thonburi"],
+        windows: &["Leelawadee UI", "Tahoma"],
+        linux: &["Noto Sans Thai", "Loma"],
+    },
+    ScriptCase {
+        name: "Devanagari",
+        sample: "हिन्दी भाषा में यह एक वाक्य है",
+        macos: &["Kohinoor Devanagari", "Devanagari Sangam MN"],
+        windows: &["Nirmala UI", "Mangal"],
+        linux: &["Noto Sans Devanagari", "Lohit Devanagari"],
+    },
+    ScriptCase {
+        name: "Arabic",
+        sample: "هذه جملة باللغة العربية",
+        macos: &["Geeza Pro"],
+        windows: &["Segoe UI", "Arial"],
+        linux: &["Noto Sans Arabic", "DejaVu Sans"],
+    },
+    ScriptCase {
+        name: "Hebrew",
+        sample: "זהו משפט בעברית",
+        macos: &["Arial Hebrew"],
+        windows: &["Segoe UI", "Arial"],
+        linux: &["Noto Sans Hebrew", "DejaVu Sans"],
+    },
+    ScriptCase {
+        name: "Georgian",
+        sample: "ქართული ენა",
+        macos: &["Helvetica Neue", "Helvetica"],
+        windows: &["Segoe UI", "Sylfaen"],
+        linux: &["Noto Sans Georgian", "DejaVu Sans"],
+    },
+    ScriptCase {
+        name: "Armenian",
+        sample: "Հայերեն լեզու",
+        macos: &["Noto Sans Armenian", "Mshtakan"],
+        windows: &["Segoe UI", "Sylfaen"],
+        linux: &["Noto Sans Armenian", "DejaVu Sans"],
+    },
+];
+
+/// The families of `case` for the OS this runs on.
+fn script_families(case: &ScriptCase) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        case.macos
+    } else if cfg!(target_os = "windows") {
+        case.windows
+    } else {
+        case.linux
+    }
+}
+
+/// The app's document text over this OS's fonts, resolved as the theme worker does with the
+/// fallbacks loaded (default faces, CJK and symbol faces, per-script fallback families).
+fn app_text_with_fallbacks() -> ParleyText {
+    use markise_ui_egui::fonts::{FontRequest, resolve};
+    let r = resolve(&FontRequest::of(&markise_theme::Theme::light()), true);
+    let defs = definitions_with(&r.defaults, &r.set);
+    let mut text = ParleyText::new(&defs, &r.parley, false);
+    text.shaper.set_scale(PPP);
+    text
+}
+
+/// Owner report on PR #282: Korean and Georgian showed as boxes on macOS. Every script with an
+/// installed font is drawn without a missing glyph, whatever the per-platform tables list.
+#[test]
+fn every_script_with_an_installed_font_is_drawn_t9() {
+    let want = expected();
+    let idx = markise_ui_egui::fonts::SystemFonts::global();
+    let mut text = app_text_with_fallbacks();
+    let style = TextStyle::new(16.0, 24.0, FontRole::Body, egui::Color32::BLACK);
+    let (mut drawn, mut missing_glyphs) = (Vec::new(), Vec::new());
+    for case in &SCRIPT_CASES {
+        let families = script_families(case);
+        // a runner without a font for the script skips it (MARKISE_GATE_REQUIRE is about the
+        // emoji and CJK fonts the CI job installs; the Linux runner has no Thai or Devanagari)
+        if families.iter().all(|f| idx.family_faces(f).is_empty()) {
+            eprintln!(
+                "platform gate [{}]: SKIP {} — none of {families:?} installed",
+                want.os, case.name
+            );
+            continue;
+        }
+        let block = text.shaper.shape(&StyledText::single(case.sample, style.clone()), None);
+        if text.shaper.lacks_glyphs(&*block) {
+            missing_glyphs.push(case.name);
+        } else {
+            drawn.push(case.name);
+        }
+    }
+    eprintln!("platform gate [{}]: scripts drawn {drawn:?}", want.os);
+    assert!(missing_glyphs.is_empty(), "missing glyphs in {missing_glyphs:?}");
 }

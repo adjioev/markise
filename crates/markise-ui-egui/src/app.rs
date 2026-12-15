@@ -121,9 +121,6 @@ pub struct AppOptions {
     pub parse: ParseOptions,
     /// Syntax-highlight fenced code (View menu "Highlight Code"; session setting for now).
     pub highlight_code: bool,
-    /// Text backend for document text (`MARKISE_TEXT=parley` in the app; ADR 0005 T2 developer
-    /// switch, default epaint).
-    pub text_backend: crate::text_paint::TextBackend,
     /// Diagnostic overrides of glyph hinting and the coverage curve (issue #172).
     pub text_tuning: crate::text_look::TextTuning,
     /// Short git commit of the build (About window), if known.
@@ -169,7 +166,6 @@ impl Default for AppOptions {
             config: ConfigDir::None,
             parse: ParseOptions::default(),
             highlight_code: true,
-            text_backend: crate::text_paint::TextBackend::Epaint,
             text_tuning: Default::default(),
             commit: None,
             confirm: Arc::new(crate::confirm::InApp),
@@ -569,10 +565,9 @@ pub struct MarkiseApp {
     /// the first diagram shown) and the Diagrams preference (spec 01 §4.6, default off).
     diagram_renderer: Option<Arc<crate::diagram::DiagramRenderer>>,
     diagrams: bool,
-    text_backend: crate::text_paint::TextBackend,
-    /// The parley shaper and glyph atlas (only with [`crate::TextBackend::Parley`]; created
-    /// with the first font definitions).
-    parley: Option<crate::text_paint::ParleyText>,
+    /// Document text: the parley shaper and glyph atlas (bundled fonts until the first font
+    /// definitions are installed).
+    parley: crate::text_paint::ParleyText,
     banner: Option<Banner>,
     title: String,
     pending_open: Vec<PathBuf>,
@@ -638,7 +633,6 @@ impl MarkiseApp {
         let web_helpers = opts.web_helpers.clone();
         let mut themes = ThemeManager::new(opts.config, opts.system_fonts);
         themes.set_watch(opts.watch);
-        themes.set_parley_fonts(opts.text_backend == crate::text_paint::TextBackend::Parley);
         let diagrams = themes.diagrams();
         let mut vault = vault::VaultState::new(opts.parse.wikilinks);
         vault.highlight_allowed = opts.parse.highlight;
@@ -708,8 +702,7 @@ impl MarkiseApp {
             highlight_code: opts.highlight_code,
             diagram_renderer: None,
             diagrams,
-            text_backend: opts.text_backend,
-            parley: None,
+            parley: crate::text_paint::ParleyText::bundled(),
             banner: None,
             title: String::new(),
             pending_open: opts.open,
@@ -774,9 +767,20 @@ impl MarkiseApp {
         self.doc.as_ref().map(|d| d.viewer.model())
     }
 
-    /// Counters of the parley glyph atlas (only with [`crate::TextBackend::Parley`]).
-    pub fn glyph_atlas_stats(&self) -> Option<crate::text_paint::AtlasStats> {
-        self.parley.as_ref().map(|p| p.atlas.stats())
+    /// The theme's generated content (heading prefixes, quote marks) the document fonts cannot
+    /// draw: `(selector, text)` pairs, skipped when laying out.
+    pub fn undrawable_generated(&mut self) -> Vec<(String, String)> {
+        markise_layout::block::undrawable_generated(&self.theme, &mut self.parley.shaper)
+    }
+
+    /// Pixels per point the document text is shaped and rasterised for (diagnostics, tests).
+    pub fn document_text_scale(&self) -> f32 {
+        self.parley.shaper.scale()
+    }
+
+    /// Counters of the document text's glyph atlas.
+    pub fn glyph_atlas_stats(&self) -> crate::text_paint::AtlasStats {
+        self.parley.atlas.stats()
     }
 
     /// The text of the document the preview shows (the model's document).
@@ -2335,21 +2339,16 @@ impl MarkiseApp {
         }
     }
 
-    /// Hands font definitions to egui (and, with the theme's fonts, to the parley backend when it
-    /// is selected).
+    /// Hands font definitions to egui (window chrome) and, with the theme's fonts, to the
+    /// document text's parley shaper.
     fn install_fonts(
         &mut self,
         ctx: &Context,
         defs: egui::FontDefinitions,
         plan: &markise_layout::text::ParleyFontPlan,
     ) {
-        if self.text_backend == crate::text_paint::TextBackend::Parley {
-            let mono = self.themes.monocolor_emoji();
-            match &mut self.parley {
-                Some(p) => p.set_fonts(&defs, plan, mono),
-                None => self.parley = Some(crate::text_paint::ParleyText::new(&defs, plan, mono)),
-            }
-        }
+        let mono = self.themes.monocolor_emoji();
+        self.parley.set_fonts(&defs, plan, mono);
         ctx.set_fonts(defs);
     }
 
@@ -2839,19 +2838,19 @@ impl MarkiseApp {
                 return false;
             }
             let vh = d.source_ui.rect().map_or(600.0, |r| r.height());
-            let r = crate::viewer::with_shaper(ctx, self.parley.as_mut(), |sh| {
-                d.viewer.ed.source_execute(id, &markise_doc::Params::new(), sh, vh)
-            });
-            let ok = r.is_ok();
+            let sh = &mut self.parley.shaper;
+            let ok = d
+                .viewer
+                .ed
+                .source_execute(id, &markise_doc::Params::new(), sh, vh)
+                .is_ok();
             if ok {
-                crate::viewer::with_shaper(ctx, self.parley.as_mut(), |sh| {
-                    d.viewer.ed.source_scroll_to_caret(vh, sh)
-                });
+                d.viewer.ed.source_scroll_to_caret(vh, sh);
             }
             return ok;
         }
         d.viewer
-            .run(ctx, self.parley.as_mut(), id, &markise_doc::Params::new())
+            .run(ctx, &mut self.parley, id, &markise_doc::Params::new())
             .is_ok()
     }
 
@@ -2907,7 +2906,7 @@ impl MarkiseApp {
         let import_error = self.themes.import_error().map(str::to_string);
         let theme_name = self.theme.name.clone();
         let theme = &self.theme;
-        let skipped_content = ctx.fonts_mut(|f| markise_layout::block::undrawable_generated(theme, f));
+        let skipped_content = markise_layout::block::undrawable_generated(theme, &mut self.parley.shaper);
         let open = crate::dialog::window(
             ctx,
             "markise-theme-report",
@@ -3310,7 +3309,7 @@ impl MarkiseApp {
                     let prefs = self.themes.source_prefs();
                     let out = d
                         .source_ui
-                        .show(ui, &mut d.viewer, &t, self.parley.as_mut(), &prefs, true);
+                        .show(ui, &mut d.viewer, &t, &mut self.parley, &prefs, true);
                     if let Some(ms) = out.input_ms {
                         self.source_input_ms.push(ms);
                         self.timing.log(&format!("keystroke handle+layout+paint={ms:.2}ms (source)"));
@@ -3331,7 +3330,7 @@ impl MarkiseApp {
                     Some(d) => {
                         d.viewer.set_font_generation(self.font_gen);
                         let gutter = d.viewer.comment_gutter();
-                        let mut out = d.viewer.show(ui, &mut self.images, &t, self.parley.as_mut(), true);
+                        let mut out = d.viewer.show(ui, &mut self.images, &t, &mut self.parley, true);
                         self.full_view_request = out.open_view.take();
                         self.block_form.request(out.open_block_form.take());
                         self.block_form.request_switch(out.switch_block_view.take());
@@ -3440,7 +3439,7 @@ impl MarkiseApp {
                 split,
                 images: &mut self.images,
                 theme: t,
-                parley: self.parley.as_mut(),
+                parley: &mut self.parley,
                 prefs: &prefs,
                 editable: true,
                 top_reserve: if show_toolbar && !at_bottom {

@@ -58,8 +58,7 @@ pub fn editor(text: String) -> EditorView {
 
 /// The document's height once every part of it has been laid out.
 fn measured_total(ed: &mut EditorView) -> f64 {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(2.0);
+    let mut f = testing::parley_at(2.0);
     ed.view.scroll_to_y(0.0);
     loop {
         ed.view.frame(VH, 0.0, &mut f, &NoImages);
@@ -85,8 +84,7 @@ fn a_page_in_a_document_in_practice_is_estimated_as_what_it_shows() {
 }
 
 fn frame(ed: &mut EditorView) {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(2.0);
+    let mut f = testing::parley_at(2.0);
     ed.view.frame(VH, VH * 0.5, &mut f, &NoImages);
 }
 
@@ -226,8 +224,7 @@ fn markdown_nested_under_an_answer_shows_and_is_no_answer() {
 
     // shown natively, and in Practice it shows as it is; pressing it selects nothing
     let shown = |ed: &mut EditorView| {
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = testing::parley_at(2.0);
         let mut out = String::new();
         for s in ed.view.frame(VH, 0.0, &mut f, &NoImages) {
             for p in &s.layout.prims {

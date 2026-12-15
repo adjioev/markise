@@ -42,17 +42,13 @@ fn sections(c: &mut Criterion) {
     let doc = std::sync::Arc::new(markise_md::parse(&with));
     g.bench_function("section-at", |b| b.iter(|| doc.section_at(at).index));
     let shown = testing::Shown::new(doc.clone());
-    let mut fonts = testing::fonts();
+    let mut sh = testing::parley_at(2.0);
     for on in [false, true] {
         let mut v = shown.view(Theme::light(), 700.0, 2.0);
         v.set_sections(on);
         v.scroll_to_item(shown.model.items.len() / 2);
         g.bench_function(format!("frame-warm-on-{on}"), |b| {
-            b.iter(|| {
-                fonts.begin_pass(testing::text_options(), Default::default());
-                let mut f = fonts.with_pixels_per_point(2.0);
-                v.frame(800.0, 400.0, &mut f, &NoImages).len()
-            })
+            b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
         });
     }
     let mut v = shown.view(Theme::light(), 700.0, 2.0);
@@ -85,14 +81,11 @@ fn bench(c: &mut Criterion) {
         });
         let shown = testing::Shown::new(std::sync::Arc::new(doc));
         let model = shown.model.clone();
-        let mut fonts = testing::fonts();
+        let mut f = testing::parley_at(2.0);
         g.bench_function(format!("first-screen-cold-{name}"), |b| {
             b.iter(|| {
-                // flush epaint's galley cache (twice: it keeps the previous pass) so every
-                // iteration shapes the screen from scratch; glyph rasters stay in the atlas
-                fonts.begin_pass(testing::text_options(), Default::default());
-                fonts.begin_pass(testing::text_options(), Default::default());
-                let mut f = fonts.with_pixels_per_point(2.0);
+                // a fresh view (empty layout cache) shapes the screen from scratch; the
+                // shaper's font data stays loaded
                 let mut v = shown.view(Theme::light(), 700.0, 2.0);
                 v.scroll_to_item(model.items.len() / 2);
                 v.frame(800.0, 400.0, &mut f, &NoImages).len()
@@ -107,8 +100,7 @@ fn bench(c: &mut Criterion) {
         );
         let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&src)));
         let mut v = shown.view(Theme::light(), 700.0, 1.0);
-        let mut fonts = testing::fonts();
-        let mut sh = fonts.with_pixels_per_point(1.0);
+        let mut sh = testing::parley();
         v.frame(800.0, 400.0, &mut sh, &NoImages);
         g.bench_function(format!("collapsed-html-frame-{count}"), |b| {
             b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
@@ -125,8 +117,7 @@ fn bench(c: &mut Criterion) {
         }
         let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&src)));
         let mut v = shown.view(Theme::light(), 700.0, 1.0);
-        let mut fonts = testing::fonts();
-        let mut sh = fonts.with_pixels_per_point(1.0);
+        let mut sh = testing::parley();
         v.frame(800.0, 400.0, &mut sh, &NoImages);
         g.bench_function(format!("closed-callouts-frame-{count}"), |b| {
             b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
@@ -134,9 +125,9 @@ fn bench(c: &mut Criterion) {
         g.bench_function(format!("callout-toggle-{count}"), |b| b.iter(|| v.toggle_expanded(0)));
     }
     {
-        use epaint::text::{FontData, FontDefinitions, Fonts};
+        use epaint::text::{FontData, FontDefinitions};
         use markise_layout::block::{FontSet, RoleFaces, register_families};
-        use markise_layout::{FontRole, StyledText, TextShaper, TextStyle};
+        use markise_layout::{FontRole, ParleyShaper, StyledText, TextShaper, TextStyle};
         use markise_text::testing::TestFont;
         let primary = TestFont::new("Latin").with_range(' ', '~', 300);
         let fallback = TestFont::new("Bilingual")
@@ -162,31 +153,25 @@ fn bench(c: &mut Criterion) {
                 ..Default::default()
             },
         );
-        let mut fonts = Fonts::new(testing::text_options(), defs);
+        let mut sh = ParleyShaper::from_font_definitions(&defs);
         let sample = "React получает props и обновляет DOM после commit. ".repeat(20);
         let mut sequence = 0u32;
         g.bench_function("mixed-script-edit-shape", |b| {
             b.iter(|| {
                 sequence = sequence.wrapping_add(1);
-                fonts.begin_pass(testing::text_options(), Default::default());
                 let job = StyledText::single(
                     format!("{sample}{sequence}"),
                     TextStyle::new(16.0, 24.0, FontRole::Body, epaint::Color32::BLACK),
                 );
-                fonts.with_pixels_per_point(1.0).shape(&job, Some(700.0)).size()
+                sh.shape(&job, Some(700.0)).size()
             })
         });
     }
     math_first_screen(&mut g);
     // diagram label metrics (ADR 0009 §4): measured on the UI thread once per theme/font change
-    let mut fonts = testing::fonts();
-    g.bench_function("diagram-label-metrics-cold", |b| {
-        b.iter(|| {
-            fonts.begin_pass(testing::text_options(), Default::default());
-            fonts.begin_pass(testing::text_options(), Default::default());
-            let mut f = fonts.with_pixels_per_point(2.0);
-            markise_layout::block::label_metrics(&mut f)
-        })
+    let mut f = testing::parley_at(2.0);
+    g.bench_function("diagram-label-metrics", |b| {
+        b.iter(|| markise_layout::block::label_metrics(&mut f))
     });
     g.finish();
 }
@@ -246,11 +231,10 @@ impl Images for RealMath {
 fn math_first_screen(g: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
     let text = markise_corpus::generate_profile(1 << 20, 42, markise_corpus::Profile::Math, false);
     let shown = testing::Shown::new(std::sync::Arc::new(markise_md::parse(&text)));
-    let mut fonts = testing::fonts();
+    let mut f = testing::parley_at(2.0);
     // one-off: cold renderer, first screen until all formulas are drawn
     {
         let svc = RealMath(markise_blocks::math::MathService::new(std::sync::Arc::new(|| {})).unwrap());
-        let mut f = fonts.with_pixels_per_point(2.0);
         let t = Instant::now();
         let mut v = shown.view(Theme::light(), 700.0, 2.0);
         v.frame(800.0, 400.0, &mut f, &svc);
@@ -268,9 +252,6 @@ fn math_first_screen(g: &mut criterion::BenchmarkGroup<'_, criterion::measuremen
     }
     g.bench_function("first-screen-cold-math-1mb", |b| {
         b.iter(|| {
-            fonts.begin_pass(testing::text_options(), Default::default());
-            fonts.begin_pass(testing::text_options(), Default::default());
-            let mut f = fonts.with_pixels_per_point(2.0);
             let mut v = shown.view(Theme::light(), 700.0, 2.0);
             v.frame(800.0, 400.0, &mut f, &NoImages).len()
         })

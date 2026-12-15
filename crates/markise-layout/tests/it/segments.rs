@@ -67,8 +67,7 @@ proptest! {
             _ => format!("| h | i |\n|---|--:|\n| {} | z |\n", body.replace('\n', " ")),
         };
         check_cover(&src);
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut v = model(&src).view(Theme::light(), 500.0, 1.0);
         v.frame(600.0, 300.0, &mut f, &NoImages);
     }
@@ -79,8 +78,7 @@ fn huge_table_cell_is_capped_item7() {
     let cell = "word ".repeat(400_000); // 2 MB in one cell
     let src = format!("| a | b |\n|---|---|\n| {cell} | x |\n| small | y |\n");
     let m = model(&src);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = m.view(Theme::light(), 600.0, 1.0);
     for i in 0..m.items.len() {
         let l = v.layout(i, &mut f, &NoImages);

@@ -5,7 +5,7 @@
 //! plus the items holding the selection ends: one node per item (paragraph, heading with its
 //! level, list item, quote, code, table with rows and cells), link nodes inside them, and one
 //! text run per visual line from [`ItemAccess`] (character lengths, positions, widths, word
-//! starts and bounds from the `TextBlock` geometry, the same on both shapers). The surface node
+//! starts and bounds from the `TextBlock` geometry). The surface node
 //! carries the caret and selection as its text selection, is a multi-line text input when the
 //! document is editable (a document otherwise) and takes `SetTextSelection`, `ScrollUp` and
 //! `ScrollDown`; text nodes take `ScrollIntoView`. Node ids derive from the item's source
@@ -109,17 +109,16 @@ impl DocViewer {
     /// Returns `true` when the selection changed.
     pub(super) fn access_actions(
         &mut self,
-        ui: &Ui,
         requests: &[ActionRequest],
         vh: f32,
-        parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         images: &dyn Images,
     ) -> bool {
         if requests.is_empty() {
             return false;
         }
         let mut moved = false;
-        with_shaper(ui.ctx(), parley, |sh| {
+        with_shaper(parley, |sh| {
             for r in requests {
                 match (r.action, &r.data) {
                     (Action::SetTextSelection, Some(ActionData::SetTextSelection(sel))) => {
@@ -183,7 +182,7 @@ impl DocViewer {
         &mut self,
         ui: &mut Ui,
         f: &AccessFrame<'_>,
-        parley: Option<&mut ParleyText>,
+        parley: &mut ParleyText,
         images: &dyn Images,
     ) {
         let ctx = ui.ctx().clone();
@@ -192,7 +191,7 @@ impl DocViewer {
             self.access.exposed.clear();
             return;
         }
-        let items = with_shaper(&ctx, parley, |sh| self.exposed_items(f, sh, images));
+        let items = with_shaper(parley, |sh| self.exposed_items(f, sh, images));
         self.access.exposed = self.describe(f, items);
         if let Some(sel) = self.access_selection() {
             ctx.accesskit_node_builder(f.id, |n| n.set_text_selection(sel));

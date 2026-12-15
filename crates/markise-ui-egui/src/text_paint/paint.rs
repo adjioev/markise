@@ -5,8 +5,8 @@
 //! (`apps/markise-wasm-smoke`, ADR 0005 T6) compiles these three files unchanged for the browser,
 //! where this crate does not build.
 
-use egui::{Color32, Mesh, Pos2, Rect, Shape, TextureId, pos2};
-use markise_layout::text::ParleyBlock;
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, TextureId, pos2, vec2};
+use markise_layout::text::{Decoration, ParleyBlock};
 
 use super::atlas::{Entry, GlyphAtlas, PAGE_SIZE};
 use super::raster::RasterLook;
@@ -74,8 +74,28 @@ fn page_meshes(quads: &[Quad], textures: &[Option<TextureId>], ppp: f32) -> Vec<
     meshes.into_iter().flatten().collect()
 }
 
-/// Paints `block` with its anchor at `origin` (points) through `atlas`.
+/// Paints `block` with its anchor at `origin` (points) through `atlas`: run backgrounds, then
+/// glyphs, then underlines and strikethroughs.
 pub fn paint_block(
+    atlas: &mut GlyphAtlas,
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    block: &ParleyBlock,
+    origin: Pos2,
+    monocolor_emoji: bool,
+) {
+    paint_backgrounds(painter, block, origin);
+    paint_foreground(atlas, ctx, painter, block, origin, monocolor_emoji);
+}
+
+/// Only the run backgrounds of `block` (inline code and mark tokens): for a caller that paints
+/// highlights (selection, find matches) between them and the glyphs.
+pub fn paint_backgrounds(painter: &egui::Painter, block: &ParleyBlock, origin: Pos2) {
+    paint_decorations(painter, block.decorations(), snapped(block, origin), true);
+}
+
+/// The glyphs of `block`, then its underlines and strikethroughs (no backgrounds).
+pub fn paint_foreground(
     atlas: &mut GlyphAtlas,
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -89,8 +109,39 @@ pub fn paint_block(
     let ppp = block.scale();
     let (ox, oy) = ((origin.x * ppp).round(), (origin.y * ppp).round());
     let quads = block_quads(atlas, block, ox, oy);
+    let anchor = pos2(ox / ppp, oy / ppp);
     let textures = atlas.upload(ctx);
     for mesh in page_meshes(&quads, &textures, ppp) {
         painter.add(Shape::mesh(mesh));
+    }
+    paint_decorations(painter, block.decorations(), anchor, false);
+}
+
+/// `origin` on the device pixel grid of `block`'s scale (points).
+fn snapped(block: &ParleyBlock, origin: Pos2) -> Pos2 {
+    let ppp = block.scale();
+    // as `paint_foreground` places the glyphs
+    pos2((origin.x * ppp).round() / ppp, (origin.y * ppp).round() / ppp)
+}
+
+/// The backgrounds (`fills`) or the lines of a block's run decorations, anchored at `anchor`.
+fn paint_decorations(painter: &egui::Painter, decorations: &[Decoration], anchor: Pos2, fills: bool) {
+    let off = anchor.to_vec2();
+    for d in decorations.iter().filter(|d| d.is_fill() == fills) {
+        match *d {
+            Decoration::Fill { rect, color } => {
+                painter.rect_filled(rect.translate(off), 0.0, color);
+            }
+            Decoration::Line {
+                x0,
+                x1,
+                y,
+                width,
+                color,
+            } => {
+                let (a, b) = (anchor + vec2(x0, y), anchor + vec2(x1, y));
+                painter.line_segment([a, b], Stroke::new(width, color));
+            }
+        }
     }
 }

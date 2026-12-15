@@ -209,14 +209,12 @@ fn view_of(text: &str, on: bool) -> View {
 }
 
 fn lay_out(v: &mut View, i: usize) -> Arc<markise_layout::BlockLayout> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.layout(i, &mut f, &NoImages)
 }
 
 fn frame(v: &mut View) {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.frame(2000.0, 0.0, &mut f, &NoImages);
 }
 
@@ -366,8 +364,7 @@ fn a_rule_in_a_metadata_block_hides_with_the_rest_and_a_click_stays_out() {
     let (open, close) = (s.find(":::section").unwrap(), s.rfind(":::").unwrap() + 3);
     let l = lay_out(&mut v, opener);
     let plaque = l.plaque.unwrap();
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut g = Geometry {
         view: &mut v,
         shaper: &mut f,
@@ -535,8 +532,7 @@ fn a_boundary_is_as_tall_as_it_is_estimated_however_it_looks() {
 #[test]
 fn a_frame_is_one_shape_per_section_with_a_gap_between() {
     let mut v = styled(THREE, &FRAMED, Paging::Full);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let shown = v.frame(4000.0, 0.0, &mut f, &NoImages);
     let runs = merged_bands(
         shown
@@ -572,8 +568,7 @@ fn with_no_frame_there_are_no_bands_and_a_first_section_with_nothing_has_no_fram
         },
         Paging::Full,
     );
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     assert!(
         v.frame(4000.0, 0.0, &mut f, &NoImages)
             .iter()
@@ -613,8 +608,7 @@ fn a_page_estimate_counts_what_boundaries_add() {
     ] {
         let paged = styled(&text, &how, Paging::Paged { tops: 8 });
         let mut full = styled(&text, &how, Paging::Full);
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         full.frame(100.0, 0.0, &mut f, &NoImages);
         // with what stands around items: the column's padding, the first section's number
         let whole: f32 = (0..full.len())
@@ -700,8 +694,7 @@ fn scrolled_into_a_long_section_nothing_shows_of_its_ends() {
     text.push_str("---\n\nLast.\n");
     for paging in [Paging::Full, Paging::Paged { tops: 8 }] {
         let mut v = styled(&text, &FRAMED, paging);
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         v.frame(600.0, 0.0, &mut f, &NoImages);
         let middle = text.find("Paragraph number 100 ").unwrap();
         v.ensure_offset(middle);
@@ -992,8 +985,7 @@ fn a_point_in_the_first_numbers_room_is_in_its_item() {
     let room = v.room_above(first);
     assert!(room > 0.0);
     assert_eq!(v.room_above(item_of(&v, "# Title")), 0.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut g = Geometry {
         view: &mut v,
         shaper: &mut f,

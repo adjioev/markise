@@ -65,6 +65,9 @@ pub struct View {
     /// Entries of `image_layouts` (pruned against the cache when it outgrows it).
     image_keys: usize,
     font_gen: u64,
+    /// [`TextShaper::generation`] of the shaper of the last layout: part of every cache key, so
+    /// height lookups without a shaper (model changes, reloads) find the layouts it made.
+    shaper_gen: u64,
     pub cache: LayoutCache,
     /// Items laid out (cache misses) during the last [`View::frame`] call.
     pub laid_out: Vec<usize>,
@@ -130,6 +133,7 @@ impl View {
             image_layouts: Default::default(),
             image_keys: 0,
             font_gen: 0,
+            shaper_gen: 0,
             cache: LayoutCache::default(),
             laid_out: Vec::new(),
             last_visible: Vec::new(),
@@ -1274,7 +1278,9 @@ impl View {
             item_hash: it.hash,
             ctx_hash: images ^ code_ident ^ diagram ^ self.references_fingerprint(i, it),
             width_q: (self.width * 4.0) as u32,
-            theme: self.theme_fp ^ self.font_gen.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            theme: self.theme_fp
+                ^ self.font_gen.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ self.shaper_gen.wrapping_mul(0xc2b2_ae3d_27d4_eb4f),
             ppp_q: (self.ppp * 100.0).round() as u32,
             extra,
         }
@@ -1339,6 +1345,7 @@ impl View {
 
     /// Layout of item `i` (cached or computed now).
     pub fn layout(&mut self, i: usize, shaper: &mut dyn TextShaper, images: &dyn Images) -> Arc<BlockLayout> {
+        self.shaper_gen = shaper.generation();
         if self.model.is_page(i) {
             // a placeholder is never shown (the view materializes it first); hit testing next
             // to items without caret stops may still ask
@@ -1383,9 +1390,7 @@ impl View {
             }
             Some(st)
         });
-        let mut key = self.key_with(i, ready, dstate.as_ref().map(DiagramState::tag));
-        // the backend's own generation (0 for epaint: keys unchanged)
-        key.theme ^= shaper.generation().wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+        let key = self.key_with(i, ready, dstate.as_ref().map(DiagramState::tag));
         let l = match self.cache.get(&key) {
             Some(l) => l,
             None => {
@@ -1538,6 +1543,7 @@ impl View {
         images: &dyn Images,
     ) -> Vec<Visible> {
         self.cache.tick();
+        self.shaper_gen = shaper.generation();
         self.laid_out.clear();
         if self.model.is_paged() {
             self.paging.last_vh = viewport_h;

@@ -1171,6 +1171,36 @@ fn script_fallback_tables_are_well_formed_t6() {
     }
 }
 
+/// PR #282 owner report: Korean and Georgian were boxes on macOS. Every table has rows for
+/// them, and the coverage samples (fallback beyond the tables) are well formed: at most 64,
+/// each script once, known to fontique, letters only.
+#[test]
+fn tables_cover_hangul_and_georgian_and_samples_are_well_formed_t9() {
+    use markise_text::script_fallback::{SCRIPT_SAMPLES, all_tables};
+    use parley::fontique::{Script, ScriptExt};
+    for (platform, table) in all_tables() {
+        for code in [b"Hang", b"Geor", b"Armn"] {
+            assert!(
+                table.iter().any(|r| &r.script == code),
+                "{platform}: {}",
+                std::str::from_utf8(code).unwrap()
+            );
+        }
+    }
+    assert!(SCRIPT_SAMPLES.len() <= 64);
+    let mut seen = Vec::new();
+    for (code, sample) in SCRIPT_SAMPLES {
+        let name = std::str::from_utf8(code).unwrap();
+        assert!(!seen.contains(code), "{name} twice");
+        seen.push(*code);
+        assert!(Script::from_bytes(*code).sample().is_some(), "{name}");
+        assert!(
+            !sample.is_empty() && sample.chars().all(char::is_alphabetic),
+            "{name}: {sample:?}"
+        );
+    }
+}
+
 /// Linux/FreeBSD without fontconfig: discovery reads the font folders itself; generic families
 /// and script fallbacks come from the tables (ADR 0005 §4.6, T6).
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]
@@ -1378,5 +1408,25 @@ fn fallback_budget_leaves_characters_for_later_layouts_t6_r2() {
     for (i, &c) in symbols.iter().enumerate() {
         let want = 6.0 + i as f32;
         assert_eq!(advances_of(&mut eng, &c.to_string(), "sans-serif"), [want], "{c:?}");
+    }
+}
+
+/// ADR 0005 T9: a word wider than the line breaks inside (CSS `overflow-wrap: break-word`),
+/// so a long URL or code span stays in a narrow column; text ranges stay in bounds.
+#[test]
+fn a_word_wider_than_the_line_breaks_inside_t9() {
+    let f = TestFont::new("W").with_range(' ', '~', 500);
+    let (mut eng, _) = engine_with(vec![FaceRule::new("W", vec![bytes(&f)])]);
+    // 40 characters of 5 units: 200 units, in a 60-unit line
+    let word = "abcdefghij".repeat(4);
+    let l = eng.layout(&StyledText::plain(word.as_str(), style("W")), Some(60.0), 1.0);
+    let lines = l.lines();
+    assert!(lines.len() >= 4, "{} lines", lines.len());
+    for li in &lines {
+        assert!(li.advance <= 60.0 + 0.01, "{li:?}");
+        assert!(
+            li.text_range.0 <= li.text_range.1 && li.text_range.1 <= word.len(),
+            "{li:?}"
+        );
     }
 }

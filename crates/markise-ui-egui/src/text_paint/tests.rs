@@ -334,3 +334,34 @@ fn an_undrawable_colour_glyph_falls_back_to_its_outline_t5() {
         .expect("the outline");
     assert!(!b.color && alpha_ink(&b) > 0);
 }
+
+/// ADR 0005 T9: a block's run background goes under its glyphs and its underline over them
+/// (Source mode tokens and IME preedits rely on these since the epaint path is gone).
+#[test]
+fn run_decorations_are_painted_around_the_glyph_meshes_t9() {
+    use markise_layout::{FontRole, StyledText, TextShaper, TextStyle};
+    let mut sh = markise_layout::testing::parley();
+    let mut st = TextStyle::new(16.0, 24.0, FontRole::Mono, egui::Color32::BLACK);
+    st.background = egui::Color32::YELLOW;
+    st.underline = true;
+    let block = sh.shape(&StyledText::single("marked", st), None);
+    let block = markise_layout::testing::parley_block(block.as_ref());
+    let ctx = egui::Context::default();
+    let mut atlas = GlyphAtlas::default();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        let painter = ui.painter().clone();
+        super::paint_block(&mut atlas, ui.ctx(), &painter, block, egui::pos2(10.0, 10.0), false);
+    });
+    out.textures_delta.clear(); // headless: no renderer
+    let kinds: Vec<&str> = out
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.fill == egui::Color32::YELLOW => Some("fill"),
+            egui::Shape::Mesh(_) => Some("glyphs"),
+            egui::Shape::LineSegment { .. } => Some("line"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["fill", "glyphs", "line"], "{kinds:?}");
+}

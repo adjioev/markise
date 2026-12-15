@@ -58,7 +58,7 @@ fn whole(text: &str, paging: Paging) -> (Arc<dyn FormatDoc>, Arc<DocModel>) {
 /// The items on screen after a frame: (source start, y).
 fn on_screen(t: &mut T) -> Vec<(usize, f32)> {
     t.ed.refresh_focus();
-    let mut f = t.fonts.with_pixels_per_point(1.0);
+    let mut f = &mut t.fonts;
     let vis = t.ed.view.frame(400.0, 0.0, &mut f, &NoImages);
     vis.iter().map(|v| (t.ed.view.model().item_start(v.idx), v.y)).collect()
 }

@@ -205,8 +205,8 @@ pub enum FontSource {
 }
 
 /// One `@font-face` rule (spec 03 §1.5). Loading the faces into the UI's font system is the UI
-/// layer's job: the parley text path matches them per CSS Fonts 4 (ADR 0005 §4.1, C3); the
-/// epaint path uses only their `local()` names.
+/// layer's job: the document text (parley) matches them per CSS Fonts 4 (ADR 0005 §4.1, C3);
+/// window chrome (egui) uses only their `local()` names.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontFace {
     pub family: String,

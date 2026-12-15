@@ -10,8 +10,8 @@ use std::borrow::Cow;
 use parley::setting::Tag;
 use parley::{
     Affinity as PAffinity, Cursor, FontFamily, FontFeature, FontFeatures, FontStyle, FontVariation, FontVariations,
-    FontWeight, FontWidth, InlineBox, InlineBoxKind, Layout, LayoutContext, LineHeight, PositionedLayoutItem,
-    Selection, StyleProperty, VerticalAlign,
+    FontWeight, FontWidth, InlineBox, InlineBoxKind, Layout, LayoutContext, LineHeight, OverflowWrap,
+    PositionedLayoutItem, Selection, StyleProperty, VerticalAlign,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -179,6 +179,12 @@ pub struct GlyphRun {
     pub glyphs: Vec<Glyph>,
 }
 
+/// A line's text range; a line that holds only an inline box (no text cluster) gets an empty
+/// range where the previous line ended (parley reports `usize::MAX..0` for it).
+fn line_range(r: Range<usize>, prev_end: usize) -> Range<usize> {
+    if r.start > r.end { prev_end..prev_end } else { r }
+}
+
 /// Shaping engine: fonts plus parley's reusable layout context.
 pub struct TextEngine {
     pub fonts: FontStore,
@@ -226,8 +232,8 @@ fn face_slope(s: FaceSlope) -> FontStyle {
     }
 }
 
-/// A tab advances this many spaces of its font, as on the epaint path (egui's
-/// `FontTweak::tab_size`; ADR 0005 T5), not to a tab stop.
+/// A tab advances this many spaces of its font, like egui's `FontTweak::tab_size` (ADR 0005
+/// T5), not to a tab stop.
 pub const TAB_SPACES: f32 = 4.0;
 
 /// The letter spacing of one tab (layout units): its style's spacing plus the widening.
@@ -324,6 +330,11 @@ impl TextEngine {
                     StyleProperty::Brush(StyleBrush(id)),
                     StyleProperty::Underline(style.underline),
                     StyleProperty::Strikethrough(style.strikethrough),
+                    StyleProperty::OverflowWrap(if style.break_words {
+                        OverflowWrap::BreakWord
+                    } else {
+                        OverflowWrap::Normal
+                    }),
                     StyleProperty::LetterSpacing(style.letter_spacing),
                     StyleProperty::WordSpacing(style.word_spacing),
                     StyleProperty::LineHeight(match style.line_height {
@@ -379,6 +390,10 @@ impl TextEngine {
         if let Some(s0) = text.styles.first() {
             b.push_default(StyleProperty::FontSize(s0.size));
         }
+        // a word wider than the line breaks inside (CSS `overflow-wrap: break-word`) instead of
+        // overflowing a narrow column (long URLs, code spans, table cells); runs may opt out
+        // (`TextStyle::break_words`)
+        b.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
         match text.base_dir {
             BaseDir::Auto => {}
             BaseDir::Ltr => b.set_base_direction(parley::BaseDirection::Ltr),
@@ -491,11 +506,13 @@ impl TextLayout {
     }
 
     pub fn lines(&self) -> Vec<LineInfo> {
+        let mut prev_end = 0;
         self.layout
             .lines()
             .map(|l| {
                 let m = l.metrics();
-                let r = l.text_range();
+                let r = line_range(l.text_range(), prev_end);
+                prev_end = r.end;
                 LineInfo {
                     text_range: (r.start, r.end),
                     top: m.block_min_coord,
@@ -550,8 +567,15 @@ impl TextLayout {
     /// hard line breaks are omitted. Ligature components share the ligature's advance evenly
     /// (parley's rule). Input for justification and decoration geometry.
     pub fn clusters(&self) -> Vec<ClusterInfo> {
+        self.line_clusters(0..self.layout.len())
+    }
+
+    /// [`TextLayout::clusters`] of the lines in `lines` only (decorations of a short range in a
+    /// long block need not walk every line).
+    pub fn line_clusters(&self, lines: Range<usize>) -> Vec<ClusterInfo> {
         let mut out = Vec::new();
-        for (li, line) in self.layout.lines().enumerate() {
+        let n = lines.end.saturating_sub(lines.start);
+        for (li, line) in self.layout.lines().enumerate().skip(lines.start).take(n) {
             let mut current: Option<(Range<usize>, std::iter::Peekable<_>)> = None;
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(gr) = item else {
