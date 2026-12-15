@@ -258,11 +258,43 @@ struct Inl {
     mono: bool,
     strike: bool,
     underline: bool,
-    sup: bool,
-    sub: bool,
+    script: Script,
     color: Option<Rgba>,
     bg: Option<Rgba>,
     link: Option<usize>,
+}
+
+/// Size and baseline of nested subscripts and superscripts, relative to the text around the
+/// outermost one. Each level is placed and sized relative to its parent, as in the editor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Script {
+    scale: f32,
+    /// Baseline offset, positive down.
+    shift: f32,
+}
+
+impl Default for Script {
+    fn default() -> Self {
+        Script { scale: 1.0, shift: 0.0 }
+    }
+}
+
+impl Script {
+    fn raised(self) -> Self {
+        self.nested(-1.0 / 3.0)
+    }
+
+    fn lowered(self) -> Self {
+        self.nested(1.0 / 5.0)
+    }
+
+    /// A script moved by `shift` of its parent's size.
+    fn nested(self, shift: f32) -> Self {
+        Script {
+            scale: self.scale * SCRIPT_SCALE,
+            shift: self.shift + self.scale * shift,
+        }
+    }
 }
 
 /// Per-style data the text crate does not carry.
@@ -729,9 +761,7 @@ impl Flow<'_> {
         if inl.mono && !ctx.mono {
             size *= self.t.mono_scale;
         }
-        if inl.sup || inl.sub {
-            size *= SCRIPT_SCALE;
-        }
+        size *= inl.script.scale;
         let families = if mono {
             self.mono_fams.clone()
         } else if heading {
@@ -756,13 +786,6 @@ impl Flow<'_> {
         if mono {
             st = st.no_ligatures();
         }
-        let shift = if inl.sup {
-            -ctx.size / 3.0
-        } else if inl.sub {
-            ctx.size / 5.0
-        } else {
-            0.0
-        };
         (
             st,
             StyleMeta {
@@ -770,7 +793,7 @@ impl Flow<'_> {
                 bg: inl.bg,
                 underline: inl.underline,
                 strike: inl.strike,
-                shift,
+                shift: ctx.size * inl.script.shift,
                 link: inl.link,
             },
         )
@@ -875,8 +898,14 @@ impl Flow<'_> {
                     heading,
                     c,
                 ),
-                ExInline::Sub(c) => self.inlines(p, ctx, Inl { sub: true, ..inl }, heading, c),
-                ExInline::Sup(c) => self.inlines(p, ctx, Inl { sup: true, ..inl }, heading, c),
+                ExInline::Sub(c) => {
+                    let script = inl.script.lowered();
+                    self.inlines(p, ctx, Inl { script, ..inl }, heading, c);
+                }
+                ExInline::Sup(c) => {
+                    let script = inl.script.raised();
+                    self.inlines(p, ctx, Inl { script, ..inl }, heading, c);
+                }
                 ExInline::Kbd(c) => self.inlines(
                     p,
                     ctx,
@@ -922,7 +951,7 @@ impl Flow<'_> {
                     let idx = self.link_targets.len();
                     self.link_targets.push(LinkTarget::Anchor(format!("fn-{num}")));
                     let i = Inl {
-                        sup: true,
+                        script: inl.script.raised(),
                         link: Some(idx),
                         color: Some(t.link),
                         ..inl
@@ -2396,11 +2425,10 @@ mod tests {
         assert_eq!(segments(&img("x.png"), None).len(), 1);
     }
 
-    /// Issue #283: scripts and footnote references have one size, the editor's (5/6).
-    #[test]
-    fn scripts_and_footnote_references_are_five_sixths_of_the_text() {
-        let md = markise_md::parse("base a^2^ b~3~ c[^n]\n\n[^n]: Note.\n");
-        let doc = ExDoc::build(&md, &Default::default());
+    /// Size and baseline offset (down) of the run holding `needle` in the first block, in
+    /// units of the size of the run holding "b".
+    fn script_runs(md: &str, needles: &[&str]) -> Vec<(f32, f32)> {
+        let doc = ExDoc::build(&markise_md::parse(md), &Default::default());
         let o = LayoutOptions {
             page_width: 400.0,
             page_height: f32::INFINITY,
@@ -2415,18 +2443,48 @@ mod tests {
         };
         let mut engine = crate::system_engine(std::time::Duration::from_secs(20));
         let laid = layout(&mut engine, &doc, &o, &JobControl::new()).unwrap();
-        let size_of = |needle: &str| {
-            let in_paragraph = laid.pages[0].items.iter().filter_map(|i| match i {
+        let run = |needle: &str| {
+            let in_block = laid.pages[0].items.iter().filter_map(|i| match i {
                 Item::Text(t) if t.text.starts_with("base") => Some(t),
                 _ => None,
             });
-            let mut holding = in_paragraph.filter(|t| t.clusters.iter().any(|c| &t.text[c.clone()] == needle));
-            holding.next().unwrap_or_else(|| panic!("no run with {needle}")).size
+            let mut holding = in_block.filter(|t| t.clusters.iter().any(|c| &t.text[c.clone()] == needle));
+            let t = holding.next().unwrap_or_else(|| panic!("no run with {needle}"));
+            (t.size, t.glyphs[0].y)
         };
-        let script = size_of("b") * 5.0 / 6.0;
-        for needle in ["2", "3", "1"] {
-            let got = size_of(needle);
-            assert!((got - script).abs() < 0.01, "{needle}: {got} vs {script}");
+        let (size, y) = run("b");
+        let relative = |n: &&str| (run(n).0 / size, (run(n).1 - y) / size);
+        needles.iter().map(relative).collect()
+    }
+
+    fn assert_runs(md: &str, needles: &[&str], expected: &[(f32, f32)]) {
+        let got = script_runs(md, needles);
+        for ((n, g), e) in needles.iter().zip(&got).zip(expected) {
+            let close = (g.0 - e.0).abs() < 0.01 && (g.1 - e.1).abs() < 0.01;
+            assert!(close, "{n} in {md:?}: {g:?}, expected {e:?}");
+        }
+    }
+
+    /// Issue #283: scripts and footnote references have one size, the editor's (5/6).
+    #[test]
+    fn scripts_and_footnote_references_are_five_sixths_of_the_text() {
+        let s = 5.0 / 6.0;
+        let up = (s, -1.0 / 3.0);
+        let md = "base a^2^ c~3~ d[^n]\n\n[^n]: Note.\n";
+        assert_runs(md, &["2", "3", "1"], &[up, (s, 0.2), up]);
+    }
+
+    /// Codex round 2 on #284: a nested script is sized and placed relative to its parent, as
+    /// in the editor.
+    #[test]
+    fn nested_scripts_accumulate_size_and_baseline() {
+        let s = 5.0 / 6.0;
+        let (up, down) = (-1.0 / 3.0, 0.2);
+        for block in ["", "# "] {
+            let sup_sub = format!("{block}base x^2~3~^\n");
+            assert_runs(&sup_sub, &["2", "3"], &[(s, up), (s * s, up + s * down)]);
+            let sub_sup = format!("{block}base x~2^3^~\n");
+            assert_runs(&sub_sup, &["2", "3"], &[(s, down), (s * s, down + s * up)]);
         }
     }
 

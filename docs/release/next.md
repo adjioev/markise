@@ -29,7 +29,7 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   `markdown.superscript`) turn each off; switching re-parses the open document and never
   changes the file. Exports (HTML `<sub>`/`<sup>`, PDF, PNG, Pandoc) follow the settings.
 - Subscript and superscript yield to everything else: code, math, links, web addresses,
-  comments and suggestions, strikethrough and emphasis read exactly as without them. Two marks
+  HTML elements, comments and suggestions, strikethrough and emphasis read exactly as without them. Two marks
   in one word do pair up (`x^2+y^2` raises `2+y`); `\^` and `\~` show the character itself.
   In Source Code Mode the marks are dimmed.
 - Footnote references have the same size as superscripts (five sixths of the text, as in a

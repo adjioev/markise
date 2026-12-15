@@ -1,7 +1,7 @@
 //! Subscript and superscript yield to every other inline construct (issue #283): switching them
 //! on only ever wraps plain text, it never changes how the rest of the text reads.
 
-use markise_md::inline::{Inline, InlineContext, InlineKind, parse_inlines};
+use markise_md::inline::{Inline, InlineContext, InlineKind, parse_inlines, plain_text};
 use markise_md::{ParseOptions, Span};
 use proptest::prelude::*;
 
@@ -33,10 +33,16 @@ fn push_text(out: &mut Vec<Inline>, span: Span) {
     });
 }
 
+/// `\^` and escaped whitespace: escapes only with the scripts on.
+fn is_script_escape(source: &str) -> bool {
+    let escaped = source.strip_prefix('\\').and_then(|s| s.chars().next());
+    escaped.is_some_and(|c| c == '^' || (c != '\n' && c.is_whitespace()))
+}
+
 /// `nodes` with every script (and the escapes only scripts know) turned back into plain text.
 fn without_scripts(text: &str, nodes: &[Inline], out: &mut Vec<Inline>) {
     for n in nodes {
-        let script_escape = n.kind == InlineKind::Escape && matches!(n.span.slice(text), "\\^" | "\\ ");
+        let script_escape = n.kind == InlineKind::Escape && is_script_escape(n.span.slice(text));
         match n.kind {
             InlineKind::Sub | InlineKind::Sup => {
                 push_text(out, Span::new(n.span.start, n.span.start + 1));
@@ -161,6 +167,60 @@ fn scripts_never_cross_strike_or_emphasis() {
     assert_eq!(scripts("~~H~2~O~~ **x^2^**"), ["~2~", "^2^"]);
 }
 
+/// Codex round 2 on #284: an inline HTML element is a unit.
+#[test]
+fn scripts_never_cross_an_html_element() {
+    for text in [
+        "Press <kbd>^</kbd>+<kbd>^</kbd>",
+        "<kbd>~</kbd>a~",
+        "~a<kbd>~</kbd>",
+        "~a<b>c~d</b>",
+        "~a*<b>c*~d</b>",
+        "~a</b>c~",
+        "^a<i><b>c</i></b>^",
+    ] {
+        assert_yields(text);
+        assert!(scripts(text).is_empty(), "{text}");
+    }
+    for text in [
+        "x^a<kbd>b</kbd>^",
+        "x^<span class=\"a b\">c</span>^",
+        "x^<I>a</i>^",
+        "x^a<br>b<img src=\"c d\"/>^",
+    ] {
+        assert_eq!(scripts(text), [&text[1..]]);
+    }
+    assert_eq!(scripts("<kbd>x^2^</kbd> H~2~<b>O</b>"), ["^2^", "~2~"]);
+}
+
+/// Codex round 2 on #284 (R4.3.1): any whitespace blocks a script unless it is escaped, at
+/// every level of the content.
+#[test]
+fn only_escaped_whitespace_fits_in_a_script() {
+    for c in [' ', '\t', '\u{a0}', '\u{2009}', '\u{202f}', '\u{3000}'] {
+        for text in [
+            format!("x~a{c}b~"),
+            format!("x~**a{c}b**~"),
+            format!("x~[a{c}b](c)~"),
+            format!("x~`a\\{c}b`~"),
+        ] {
+            assert!(scripts(&text).is_empty(), "{text:?}");
+            assert_yields(&text);
+        }
+        for text in [
+            format!("x~a\\{c}b~"),
+            format!("x~**a\\{c}b**~"),
+            format!("x~***a\\{c}b***~"),
+            format!("x~[a\\{c}b](c)~"),
+        ] {
+            assert_eq!(scripts(&text), [&text[1..]]);
+            assert_yields(&text);
+            let shown = plain_text(&text, &parse(&text, true));
+            assert_eq!(shown, format!("xa{c}b"), "no backslash left: {text:?}");
+        }
+    }
+}
+
 #[test]
 fn script_only_escapes_do_not_change_links() {
     assert_yields(r"https://example.org/\^a [b](c\^d) \^e");
@@ -213,6 +273,9 @@ fn fragment() -> impl Strategy<Value = &'static str> {
         "www.e.org/",
         "![",
         "[^1]",
+        "</b>",
+        "<br>",
+        "\u{a0}",
         "&amp;",
         ":smile:",
         "<b>",
