@@ -745,6 +745,25 @@ mod tests {
         assert!(s.contains("<del>gone</del>"), "{s}");
     }
 
+    /// Codex review on #284: a `~` pair must not swallow the start of a comment and so leak
+    /// its text into an export without comments.
+    #[test]
+    fn scripts_never_leak_a_stripped_comment() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = ExportRequest::new(
+            ExportKind::HtmlPlain,
+            "About ~5{>>~10 internal only<<} people.\n".into(),
+            None,
+            d.path().join("c.html"),
+            Theme::light(),
+        );
+        r.comments = CommentExport::Strip;
+        let done = run_export(&r, &JobControl::new()).unwrap();
+        let s = std::fs::read_to_string(&done.outputs[0]).unwrap();
+        assert!(!s.contains("internal only"), "{s}");
+        assert!(s.contains("About ~5 people."), "{s}");
+    }
+
     #[test]
     fn image_embeds_export_as_images_found_in_the_folder() {
         let d = tempfile::tempdir().unwrap();

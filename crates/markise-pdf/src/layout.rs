@@ -2396,6 +2396,40 @@ mod tests {
         assert_eq!(segments(&img("x.png"), None).len(), 1);
     }
 
+    /// Issue #283: scripts and footnote references have one size, the editor's (5/6).
+    #[test]
+    fn scripts_and_footnote_references_are_five_sixths_of_the_text() {
+        let md = markise_md::parse("base a^2^ b~3~ c[^n]\n\n[^n]: Note.\n");
+        let doc = ExDoc::build(&md, &Default::default());
+        let o = LayoutOptions {
+            page_width: 400.0,
+            page_height: f32::INFINITY,
+            margins: [10.0; 4],
+            unit: 1.0,
+            theme: Theme::light(),
+            base_dir: None,
+            break_before_h1: false,
+            header: None,
+            footer: None,
+            vars: Vars::new(),
+        };
+        let mut engine = crate::system_engine(std::time::Duration::from_secs(20));
+        let laid = layout(&mut engine, &doc, &o, &JobControl::new()).unwrap();
+        let size_of = |needle: &str| {
+            let in_paragraph = laid.pages[0].items.iter().filter_map(|i| match i {
+                Item::Text(t) if t.text.starts_with("base") => Some(t),
+                _ => None,
+            });
+            let mut holding = in_paragraph.filter(|t| t.clusters.iter().any(|c| &t.text[c.clone()] == needle));
+            holding.next().unwrap_or_else(|| panic!("no run with {needle}")).size
+        };
+        let script = size_of("b") * 5.0 / 6.0;
+        for needle in ["2", "3", "1"] {
+            let got = size_of(needle);
+            assert!((got - script).abs() < 0.01, "{needle}: {got} vs {script}");
+        }
+    }
+
     // self-review (Codex round 9): images of one export share a memory budget.
     #[test]
     fn image_memory_budget_applies_across_images() {

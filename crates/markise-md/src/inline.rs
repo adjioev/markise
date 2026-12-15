@@ -143,7 +143,8 @@ pub fn normalize_label(s: &str) -> String {
     out
 }
 
-/// Characters that may be backslash-escaped (R4.1.1).
+/// Characters that may be backslash-escaped (R4.1.1). `\^` is not among them: it matters only
+/// to superscripts, which are found after the other constructs (`crate::scripts`).
 pub fn is_escapable(c: u8, opts: &ParseOptions) -> bool {
     matches!(
         c,
@@ -171,8 +172,7 @@ pub fn is_escapable(c: u8, opts: &ParseOptions) -> bool {
             | b'"'
             | b'\''
             | b'&'
-    ) || (c == b'^' && opts.superscript)
-        || (c == b'=' && opts.highlight)
+    ) || (c == b'=' && opts.highlight)
 }
 
 /// Removes backslash escapes of ASCII punctuation (used for link destinations/titles).
@@ -252,7 +252,6 @@ struct P<'a> {
     delims: Vec<Delim>,
     delim_tail: Option<usize>,
     brackets: Vec<Bracket>,
-    escape_space: bool,
     /// Memo of searches that already failed to the end of the content (keeps adversarial
     /// inputs linear): bit flags `FAIL_*` and failed code-span run lengths.
     fails: u32,
@@ -293,14 +292,16 @@ struct P<'a> {
 
 /// Parses inline content `s` (lines joined with `\n`). Spans are offsets into `s`.
 pub fn parse_inlines(s: &str, opts: &ParseOptions, ctx: &InlineContext) -> Vec<Inline> {
-    let mut v = parse_at(s, 0, opts, ctx, false);
+    let mut v = parse_at(s, 0, opts, ctx);
     if opts.auto_links {
         detect_bare_urls(s, &mut v);
     }
+    // last: scripts yield to every other construct, URLs included
+    crate::scripts::apply_scripts(s, &mut v, opts);
     v
 }
 
-fn parse_at(s: &str, base: usize, opts: &ParseOptions, ctx: &InlineContext, escape_space: bool) -> Vec<Inline> {
+fn parse_at(s: &str, base: usize, opts: &ParseOptions, ctx: &InlineContext) -> Vec<Inline> {
     let mut p = P {
         s,
         b: s.as_bytes(),
@@ -313,7 +314,6 @@ fn parse_at(s: &str, base: usize, opts: &ParseOptions, ctx: &InlineContext, esca
         delims: Vec::new(),
         delim_tail: None,
         brackets: Vec::new(),
-        escape_space,
         fails: 0,
         ticks: None,
         dests: None,
@@ -423,7 +423,6 @@ impl<'a> P<'a> {
                 b'\\' | b'`' | b'*' | b'_' | b'~' | b'[' | b']' | b'<' | b'&' => true,
                 b'$' => self.opts.inline_math,
                 b'=' => self.opts.highlight,
-                b'^' => self.opts.superscript,
                 b'!' => pos + 1 < end && self.b[pos + 1] == b'[',
                 b':' => self.opts.emoji,
                 b'{' => self.opts.critic_markup,
@@ -448,7 +447,6 @@ impl<'a> P<'a> {
                 b'*' | b'_' => Some(self.delim_run(pos, end, c)),
                 b'~' => self.tilde(pos, end),
                 b'=' => self.equals(pos, end),
-                b'^' => self.sup(pos, end),
                 b'[' if self.opts.wikilinks && self.b.get(pos + 1) == Some(&b'[') => self
                     .wikilink(pos, end, false)
                     .or_else(|| Some(self.open_bracket(pos, false))),
@@ -509,7 +507,7 @@ impl<'a> P<'a> {
             );
             return Some(close + 2);
         }
-        if is_escapable(n, self.opts) || (self.escape_space && n == b' ') {
+        if is_escapable(n, self.opts) {
             self.push(InlineKind::Escape, pos, pos + 2);
             return Some(pos + 2);
         }
@@ -699,9 +697,7 @@ impl<'a> P<'a> {
             }
             return Some(q);
         }
-        if n == 1 && self.opts.subscript {
-            return self.script(pos, end, b'~', InlineKind::Sub);
-        }
+        // a single `~` is text here: scripts are found afterwards (`crate::scripts`)
         Some(self.literal(pos, q))
     }
 
@@ -719,64 +715,6 @@ impl<'a> P<'a> {
             return Some(q);
         }
         Some(self.literal(pos, q))
-    }
-
-    fn sup(&mut self, pos: usize, end: usize) -> Option<usize> {
-        self.script(pos, end, b'^', InlineKind::Sup)
-    }
-
-    /// `~x~` / `^x^`: no unescaped whitespace inside (R4.3.1).
-    fn script(&mut self, pos: usize, end: usize, ch: u8, kind: InlineKind) -> Option<usize> {
-        let close = self.script_close(pos, end, ch)?;
-        let inner = &self.s[pos + 1..close];
-        let children = parse_at(inner, self.base + pos + 1, self.opts, self.ctx, true);
-        let id = self.push(kind, pos, close + 1);
-        self.set_children(id, children);
-        Some(close + 1)
-    }
-
-    /// The offset of the delimiter closing a script opened at `pos`. Code spans, inline math
-    /// and link brackets bind tighter (issue #283): a pair that would cut through one of them
-    /// is not a script.
-    fn script_close(&self, pos: usize, end: usize, ch: u8) -> Option<usize> {
-        // `[` opened inside the script and not closed yet
-        let mut depth = 0usize;
-        let mut r = pos + 1;
-        while r < end {
-            match self.b[r] {
-                b'\\' => r += 2,
-                c if c == ch => return self.script_closer_at(pos, r, depth),
-                b'[' => {
-                    depth += 1;
-                    r += 1;
-                }
-                b']' => {
-                    depth = depth.checked_sub(1)?;
-                    r += 1;
-                }
-                b' ' | b'\t' | b'\n' => return None,
-                c if self.cuts_script(c) => return None,
-                _ => r += 1,
-            }
-        }
-        None
-    }
-
-    /// `r` closes the script opened at `pos`: the script is not empty, its brackets are
-    /// balanced, and the delimiter is not part of a longer run (`~~` belongs to strikethrough,
-    /// so `~~old~>new~~` stays one strike).
-    fn script_closer_at(&self, pos: usize, r: usize, depth: usize) -> Option<usize> {
-        let empty = r == pos + 1;
-        let in_run = self.b.get(r + 1) == Some(&self.b[r]);
-        if empty || in_run || depth != 0 {
-            return None;
-        }
-        Some(r)
-    }
-
-    /// A code span or inline math may start at `c`: they bind tighter than a script.
-    fn cuts_script(&self, c: u8) -> bool {
-        c == b'`' || (c == b'$' && self.opts.inline_math)
     }
 
     /// Stores already-built children by converting them into arena nodes.
@@ -989,7 +927,7 @@ impl<'a> P<'a> {
             critic_markup: false,
             ..self.opts.clone()
         };
-        let mut v = parse_at(inner, self.base + a, &opts, self.ctx, false);
+        let mut v = parse_at(inner, self.base + a, &opts, self.ctx);
         let kept = inner.trim_end_matches([' ', '\t']).len();
         if kept < inner.len() {
             v.push(Inline {

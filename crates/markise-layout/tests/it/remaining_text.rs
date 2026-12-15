@@ -128,7 +128,7 @@ fn painted_baseline(block: &ParleyBlock, at: usize) -> f32 {
 }
 
 /// Superscript and footnote references are raised by a third of the paragraph's size and a
-/// subscript lowered by a fifth (CSS `vertical-align: super` / `sub`), at 1× and 2×; scripts
+/// subscript lowered by a fifth (CSS `vertical-align: super` / `sub`), at 1× and 2×; all three
 /// are drawn at five sixths of the paragraph's size (CSS `font-size: smaller`).
 #[test]
 fn superscript_subscript_and_footnote_refs_shift_the_baseline_t5() {
@@ -171,7 +171,7 @@ fn superscript_subscript_and_footnote_refs_shift_the_baseline_t5() {
             runs.iter().find(|r| r.text_range.contains(&at)).unwrap().size
         };
         let script = (size * 5.0 / 6.0).round();
-        for needle in ["2O", "2 here"] {
+        for needle in ["2O", "2 here", "["] {
             let got = run_size(text.find(needle).unwrap());
             assert!((got - script).abs() <= tol, "{needle} at {ppp}×: {got} vs {script}");
         }

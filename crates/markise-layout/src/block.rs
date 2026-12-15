@@ -698,7 +698,7 @@ fn segment_base_dir(seg: Option<&BlockSegment>) -> crate::text::BaseDir {
     }
 }
 
-/// Size of a subscript / superscript relative to its parent: CSS `font-size: smaller`, as
+/// Size of a subscript, superscript or footnote reference relative to its parent: CSS `font-size: smaller`, as
 /// browsers draw `<sub>` and `<sup>` (issue #283).
 const SCRIPT_SCALE: f32 = 5.0 / 6.0;
 
@@ -1597,7 +1597,7 @@ impl<'a> InlineBuilder<'a> {
             }
             InlineKind::FootnoteRef { label } => {
                 let mut c = st.clone();
-                c.size = (st.size * 0.75).round();
+                c.size = (st.size * SCRIPT_SCALE).round();
                 c.shift = st.shift + superscript_shift(st.size);
                 c.color = color(t.link);
                 self.push_src(&format!("[{label}]"), &c, &n.source, false);

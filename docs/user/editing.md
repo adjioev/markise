@@ -35,9 +35,10 @@ The formatting toolbar above the page offers the same commands; **View → Toolb
 
 Subscript and superscript are typed as Markdown: `H~2~O` lowers the 2 and `x^2^` raises it,
 both in a smaller size. The text between the marks may not contain spaces (write `\ ` for one).
-Code spans, math, links and wikilinks keep their own `~` and `^`, `~~text~~` stays
-strikethrough, and `\~` or `\^` shows the character itself. Preferences → Markdown turns each
-of them off.
+They yield to everything else: code, math, links, web addresses, comments and suggestions,
+`~~strikethrough~~` and emphasis read exactly as without them. Two marks in one word do pair up,
+so `x^2+y^2` raises `2+y`; write `\^` or `\~` for the character itself. Preferences → Markdown
+turns each of them off.
 
 ## Headings, lists and quotes
 
