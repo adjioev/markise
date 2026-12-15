@@ -107,6 +107,8 @@ pub enum RowId {
     Diagrams,
     Wikilinks,
     Highlight,
+    Subscript,
+    Superscript,
     CriticMarkup,
     CommentDisplay,
     ExportComments,
@@ -274,6 +276,20 @@ pub const ROWS: &[Row] = &[
         "Extensions",
         "Highlight ==text==",
         "mark marker highlighter equals",
+    ),
+    row(
+        R::Subscript,
+        S::Markdown,
+        "Extensions",
+        "Subscript ~text~",
+        "sub lowered chemistry tilde",
+    ),
+    row(
+        R::Superscript,
+        S::Markdown,
+        "Extensions",
+        "Superscript ^text^",
+        "sup raised exponent power caret",
     ),
     row(
         R::CriticMarkup,
@@ -575,6 +591,8 @@ pub struct Values {
     pub diagrams: bool,
     pub wikilinks: bool,
     pub highlight: bool,
+    pub subscript: bool,
+    pub superscript: bool,
     pub critic_markup: bool,
     pub comment_display: CommentDisplay,
     pub export_comments: bool,
@@ -619,6 +637,8 @@ pub enum Change {
     Diagrams(bool),
     Wikilinks(bool),
     Highlight(bool),
+    Subscript(bool),
+    Superscript(bool),
     CriticMarkup(bool),
     CommentDisplay(CommentDisplay),
     ExportComments(bool),
@@ -1308,6 +1328,16 @@ fn row_ui(ui: &mut Ui, p: &Palette, r: &Row, v: &Values, out: &mut Vec<Change>) 
                 out.push(Change::Highlight(on));
             }
         }
+        R::Subscript => {
+            if let Some(on) = switch(ui, v.subscript) {
+                out.push(Change::Subscript(on));
+            }
+        }
+        R::Superscript => {
+            if let Some(on) = switch(ui, v.superscript) {
+                out.push(Change::Superscript(on));
+            }
+        }
         R::CriticMarkup => {
             if let Some(on) = switch(ui, v.critic_markup) {
                 out.push(Change::CriticMarkup(on));
@@ -1853,6 +1883,8 @@ pub fn section_at_defaults(s: Section, v: &Values) -> bool {
             v.diagrams
                 && v.wikilinks
                 && v.highlight
+                && v.subscript
+                && v.superscript
                 && v.critic_markup
                 && v.comment_display == CommentDisplay::Margin
                 && v.export_comments

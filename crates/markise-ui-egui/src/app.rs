@@ -55,6 +55,7 @@ use crate::viewer::DocViewer;
 mod attach;
 mod block_form;
 mod block_library;
+mod dialect;
 mod files;
 mod find;
 mod full_view;
@@ -71,6 +72,7 @@ mod section_form;
 mod updates;
 mod vault;
 mod workflow;
+pub use dialect::InlineExtension;
 pub use menus::MenuHost;
 pub use vault::{Completion, NavHistory, Suggestion};
 
@@ -635,8 +637,8 @@ impl MarkiseApp {
         themes.set_watch(opts.watch);
         let diagrams = themes.diagrams();
         let mut vault = vault::VaultState::new(opts.parse.wikilinks);
-        vault.highlight_allowed = opts.parse.highlight;
-        opts.parse.highlight &= themes.highlight();
+        vault.inline_allowed = opts.parse.clone();
+        dialect::apply_settings(&mut opts.parse, &themes);
         opts.parse.wikilinks &= themes.wikilinks();
         let review = review::ReviewState::new(opts.parse.critic_markup);
         opts.parse.critic_markup &= themes.critic_markup();

@@ -698,6 +698,10 @@ fn segment_base_dir(seg: Option<&BlockSegment>) -> crate::text::BaseDir {
     }
 }
 
+/// Size of a subscript, superscript or footnote reference relative to its parent: CSS `font-size: smaller`, as
+/// browsers draw `<sub>` and `<sup>` (issue #283).
+const SCRIPT_SCALE: f32 = 5.0 / 6.0;
+
 /// Baseline raise of a superscript (and footnote reference) in a run of `parent` points:
 /// a third of the parent's size, as browsers place `vertical-align: super`.
 fn superscript_shift(parent: f32) -> f32 {
@@ -1467,7 +1471,7 @@ impl<'a> InlineBuilder<'a> {
             }
             InlineKind::Sub | InlineKind::Sup => {
                 let mut c = st.clone();
-                c.size = (st.size * 0.75).round();
+                c.size = (st.size * SCRIPT_SCALE).round();
                 let sup = matches!(n.kind, InlineKind::Sup);
                 c.shift = st.shift
                     + if sup {
@@ -1593,7 +1597,7 @@ impl<'a> InlineBuilder<'a> {
             }
             InlineKind::FootnoteRef { label } => {
                 let mut c = st.clone();
-                c.size = (st.size * 0.75).round();
+                c.size = (st.size * SCRIPT_SCALE).round();
                 c.shift = st.shift + superscript_shift(st.size);
                 c.color = color(t.link);
                 self.push_src(&format!("[{label}]"), &c, &n.source, false);

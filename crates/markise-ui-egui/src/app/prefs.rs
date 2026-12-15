@@ -74,6 +74,8 @@ impl MarkiseApp {
             diagrams: self.diagrams,
             wikilinks: t.wikilinks(),
             highlight: t.highlight(),
+            subscript: t.subscript(),
+            superscript: t.superscript(),
             critic_markup: t.critic_markup(),
             comment_display: t.comment_display(),
             export_comments: t.export_comments(),
@@ -159,6 +161,8 @@ impl MarkiseApp {
             Change::Diagrams(on) => self.set_diagrams(on),
             Change::Wikilinks(on) => self.set_wikilinks(on),
             Change::Highlight(on) => self.set_highlight(on),
+            Change::Subscript(on) => self.set_subscript(on),
+            Change::Superscript(on) => self.set_superscript(on),
             Change::CriticMarkup(on) => self.set_critic_markup(on),
             Change::CommentDisplay(d) => self.themes.set_comment_display(d),
             Change::ExportComments(on) => self.set_export_comments(on),
@@ -211,6 +215,8 @@ impl MarkiseApp {
                 self.set_diagrams(true);
                 self.set_wikilinks(true);
                 self.set_highlight(true);
+                self.set_subscript(true);
+                self.set_superscript(true);
                 self.set_critic_markup(true);
                 self.themes.set_comment_display(Default::default());
                 self.set_export_comments(true);

@@ -21,3 +21,16 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   - VoiceOver (and other screen readers) can read the document's text, follow the caret and
     the selection, and set the selection.
 
+## Markdown
+
+- Subscript `H~2~O` and superscript `x^2^` are on by default: the text is drawn lowered or
+  raised and smaller, as a browser draws `<sub>` and `<sup>`. Preferences → Markdown →
+  **Subscript ~text~** and **Superscript ^text^** (settings `markdown.subscript`,
+  `markdown.superscript`) turn each off; switching re-parses the open document and never
+  changes the file. Exports (HTML `<sub>`/`<sup>`, PDF, PNG, Pandoc) follow the settings.
+- Subscript and superscript yield to everything else: code, math, links, web addresses,
+  HTML elements, comments and suggestions, strikethrough and emphasis read exactly as without them. Two marks
+  in one word do pair up (`x^2+y^2` raises `2+y`); `\^` and `\~` show the character itself.
+  In Source Code Mode the marks are dimmed.
+- Footnote references have the same size as superscripts (five sixths of the text, as in a
+  browser), in the editor and in PDF and PNG exports.
