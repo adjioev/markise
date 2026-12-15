@@ -1171,6 +1171,36 @@ fn script_fallback_tables_are_well_formed_t6() {
     }
 }
 
+/// PR #282 owner report: Korean and Georgian were boxes on macOS. Every table has rows for
+/// them, and the coverage samples (fallback beyond the tables) are well formed: at most 64,
+/// each script once, known to fontique, letters only.
+#[test]
+fn tables_cover_hangul_and_georgian_and_samples_are_well_formed_t9() {
+    use markise_text::script_fallback::{SCRIPT_SAMPLES, all_tables};
+    use parley::fontique::{Script, ScriptExt};
+    for (platform, table) in all_tables() {
+        for code in [b"Hang", b"Geor", b"Armn"] {
+            assert!(
+                table.iter().any(|r| &r.script == code),
+                "{platform}: {}",
+                std::str::from_utf8(code).unwrap()
+            );
+        }
+    }
+    assert!(SCRIPT_SAMPLES.len() <= 64);
+    let mut seen = Vec::new();
+    for (code, sample) in SCRIPT_SAMPLES {
+        let name = std::str::from_utf8(code).unwrap();
+        assert!(!seen.contains(code), "{name} twice");
+        seen.push(*code);
+        assert!(Script::from_bytes(*code).sample().is_some(), "{name}");
+        assert!(
+            !sample.is_empty() && sample.chars().all(char::is_alphabetic),
+            "{name}: {sample:?}"
+        );
+    }
+}
+
 /// Linux/FreeBSD without fontconfig: discovery reads the font folders itself; generic families
 /// and script fallbacks come from the tables (ADR 0005 §4.6, T6).
 #[cfg(all(any(target_os = "linux", target_os = "freebsd"), not(feature = "fontconfig")))]

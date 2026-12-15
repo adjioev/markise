@@ -9,6 +9,9 @@
 //!
 //! Families are tried in order; the first installed one wins. Han unification by locale is not
 //! applied yet (documents carry no language): Han text gets the Simplified Chinese face first.
+//! The tables are preferences, not the limit: the app also picks an installed family by cmap
+//! coverage of [`SCRIPT_SAMPLES`] for any script the default faces and these rows leave
+//! uncovered (PR #282: Korean and Georgian were missing from the macOS table).
 
 /// Fallback families of one script.
 #[derive(Clone, Copy, Debug)]
@@ -26,8 +29,53 @@ const fn row(script: &[u8; 4], families: &'static [&'static str]) -> ScriptFallb
     }
 }
 
-/// Scripts whose fallback the app's CJK face already provides (the app skips these rows).
+/// Scripts the app's CJK face may provide: the app skips these rows when that face covers the
+/// script's sample (Hiragino Sans GB and Microsoft YaHei have no Hangul, Noto Sans CJK has).
 pub const CJK_SCRIPTS: [[u8; 4]; 4] = [*b"Hani", *b"Hira", *b"Kana", *b"Hang"];
+
+/// A few letters of each script (core block), for picking a fallback family by coverage. At
+/// most 64 rows (a coverage bit mask per face).
+pub const SCRIPT_SAMPLES: &[([u8; 4], &str)] = &[
+    (*b"Cyrl", "Рус"),
+    (*b"Grek", "Ελλη"),
+    (*b"Armn", "Հայե"),
+    (*b"Geor", "ქართ"),
+    (*b"Hebr", "עבר"),
+    (*b"Arab", "عرب"),
+    (*b"Syrc", "ܣܘܪ"),
+    (*b"Thaa", "ދިވެ"),
+    (*b"Nkoo", "ߒߞߏ"),
+    (*b"Deva", "कखग"),
+    (*b"Beng", "কখগ"),
+    (*b"Guru", "ਕਖਗ"),
+    (*b"Gujr", "કખગ"),
+    (*b"Orya", "କଖଗ"),
+    (*b"Taml", "கஙச"),
+    (*b"Telu", "కఖగ"),
+    (*b"Knda", "ಕಖಗ"),
+    (*b"Mlym", "കഖഗ"),
+    (*b"Sinh", "කඛග"),
+    (*b"Thai", "ไทย"),
+    (*b"Laoo", "ກຂຄ"),
+    (*b"Tibt", "ཀཁག"),
+    (*b"Mymr", "ကခဂ"),
+    (*b"Khmr", "កខគ"),
+    (*b"Ethi", "ሀለሐ"),
+    (*b"Cher", "ᎣᏏᏲ"),
+    (*b"Cans", "ᐊᐃᐅ"),
+    (*b"Mong", "ᠮᠣᠩ"),
+    (*b"Tfng", "ⵜⴰⵎ"),
+    (*b"Vaii", "ꕙꔤꕮ"),
+    (*b"Yiii", "ꆈꌠꁱ"),
+    (*b"Java", "ꦗꦮꦲ"),
+    (*b"Bali", "ᬩᬮᬳ"),
+    (*b"Copt", "ⲁⲃⲅ"),
+    (*b"Hang", "한국어"),
+    (*b"Hani", "汉字"),
+    (*b"Hira", "ひらが"),
+    (*b"Kana", "カタカ"),
+    (*b"Bopo", "ㄅㄆㄇ"),
+];
 
 /// Linux and FreeBSD: Noto first (most distributions), then common distribution fonts.
 const LINUX: &[ScriptFallback] = &[
@@ -100,8 +148,10 @@ const MACOS: &[ScriptFallback] = &[
     row(b"Mlym", &["Malayalam Sangam MN"]),
     row(b"Sinh", &["Sinhala Sangam MN"]),
     row(b"Tibt", &["Kailasa"]),
-    row(b"Armn", &["Mshtakan"]),
+    row(b"Geor", &["Helvetica Neue", "Helvetica"]),
+    row(b"Armn", &["Noto Sans Armenian", "Mshtakan"]),
     row(b"Ethi", &["Kefa"]),
+    row(b"Hang", &["Apple SD Gothic Neo", "AppleGothic", "AppleMyungjo"]),
 ];
 
 /// Windows 10 and 11.
@@ -126,6 +176,7 @@ const WINDOWS: &[ScriptFallback] = &[
     row(b"Geor", &["Segoe UI", "Sylfaen"]),
     row(b"Armn", &["Segoe UI", "Sylfaen"]),
     row(b"Ethi", &["Ebrima", "Nyala"]),
+    row(b"Hang", &["Malgun Gothic", "Gulim", "Batang"]),
 ];
 
 /// The table of the platform this build runs on (macOS, Windows, otherwise the Linux table).
