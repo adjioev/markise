@@ -443,6 +443,9 @@ impl SourceEditor {
             }
         }
 
+        // a caret moved into a fold (a find hit, a key) unfolds it before scrolling to it, so the
+        // scroll measures the lines as they will show
+        viewer.ed.source_follow_folds();
         if follow || std::mem::take(&mut self.find_reveal) {
             with_shaper(parley, |sh| viewer.ed.source_scroll_to_caret(vh, sh));
         }

@@ -4,7 +4,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use std::time::Instant;
 
 use markise_layout::block::{Images, NoImages};
-use markise_layout::{DocModel, MathBox, MathQuery, MathState, testing};
+use markise_layout::{DocModel, MathBox, MathQuery, MathState, ParleyShaper, testing};
 use markise_theme::Theme;
 
 /// Sections (ADR 0026): 10 MiB, a section every couple of KiB. What an edit, a frame and the
@@ -121,7 +121,34 @@ fn folds(c: &mut Criterion) {
         });
         eprintln!("folds: folded {folded}: total height {:.0} pt", v.total_height());
     }
+    source_fold(&mut g, &mut sh);
     g.finish();
+}
+
+/// Source mode folding a 10 MiB section just under the top, then the frame that follows: the
+/// folded body is passed as a unit, never laid out item by item.
+fn source_fold(g: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>, sh: &mut ParleyShaper) {
+    use markise_layout::highlight::NoHighlights;
+    use markise_layout::source::{SourceCtx, SourceParams, SourceView};
+    let body = "A line of the folded section, long enough to be a line.\n".repeat((10 << 20) / 56);
+    let src = format!("## Head\n\n{body}## Next\n\nafter\n");
+    let doc: std::sync::Arc<dyn markise_doc::FormatDoc> = std::sync::Arc::new(markise_md::parse(&src));
+    let ctx = SourceCtx {
+        doc: &doc,
+        model: None,
+        highlights: &NoHighlights,
+    };
+    let mut sv = SourceView::new(&src, SourceParams::default(), &Theme::light(), 700.0, 2.0);
+    let hidden = "## Head\n".len()..src.find("## Next").unwrap();
+    sv.frame(800.0, 400.0, &ctx, sh);
+    g.bench_function("source-fold-10mb-section-and-frame", |b| {
+        b.iter(|| {
+            sv.set_hidden(vec![hidden.clone()]);
+            let n = sv.frame(800.0, 400.0, &ctx, sh).len();
+            sv.set_hidden(Vec::new());
+            n + sv.frame(800.0, 400.0, &ctx, sh).len()
+        })
+    });
 }
 
 fn bench(c: &mut Criterion) {

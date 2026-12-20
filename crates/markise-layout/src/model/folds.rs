@@ -39,6 +39,9 @@ pub struct ViewFold {
     pub end: usize,
     /// The heading's level (0 for code).
     pub level: u8,
+    /// A section running to the end of the text: its end is out of sight too (no heading
+    /// stands there).
+    pub to_end: bool,
 }
 
 impl ViewFold {
@@ -52,7 +55,7 @@ impl ViewFold {
     pub fn hides(&self, at: usize) -> bool {
         let h = self.hidden();
         let past_end = match self.kind {
-            FoldKind::Section => at < h.end,
+            FoldKind::Section => at < h.end || (self.to_end && at == h.end),
             FoldKind::Code => at <= h.end,
         };
         h.start < at && past_end
@@ -181,6 +184,17 @@ impl ViewFolds {
         out
     }
 
+    /// The folds at their positions after `steps` (the patches of a composed edit such as
+    /// Replace All, each `(start, end, delta)` in the text as the earlier ones left it): each
+    /// patch moves them on its own, so one between two patches only moves. One whose start a
+    /// patch rewrote goes.
+    pub fn through(&self, steps: &[(usize, usize, isize)]) -> Vec<(usize, FoldKind)> {
+        self.folds
+            .iter()
+            .filter_map(|f| Some((map_through(steps, f.start)?, f.kind)))
+            .collect()
+    }
+
     /// Follows edit `e`, after which the text is `doc`'s. Starts and ends move with the text; a
     /// fold whose start was rewritten goes; those the re-parsed blocks reach are read again from
     /// the document, so a heading inserted or removed in a section moves its end. `true` when
@@ -231,6 +245,18 @@ impl ViewFolds {
             self.generation += 1;
         }
     }
+}
+
+/// Position `p` after `steps` (see [`ViewFolds::through`]); `None` when a step rewrote it.
+fn map_through(steps: &[(usize, usize, isize)], mut p: usize) -> Option<usize> {
+    for &(s, e, delta) in steps {
+        if p >= e {
+            p = (p as isize + delta) as usize;
+        } else if p >= s {
+            return None;
+        }
+    }
+    Some(p)
 }
 
 /// `f` after edit `e` moved the text: `None` when its start was rewritten.
@@ -313,12 +339,14 @@ pub fn section_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
     if leaf.span.start != start {
         return None;
     }
+    let end = section_end(doc, t, level);
     Some(ViewFold {
         kind: FoldKind::Section,
         start,
         keep: leaf.span.end - start,
-        end: section_end(doc, t, level),
+        end,
         level,
+        to_end: end == doc.text().len(),
     })
 }
 
@@ -335,6 +363,7 @@ pub fn code_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
         keep: leaf.lines[0].end - start,
         end: leaf.span.end,
         level: 0,
+        to_end: false,
     })
 }
 
@@ -379,6 +408,7 @@ pub fn all_sections(doc: &dyn FormatDoc) -> Vec<ViewFold> {
         let Some(span) = doc.top_span(t) else { continue };
         while let Some(&k) = open.last().filter(|&&k| out[k].level >= level) {
             out[k].end = span.start;
+            out[k].to_end = false;
             open.pop();
         }
         let Some(leaf) = doc
@@ -394,6 +424,7 @@ pub fn all_sections(doc: &dyn FormatDoc) -> Vec<ViewFold> {
             keep: leaf.span.end - leaf.span.start,
             end: doc.text().len(),
             level,
+            to_end: true,
         });
     }
     out

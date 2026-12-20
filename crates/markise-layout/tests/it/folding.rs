@@ -243,3 +243,98 @@ fn typing_outside_the_folds_derives_nothing() {
     }
     v.model().check_against_full(&d).unwrap();
 }
+
+/// Review of #298: Replace All moves the folds through each of its patches, not their covering
+/// range: a fold starting between two replacements stays.
+#[test]
+fn a_composed_edit_keeps_the_folds_between_its_patches() {
+    let src = "foo\n\n## Kept\n\nbody\n\nfoo\n";
+    let mut d = md(src);
+    let mut v = view_of(&d, Paging::Full);
+    assert!(v.fold_item(item_at(&v, src, "## Kept")));
+    let second = src.rfind("foo").unwrap();
+    let p = PatchSet::new(vec![
+        markise_doc::Patch::verbatim(0..3, "barbaz"),
+        markise_doc::Patch::verbatim(second..second + 3, "barbaz"),
+    ])
+    .unwrap();
+    let e = d.apply(&p);
+    // the patches one by one, each in the text the one before left
+    let steps = [(0, 3, 3), (second + 3, second + 6, 3)];
+    let ch = v.model_mut().apply_steps(&d, &e, &steps);
+    v.apply_change(Arc::new(d.clone()), &ch);
+    let text = d.text().to_string();
+    let starts: Vec<usize> = v.model().cross.view_folds().iter().map(|f| f.start).collect();
+    assert_eq!(starts, [text.find("## Kept").unwrap()]);
+}
+
+/// Review of #298: a paste large enough to re-page the model moves the folds once, not twice.
+#[test]
+fn a_large_paste_moves_the_folds_once() {
+    let src = format!("{}## Last\n\nTail\n", "Para\n\n".repeat(40));
+    let mut d = md(&src);
+    let mut v = view_of(&d, Paging::Paged { tops: 4 });
+    let at = src.find("## Last").unwrap();
+    v.ensure_offset(at);
+    assert!(v.fold_item(v.model().item_at_offset(at)));
+    edit(&mut d, &mut v, 0..0, &"Pasted\n\n".repeat(200));
+    let text = d.text().to_string();
+    let starts: Vec<usize> = v.model().cross.view_folds().iter().map(|f| f.start).collect();
+    assert_eq!(starts, [text.find("## Last").unwrap()]);
+    v.model().check_against_full(&d).unwrap();
+}
+
+/// Review of #298: a folded last section of a text with no final line break hides the end too.
+#[test]
+fn the_end_of_a_folded_last_section_is_out_of_sight() {
+    let src = "# A\n\nlast words";
+    let d = md(src);
+    let mut v = view_of(&d, Paging::Full);
+    assert!(v.fold_item(0));
+    assert_eq!(v.caret_out_of_folds(src.len()), Some(3));
+    assert!(v.unfold_hiding(src.len()));
+}
+
+/// Review of #298: a warm frame reads no code block's lines again for its fold toggle.
+#[test]
+fn a_warm_frame_reads_no_code_lines() {
+    let src = format!("```\n{}```\n", "line\n".repeat(2000));
+    let d = md(&src);
+    let mut v = view_of(&d, Paging::Full);
+    let mut sh = testing::parley();
+    v.frame(800.0, 0.0, &mut sh, &NoImages);
+    assert_eq!(v.foldable(0), Some(FoldKind::Code));
+    let reads = v.fold_line_reads();
+    for _ in 0..3 {
+        v.frame(800.0, 0.0, &mut sh, &NoImages);
+        assert_eq!(v.foldable(0), Some(FoldKind::Code));
+    }
+    assert_eq!(v.fold_line_reads(), reads);
+}
+
+/// Review of #298: Source mode passes a folded body as a unit: a frame lays out a screen's worth,
+/// not every item of a huge folded section.
+#[test]
+fn source_mode_skips_a_huge_fold_as_a_unit() {
+    use markise_layout::highlight::NoHighlights;
+    use markise_layout::source::{SourceCtx, SourceParams, SourceView};
+    let src = format!("## Head\n\n{}## Next\n\nafter\n", "body line\n".repeat(200_000));
+    let doc: Arc<dyn FormatDoc> = Arc::new(md(&src));
+    let mut sv = SourceView::new(&src, SourceParams::default(), &Theme::light(), 700.0, 1.0);
+    let ctx = SourceCtx {
+        doc: &doc,
+        model: None,
+        highlights: &NoHighlights,
+    };
+    let mut sh = testing::parley();
+    sv.frame(600.0, 300.0, &ctx, &mut sh);
+    let body = "## Head\n".len()..src.find("## Next").unwrap();
+    sv.set_hidden(vec![body]);
+    let shown = sv.frame(600.0, 300.0, &ctx, &mut sh);
+    assert!(sv.laid_out.len() < 20, "laid out {}", sv.laid_out.len());
+    let starts: Vec<usize> = shown.iter().map(|s| s.start).collect();
+    assert!(
+        starts.iter().any(|&s| s >= src.find("## Next").unwrap() - 1000),
+        "{starts:?}"
+    );
+}

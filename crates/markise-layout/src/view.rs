@@ -111,6 +111,8 @@ pub struct View {
     site: site::SiteState,
     /// What shows as a section's divider or plaque ([`sections`], ADR 0026).
     sections: sections::SectionsState,
+    /// Code blocks' line counts for folding ([`folding`]).
+    fold_lines: folding::FoldLines,
 }
 
 impl View {
@@ -154,6 +156,7 @@ impl View {
             native: Default::default(),
             site: Default::default(),
             sections: Default::default(),
+            fold_lines: Default::default(),
         };
         v.reset_heights();
         v

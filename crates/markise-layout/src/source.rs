@@ -831,6 +831,44 @@ impl SourceView {
         &self.hidden
     }
 
+    /// The fold hiding every line of item `i`, if one does (the last item's extra empty line
+    /// after a final line break always shows).
+    fn folding_whole(&self, i: usize) -> Option<Range<usize>> {
+        if i + 1 == self.items.len() && self.final_line {
+            return None;
+        }
+        let r = self.item_range(i);
+        let k = self.hidden.partition_point(|h| h.end <= r.start);
+        self.hidden
+            .get(k)
+            .filter(|h| h.start <= r.start && r.end <= h.end)
+            .cloned()
+    }
+
+    /// The first item at or after `i` with a line shown (`len()` when none): items wholly
+    /// folded away are passed by their fold as one, never one by one.
+    fn next_shown(&self, mut i: usize) -> usize {
+        while i < self.items.len() {
+            let Some(h) = self.folding_whole(i) else { return i };
+            i = self.item_at(h.end).max(i + 1);
+        }
+        self.items.len()
+    }
+
+    /// The last item before `i` with a line shown (0 when none), as [`Self::next_shown`].
+    fn prev_shown(&self, mut i: usize) -> usize {
+        while i > 0 {
+            i -= 1;
+            let Some(h) = self.folding_whole(i) else { return i };
+            // on from the item holding the fold's start (looked at next)
+            let j = self.item_at(h.start);
+            if j < i {
+                i = j + 1;
+            }
+        }
+        0
+    }
+
     /// Whether the line (or piece) starting at `at` is folded away.
     pub fn is_hidden(&self, at: usize) -> bool {
         let k = self.hidden.partition_point(|r| r.end <= at);
@@ -1351,7 +1389,7 @@ impl SourceView {
                 self.forget(i);
             }
             y += self.height(i);
-            i += 1;
+            i = self.next_shown(i + 1);
         }
         let mut out = Vec::new();
         for _attempt in 0..4 {
@@ -1361,7 +1399,7 @@ impl SourceView {
                 let h = self.height(self.anchor);
                 if self.anchor_off >= h && self.anchor + 1 < n {
                     self.anchor_off -= h;
-                    self.anchor += 1;
+                    self.anchor = self.next_shown(self.anchor + 1).min(n - 1);
                 } else {
                     break;
                 }
@@ -1381,7 +1419,7 @@ impl SourceView {
                     });
                 }
                 y += h;
-                i += 1;
+                i = self.next_shown(i + 1);
             }
             // do not scroll past the end
             if i >= n && y < vh && (self.anchor > 0 || self.anchor_off > 0.0) {
@@ -1393,7 +1431,7 @@ impl SourceView {
         let mut y = -self.anchor_off;
         let mut i = self.anchor;
         while i > 0 && y > -margin {
-            i -= 1;
+            i = self.prev_shown(i);
             self.layout(i, ctx, shaper);
             y -= self.height(i);
         }
@@ -1604,7 +1642,7 @@ impl SourceView {
                 if k + 1 < l.lines.len() {
                     (i, l, k + 1, 0)
                 } else {
-                    let i = (i + 1 < self.items.len()).then_some(i + 1)?;
+                    let i = Some(self.next_shown(i + 1)).filter(|&j| j < self.items.len())?;
                     let nl = self.layout(i, ctx, shaper);
                     (!nl.lines.is_empty()).then_some((i, nl, 0, 0))?
                 }
@@ -1612,7 +1650,7 @@ impl SourceView {
                 let r = l.lines[k - 1].rows.len().saturating_sub(1);
                 (i, l, k - 1, r)
             } else {
-                let i = i.checked_sub(1)?;
+                let i = (i > 0).then(|| self.prev_shown(i))?;
                 let pl = self.layout(i, ctx, shaper);
                 let last = pl.lines.len().checked_sub(1)?;
                 let r = pl.lines[last].rows.len().saturating_sub(1);

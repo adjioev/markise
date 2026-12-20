@@ -4,6 +4,8 @@
 //! disclosures ([`crate::disclosure`]), so heights, the caret's skipping of hidden items and the
 //! paging of far-away items work as they do for a closed `<details>`.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::model::folds::{self, FoldKind, ViewFold};
@@ -11,7 +13,41 @@ use crate::model::{Item, ItemKind};
 
 use super::View;
 
+/// Code blocks' line counts, by the block's start, length and content: reading them copies every
+/// line's span, so a warm frame must not read them again for the code blocks on screen.
+#[derive(Default)]
+pub(super) struct FoldLines {
+    counts: RefCell<HashMap<(usize, usize, u64), usize>>,
+    /// Blocks whose lines were read (tests).
+    reads: Cell<u64>,
+}
+
+/// Entries kept before the counts are dropped.
+const MAX_FOLD_LINES: usize = 4096;
+
 impl View {
+    /// Times a code block's lines were read for folding (tests: a warm frame reads none).
+    pub fn fold_line_reads(&self) -> u64 {
+        self.fold_lines.reads.get()
+    }
+
+    /// The content lines of the code block whose first item is `i`.
+    fn code_lines(&self, i: usize, it: &Item) -> usize {
+        let start = self.model.item_start(i);
+        let key = (start, it.len, it.content_hash);
+        if let Some(&n) = self.fold_lines.counts.borrow().get(&key) {
+            return n;
+        }
+        self.fold_lines.reads.set(self.fold_lines.reads.get() + 1);
+        let n = self.doc.leaf(start).map_or(0, |l| l.lines.len());
+        let mut counts = self.fold_lines.counts.borrow_mut();
+        if counts.len() >= MAX_FOLD_LINES {
+            counts.clear();
+        }
+        counts.insert(key, n);
+        n
+    }
+
     /// What item `i` can fold: a heading of the document's own (top level, in no block) its
     /// section, the first item of a code block of more than one line the block.
     pub fn foldable(&self, i: usize) -> Option<FoldKind> {
@@ -19,8 +55,8 @@ impl View {
         let start = self.model.item_start(i);
         match it.kind {
             ItemKind::Heading { .. } if it.containers.is_empty() => Some(FoldKind::Section),
-            ItemKind::Code { .. } if self.first_of_block(i, start) => {
-                folds::code_fold(&*self.doc, start).map(|f| f.kind)
+            ItemKind::Code { .. } if self.first_of_block(i, start) && self.code_lines(i, it) >= 2 => {
+                Some(FoldKind::Code)
             }
             _ => None,
         }
@@ -220,9 +256,9 @@ impl View {
 
     /// Lines a folded code block hides (its note says how many).
     pub(super) fn code_fold_lines(&self, i: usize) -> Option<usize> {
-        let f = self.code_fold_of(i)?;
-        let leaf = self.doc.leaf(f.start)?;
-        Some(leaf.lines.len().saturating_sub(1).max(1))
+        self.code_fold_of(i)?;
+        let it = self.model.items.get(i)?;
+        Some(self.code_lines(i, it).saturating_sub(1).max(1))
     }
 
     /// The estimate of a folded code block's first item: its first line and the note.

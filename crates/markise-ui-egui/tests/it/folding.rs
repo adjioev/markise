@@ -256,3 +256,33 @@ fn source_mode_folds_the_same_lines_and_its_gutter_toggles() {
     assert!(hidden(&mut h).is_empty(), "the caret");
     assert!(!h.state().is_dirty());
 }
+
+/// Review of #298: a find hit inside a fold in Source mode unfolds it before scrolling, so the
+/// hit is on screen.
+#[test]
+fn a_source_find_hit_in_a_fold_shows_on_screen() {
+    let body: String = (0..400).map(|k| format!("line {k}\n")).collect();
+    let src = format!("# Top\n\n## Long\n\n{body}\nneedle here\n\n## After\n\nend\n");
+    let path = dir("source-find").join("doc.md");
+    std::fs::write(&path, &src).unwrap();
+    let mut h = open_paths(vec![path]);
+    let v = h.state_mut().viewer().unwrap();
+    let long = v.ed.view.model().item_at_offset(src.find("## Long").unwrap());
+    assert!(v.ed.view.fold_item(long));
+    h.state_mut().set_view_mode(ViewMode::Source);
+    common::run(&mut h);
+    h.state_mut().open_find(false);
+    h.state_mut().set_find_query(Query {
+        text: "needle".into(),
+        ..Default::default()
+    });
+    common::wait_until(&mut h, "find results", |a| a.find_results().is_some());
+    h.state_mut().find_next(false);
+    common::run(&mut h);
+    let line = src[..src.find("needle").unwrap()].matches('\n').count() as f32;
+    let top = h.state().source_top_line().unwrap();
+    assert!(
+        top <= line && line < top + 30.0,
+        "the hit's line {line}, top line {top}"
+    );
+}
