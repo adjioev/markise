@@ -19,6 +19,23 @@ pub(super) struct FocusMode {
     /// Something else answers Esc in this frame (a question, a popover, an inline field):
     /// read before the widgets run, so Esc is not taken from them.
     esc_elsewhere: bool,
+    /// The platform's input method is composing text (a preedit is shown) in any field: the
+    /// Source editor, the block form, the find bar. Esc belongs to the composition.
+    ime_composing: bool,
+}
+
+/// Follows the input method's events of a frame: composing from a non-empty preedit until it
+/// is committed, emptied or the method is turned off.
+fn ime_composing_after(mut composing: bool, events: &[egui::Event]) -> bool {
+    for e in events {
+        if let egui::Event::Ime(ime) = e {
+            composing = match ime {
+                egui::ImeEvent::Preedit { text, .. } => !text.is_empty(),
+                _ => false,
+            };
+        }
+    }
+    composing
 }
 
 impl MarkiseApp {
@@ -77,7 +94,11 @@ impl MarkiseApp {
             d.viewer.focus_look = look;
             d.source_ui.focus_look = look;
         }
-        self.focus.esc_elsewhere = self.focus.on && self.esc_has_other_owner(ctx);
+        let was = self.focus.ime_composing;
+        let composing = ctx.input(|i| ime_composing_after(was, &i.events));
+        // (a composition that ends in this frame still owns this frame's Esc)
+        self.focus.ime_composing = composing;
+        self.focus.esc_elsewhere = self.focus.on && (was || composing || self.esc_has_other_owner(ctx));
     }
 
     /// Something open answers Esc itself (most widgets take the key; these only read it).
@@ -86,6 +107,7 @@ impl MarkiseApp {
             d.viewer.popover_open() || d.viewer.card_edit().is_some() || d.viewer.ed.session.composition().is_some()
         });
         doc_busy
+            || self.block_form_composing()
             || self.is_asking()
             || self.full_view.is_some()
             || self.cheat_sheet.open

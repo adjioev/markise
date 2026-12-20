@@ -1080,8 +1080,9 @@ impl MarkiseApp {
 
     /// Orderly shutdown: writes pending settings and the session to restore.
     pub fn on_exit(&mut self) {
-        self.session_write();
         self.themes.flush();
+        // after the flush: the record follows the setting as saved, by whichever instance
+        self.session_write();
     }
 
     /// Selects a style, keeping the colors (menu, tests).

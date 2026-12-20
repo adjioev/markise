@@ -141,24 +141,44 @@ impl LastSession {
         })
     }
 
-    /// Drops the folder and documents that are gone on disk; returns what was dropped. The
-    /// document in front stays in front when it is still there.
-    pub fn without_missing(mut self) -> (LastSession, Vec<PathBuf>) {
+    /// Resolves every path as opening it would (symbolic links and `..` resolved: the real
+    /// file) and drops what is gone on disk or lies in the app's state folder `state_dir` (crash
+    /// drafts: never reopened from here, also not through a link); returns what was dropped.
+    /// The document in front stays in front when it is still there.
+    pub fn checked(mut self, state_dir: &Path) -> (LastSession, Vec<PathBuf>) {
+        let state = std::fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
         let mut missing = Vec::new();
         if let Some(f) = self.folder.take() {
-            if f.is_dir() {
-                self.folder = Some(f);
-            } else {
-                missing.push(f);
+            match resolve(&f, &state) {
+                Some(real) if real.is_dir() => self.folder = Some(real),
+                _ => missing.push(f),
             }
         }
-        let active = self.documents.get(self.active).map(|d| d.path.clone());
-        let (kept, gone): (Vec<_>, Vec<_>) = self.documents.into_iter().partition(|d| d.path.is_file());
-        missing.extend(gone.into_iter().map(|d| d.path));
-        self.active = active.and_then(|p| kept.iter().position(|d| d.path == p)).unwrap_or(0);
+        let mut kept = Vec::new();
+        let mut active = 0;
+        for (i, mut d) in self.documents.into_iter().enumerate() {
+            match resolve(&d.path, &state) {
+                Some(real) if real.is_file() => {
+                    if i == self.active {
+                        active = kept.len();
+                    }
+                    d.path = real;
+                    kept.push(d);
+                }
+                _ => missing.push(d.path),
+            }
+        }
+        self.active = active;
         self.documents = kept;
         (self, missing)
     }
+}
+
+/// The real path of `p` (as [`std::fs::canonicalize`]); `None` when it does not exist or lies
+/// inside `state` (an already canonical folder).
+fn resolve(p: &Path, state: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(p).ok()?;
+    (!real.starts_with(state)).then_some(real)
 }
 
 fn doc_to_json(d: &SessionDoc) -> Option<Value> {
@@ -300,19 +320,59 @@ mod tests {
     #[test]
     fn missing_files_and_folders_are_dropped_and_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let kept = dir.path().join("kept.md");
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let kept = root.join("kept.md");
         std::fs::write(&kept, "x").unwrap();
-        let gone = dir.path().join("gone.md");
+        let gone = root.join("gone.md");
         let s = LastSession {
-            folder: Some(dir.path().join("no-such-folder")),
+            folder: Some(root.join("no-such-folder")),
             documents: vec![doc(&gone, SessionView::Rendered), doc(&kept, SessionView::Source)],
             active: 1,
         };
-        let (s, missing) = s.without_missing();
-        assert_eq!(missing, vec![dir.path().join("no-such-folder"), gone]);
+        let (s, missing) = s.checked(&state);
+        assert_eq!(missing, vec![root.join("no-such-folder"), gone]);
         assert_eq!(s.folder, None);
         assert_eq!(s.active_document().map(|d| d.path.clone()), Some(kept));
         assert_eq!(s.active, 0, "the front document is still in front");
+    }
+
+    /// Codex review of #290: a recorded note replaced by a link to a crash draft is not
+    /// reopened as a document; paths come back resolved, as opening them would.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_resolved_and_drafts_in_the_state_folder_are_never_reopened() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let state = root.join("state");
+        std::fs::create_dir_all(state.join("session-1")).unwrap();
+        let draft = state.join("session-1").join("draft.md");
+        std::fs::write(&draft, "unsaved").unwrap();
+        let note = root.join("note.md");
+        std::os::unix::fs::symlink(&draft, &note).unwrap();
+        let real = root.join("real.md");
+        std::fs::write(&real, "x").unwrap();
+        let alias = root.join("alias.md");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let s = LastSession {
+            folder: Some(root.join("state").join("..")),
+            documents: vec![doc(&note, SessionView::Rendered), doc(&alias, SessionView::Rendered)],
+            active: 1,
+        };
+        let (s, missing) = s.checked(&state);
+        assert_eq!(missing, vec![note]);
+        assert_eq!(s.folder, Some(root.clone()));
+        assert_eq!(s.documents.len(), 1);
+        assert_eq!(s.documents[0].path, real, "the real file, as Open would show it");
+        // the state folder itself (or a draft named directly) is never restored
+        let s = LastSession {
+            folder: Some(state.clone()),
+            documents: vec![doc(&draft, SessionView::Rendered)],
+            active: 0,
+        };
+        let (s, missing) = s.checked(&state);
+        assert!(s.is_empty() && missing.len() == 2, "{s:?}");
     }
 
     #[test]

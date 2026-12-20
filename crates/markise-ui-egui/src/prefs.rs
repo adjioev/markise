@@ -1926,7 +1926,15 @@ pub fn section_at_defaults(s: Section, v: &Values) -> bool {
                 && v.show_recent
                 && (v.zoom - 1.0).abs() < 1e-3
         }
-        Section::Files => v.images == ImageSettings::default() && v.files == Default::default(),
+        // (session restore is a General row: Files → Reset to Defaults leaves it alone)
+        Section::Files => {
+            v.images == ImageSettings::default()
+                && v.files
+                    == markise_engine::settings::FileSettings {
+                        restore_session: v.files.restore_session,
+                        ..Default::default()
+                    }
+        }
         Section::General | Section::Export => true,
     }
 }

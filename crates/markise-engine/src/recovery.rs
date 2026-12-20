@@ -101,8 +101,8 @@ impl Worker {
                         .unwrap_or_default();
                     recent.truncate(30);
                     let recent_files = recent.iter().filter(|p| p.is_file()).cloned().collect();
-                    let last = crate::last_session::load(&crate::last_session::session_path(&root))
-                        .map(crate::last_session::LastSession::without_missing);
+                    let last =
+                        crate::last_session::load(&crate::last_session::session_path(&root)).map(|s| s.checked(&root));
                     let _ = events.send(Event::Ready {
                         drafts,
                         recent: recent.clone(),

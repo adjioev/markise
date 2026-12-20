@@ -76,6 +76,9 @@ pub struct SourceEditor {
     center_line: Option<f32>,
     /// Scroll so that the viewport top is at this content y on the next frame.
     scroll_px: Option<f64>,
+    /// Scroll so that this physical line is at the top on the next frame, placed once the
+    /// pane's real width is known (session restore: wrapped lines move with the width).
+    top_line: Option<usize>,
     focus_next: bool,
     hscroll: f32,
     widget: Option<egui::Id>,
@@ -105,14 +108,50 @@ fn source_anchor(viewer: &DocViewer) -> Option<(usize, usize, f32)> {
 /// paragraph is cut there, so a huge file costs no full scan per frame.
 const PARAGRAPH_SCAN: usize = 64 * 1024;
 
-/// The paragraph around byte `at`: from after the previous blank line to the next one.
+/// The paragraph around byte `at`: its lines from after the previous blank line to before the
+/// next one (a blank line holds only whitespace; `\n` and `\r\n` endings). On a blank line,
+/// that line alone.
 pub fn paragraph_around(text: &str, at: usize) -> std::ops::Range<usize> {
     let at = text.floor_char_boundary(at.min(text.len()));
     let lo = text.floor_char_boundary(at.saturating_sub(PARAGRAPH_SCAN));
     let hi = text.ceil_char_boundary((at + PARAGRAPH_SCAN).min(text.len()));
-    let start = text[lo..at].rfind("\n\n").map_or(lo, |i| lo + i + 2);
-    let end = text[at..hi].find("\n\n").map_or(hi, |i| at + i + 1);
+    let first = line_start(text, lo, at);
+    let last_end = line_end(text, at, hi);
+    if is_blank(&text[first..last_end]) {
+        return first..last_end;
+    }
+    let mut start = first;
+    while start > lo {
+        let prev = line_start(text, lo, start - 1);
+        if is_blank(&text[prev..start]) {
+            break;
+        }
+        start = prev;
+    }
+    let mut end = last_end;
+    while end < hi {
+        let next = line_end(text, end, hi);
+        if is_blank(&text[end..next]) {
+            break;
+        }
+        end = next;
+    }
     start..end
+}
+
+/// The start of the line holding byte `i`, not before `lo`.
+fn line_start(text: &str, lo: usize, i: usize) -> usize {
+    text[lo..i].rfind('\n').map_or(lo, |p| lo + p + 1)
+}
+
+/// The end of the line holding byte `i` (after its line break), not after `hi`.
+fn line_end(text: &str, i: usize, hi: usize) -> usize {
+    text[i..hi].find('\n').map_or(hi, |p| i + p + 1)
+}
+
+/// A line of whitespace only (its line break included).
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
 }
 
 /// Document y of the top and bottom of the caret's paragraph in the source view.
@@ -157,6 +196,7 @@ impl SourceEditor {
             pending_copy: None,
             center_line: None,
             scroll_px: None,
+            top_line: None,
             find_reveal: false,
             focus_next: false,
             hscroll: 0.0,
@@ -193,17 +233,27 @@ impl SourceEditor {
     pub fn center_line(&mut self, line: f32) {
         self.center_line = Some(line);
         self.scroll_px = None;
+        self.top_line = None;
     }
 
     /// Puts the viewport top at content y `y` on the next frame (Side by Side sync).
     pub fn scroll_to_px(&mut self, y: f64) {
         self.scroll_px = Some(y.max(0.0));
         self.center_line = None;
+        self.top_line = None;
+    }
+
+    /// Puts physical line `line` at the viewport top on the next frame, laid out at the pane's
+    /// real width (session restore).
+    pub fn top_line(&mut self, line: usize) {
+        self.top_line = Some(line);
+        self.center_line = None;
+        self.scroll_px = None;
     }
 
     /// A programmatic scroll is waiting for the next frame.
     pub fn scroll_pending(&self) -> bool {
-        self.center_line.is_some() || self.scroll_px.is_some()
+        self.center_line.is_some() || self.scroll_px.is_some() || self.top_line.is_some()
     }
 
     /// Lays out and runs the editor in the space left in `ui`. `editable`: edits are accepted
@@ -304,6 +354,13 @@ impl SourceEditor {
             && let Some(p) = viewer.ed.source.as_mut()
         {
             p.view.scroll_to_y(y);
+        }
+        if let Some(l) = self.top_line.take() {
+            let text = viewer.ed.session.text();
+            if let Some(p) = viewer.ed.source.as_mut() {
+                let y = p.view.y_of_line(text, l as f32);
+                p.view.scroll_to_y(y);
+            }
         }
 
         // ---- wheel / trackpad (smooth scrolling, issue #86)

@@ -217,6 +217,37 @@ fn source_dimming_keeps_the_caret_paragraph() {
     let r = markise_ui_egui::source::paragraph_around(text, at);
     assert_eq!(&text[r], "Second paragraph\nspans two lines.\n");
     assert_eq!(markise_ui_egui::source::paragraph_around(text, 0), 0..19);
+    // Codex review of #290: CRLF endings and blank lines of spaces end a paragraph too
+    let crlf = "a\r\n\r\nb\r\nc\r\n\r\nd";
+    let r = markise_ui_egui::source::paragraph_around(crlf, crlf.find('c').unwrap());
+    assert_eq!(&crlf[r], "b\r\nc\r\n");
+    let spaces = "one\n  \t\ntwo\nthree\n \nfour";
+    let r = markise_ui_egui::source::paragraph_around(spaces, spaces.find("three").unwrap());
+    assert_eq!(&spaces[r], "two\nthree\n");
+}
+
+/// Codex review of #290: Esc during an input method composition (here in Source mode) belongs
+/// to the composition, not to focus mode.
+#[test]
+fn esc_during_a_composition_does_not_leave_focus_mode() {
+    let mut h = open("ime", "# Title\n\nSome words here.\n");
+    command(&mut h, "view.focusMode");
+    h.state_mut().set_view_mode(ViewMode::Source);
+    h.run_steps(3);
+    click_into_document(&mut h);
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "ka".into(),
+        active_range_chars: None,
+    }));
+    h.run_steps(1);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().focus_mode(), "Esc went to the composition");
+    h.event(egui::Event::Ime(egui::ImeEvent::Commit("か".into())));
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().focus_mode(), "after the commit Esc leaves");
 }
 
 #[test]

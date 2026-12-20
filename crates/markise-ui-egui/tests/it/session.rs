@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use egui_kittest::Harness;
 use markise_engine::last_session::{LastSession, SessionView};
+use std::sync::{Arc, Condvar, Mutex};
+
+use markise_engine::load::{ProgressiveOpts, Stage, StageHook};
 use markise_ui_egui::{AppOptions, ConfigDir, MarkiseApp, ViewMode};
 
 fn tmpdir(name: &str) -> PathBuf {
@@ -18,12 +21,18 @@ fn tmpdir(name: &str) -> PathBuf {
 }
 
 fn harness(open: Vec<PathBuf>, cfg: &Path) -> Harness<'static, MarkiseApp> {
-    let app = MarkiseApp::new(AppOptions {
+    harness_with(open, cfg, |_| {})
+}
+
+fn harness_with(open: Vec<PathBuf>, cfg: &Path, more: impl FnOnce(&mut AppOptions)) -> Harness<'static, MarkiseApp> {
+    let mut opts = AppOptions {
         open,
         config: ConfigDir::Dir(cfg.to_path_buf()),
         session: true,
         ..common::no_watch()
-    });
+    };
+    more(&mut opts);
+    let app = MarkiseApp::new(opts);
     Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
         .build_ui_state(|ui, app: &mut MarkiseApp| app.ui(ui), app)
@@ -199,4 +208,147 @@ fn an_untitled_draft_is_never_recorded() {
     assert_eq!(h.state().current_session(), LastSession::default());
     quit(h);
     assert!(!session_file(&cfg).exists(), "nothing to restore");
+}
+
+/// Codex review of #290: the first-launch tutorial waits for the last session, so a start that
+/// reopens one does not show the tutorial instead (the settings may arrive first).
+#[test]
+fn the_first_launch_tutorial_waits_for_the_last_session() {
+    let (cfg, _folder, file) = notes("tutorial");
+    let mut h = harness(vec![file.clone()], &cfg);
+    wait_until(&mut h, "open", started);
+    quit(h);
+    let mut h = harness_with(vec![], &cfg, |o| o.welcome = true);
+    wait_until(&mut h, "restored", |a| started(a) && a.model().is_some());
+    assert_eq!(
+        h.state().document_path(),
+        Some(file.as_path()),
+        "the session, not the tutorial"
+    );
+    assert!(!h.state().is_untitled());
+}
+
+/// Holds the progressive loader's rest thread before it parses, until released.
+type Gate = Arc<(Mutex<bool>, Condvar)>;
+
+fn rest_gate(gate: &Gate) -> StageHook {
+    let g = gate.clone();
+    Arc::new(move |st, _| {
+        if st == Stage::Parse && std::thread::current().name() == Some("markise-load-rest") {
+            let (m, cv) = &*g;
+            let mut held = m.lock().unwrap();
+            while *held {
+                held = cv.wait(held).unwrap();
+            }
+        }
+    })
+}
+
+fn release(gate: &Gate) {
+    *gate.0.lock().unwrap() = false;
+    gate.1.notify_all();
+}
+
+/// Codex review of #290: a reader who moves the caret in the first part of a progressively
+/// opened document keeps their place when the rest arrives (no recorded place forced on them).
+#[test]
+fn the_reader_keeps_their_place_when_a_progressive_open_completes() {
+    let root = tmpdir("progressive");
+    let cfg = root.join("config");
+    let file = root.join("big.md");
+    let text: String = (0..800)
+        .map(|i| format!("Paragraph number {i} with some words.\n\n"))
+        .collect();
+    std::fs::write(&file, &text).unwrap();
+    let recorded = text.find("Paragraph number 700").unwrap();
+    {
+        let mut h = harness(vec![file.clone()], &cfg);
+        wait_until(&mut h, "open", started);
+        set_caret(&mut h, recorded);
+        h.state_mut().set_view_mode(ViewMode::Source);
+        h.run_steps(3);
+        quit(h);
+    }
+    let gate: Gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let mut h = harness_with(vec![], &cfg, |o| {
+        o.progressive = Some(ProgressiveOpts {
+            min_bytes: 16 << 10,
+            prefix_bytes: 4 << 10,
+        });
+        o.load_hook = Some(rest_gate(&gate));
+    });
+    wait_until(&mut h, "the first part", |a| a.is_partial());
+    let mine = text.find("Paragraph number 3 ").unwrap();
+    set_caret(&mut h, mine);
+    release(&gate);
+    wait_until(&mut h, "whole", |a| !a.is_partial() && started(a));
+    h.run_steps(2);
+    assert_eq!(caret(h.state_mut()), mine, "the reader's caret");
+    assert_eq!(h.state().view_mode(), ViewMode::Rendered, "the reader's view");
+}
+
+/// Codex review of #290: in Source mode the top line comes back where it was with long wrapped
+/// lines (placed at the pane's real width, not a fallback one).
+#[test]
+fn the_source_top_line_comes_back_with_wrapped_lines() {
+    let root = tmpdir("wrapped");
+    let cfg = root.join("config");
+    let file = root.join("wrapped.md");
+    let words = "word ".repeat(80);
+    let text: String = (0..120).map(|i| format!("Line {i} {words}\n")).collect();
+    std::fs::write(&file, &text).unwrap();
+    let at = text.find("Line 60 ").unwrap();
+    let before = {
+        let mut h = harness(vec![file.clone()], &cfg);
+        wait_until(&mut h, "open", started);
+        set_caret(&mut h, at);
+        h.state_mut().viewer().unwrap().ed.view.scroll_to_source(at, 0, 0.0);
+        h.run_steps(2);
+        h.state_mut().set_view_mode(ViewMode::Source);
+        h.run_steps(4);
+        let top = h.state().source_top_line().unwrap();
+        quit(h);
+        top
+    };
+    assert!(before > 20.0, "scrolled: {before}");
+    let mut h = harness(vec![], &cfg);
+    wait_until(&mut h, "restored", |a| started(a) && a.model().is_some());
+    h.run_steps(4);
+    let top = h.state().source_top_line().unwrap();
+    assert!((top.floor() - before.floor()).abs() < 1.0, "top line {top} vs {before}");
+}
+
+/// Codex review of #290: the record is shared by every instance; one quitting after another
+/// turned the setting off does not write it back from its stale copy of the setting.
+#[test]
+fn a_second_instance_respects_the_setting_saved_by_the_first() {
+    let (cfg, _folder, file) = notes("two");
+    let mut b = harness(vec![file], &cfg);
+    wait_until(&mut b, "open", started);
+    // instance A turns restoring off and quits (its record is removed)
+    {
+        let mut a = harness(vec![], &cfg);
+        wait_until(&mut a, "start", started);
+        a.state_mut().set_restore_session(false);
+        a.run_steps(2);
+        quit(a);
+    }
+    assert!(!session_file(&cfg).exists());
+    quit(b);
+    assert!(!session_file(&cfg).exists(), "B follows the saved setting");
+}
+
+/// Codex review of #290: Files → Reset to Defaults does not reset the (General) session
+/// setting, so turning restoring off does not leave that button enabled for good.
+#[test]
+fn restore_off_keeps_the_files_section_at_its_defaults() {
+    use markise_ui_egui::prefs::{Section, section_at_defaults};
+    let root = tmpdir("prefs");
+    let mut h = harness(vec![], &root.join("config"));
+    wait_until(&mut h, "start", started);
+    assert!(section_at_defaults(Section::Files, &h.state().preference_values()));
+    h.state_mut().set_restore_session(false);
+    h.run_steps(2);
+    assert!(!h.state().theme_manager().file_settings().restore_session);
+    assert!(section_at_defaults(Section::Files, &h.state().preference_values()));
 }

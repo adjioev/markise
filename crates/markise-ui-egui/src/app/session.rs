@@ -19,6 +19,10 @@ pub(super) struct SessionRestore {
     waiting: Option<(LastSession, Vec<PathBuf>)>,
     /// The document being reopened: its place is applied once it is installed whole.
     doc: Option<SessionDoc>,
+    /// The reopened document's revision, caret and top block when its first part was shown
+    /// (progressive open): if the reader changes them before the rest arrives, the recorded
+    /// place is not forced on them.
+    seen: Option<(u64, markise_doc::Selection, usize)>,
 }
 
 impl SessionRestore {
@@ -28,6 +32,7 @@ impl SessionRestore {
             allowed: enabled && nothing_to_open,
             waiting: None,
             doc: None,
+            seen: None,
         }
     }
 }
@@ -46,6 +51,19 @@ fn mode_of(v: SessionView) -> ViewMode {
         SessionView::Source => ViewMode::Source,
         SessionView::SideBySide => ViewMode::SideBySide,
     }
+}
+
+/// Input of the reader in this frame (typing, clicking, scrolling): it takes over from a
+/// position still to be restored.
+fn reader_input(ctx: &Context) -> bool {
+    use egui::Event as E;
+    ctx.input(|i| {
+        i.events.iter().any(|e| match e {
+            E::Key { pressed, .. } | E::PointerButton { pressed, .. } => *pressed,
+            E::Text(_) | E::Paste(_) | E::Cut | E::Ime(_) | E::MouseWheel { .. } => true,
+            _ => false,
+        })
+    })
 }
 
 /// "a.md", "b.md and c.md", "a.md and 2 more" for the missing-files notice.
@@ -86,6 +104,11 @@ impl MarkiseApp {
         self.session.allowed = false;
         self.session.waiting = None;
         self.session.doc = None;
+    }
+
+    /// The last session is not read or not started yet (the first-launch tutorial waits).
+    pub(super) fn session_deciding(&self) -> bool {
+        self.session.allowed || self.session.waiting.is_some()
     }
 
     /// Nothing of the restore is outstanding (tests: background settled).
@@ -139,11 +162,40 @@ impl MarkiseApp {
     fn session_follow_doc(&mut self) {
         let Some(want) = self.session.doc.as_ref() else { return };
         let here = self.document_path() == Some(want.path.as_path());
-        if here && !self.is_loading() && !self.is_partial() {
+        if here && self.reader_took_over() {
+            self.session.doc = None;
+            self.session.seen = None;
+        } else if here && !self.is_loading() && !self.is_partial() {
             let d = self.session.doc.take().expect("checked");
+            self.session.seen = None;
             self.session_apply(d);
         } else if !here && !self.is_loading() && self.pending_open.is_empty() {
             self.session.doc = None;
+        }
+    }
+
+    /// While the reopened document is shown before it is whole (progressive open): the reader
+    /// typed, clicked, scrolled or moved the caret.
+    fn reader_took_over(&mut self) -> bool {
+        if self.ctx.as_ref().is_some_and(reader_input) {
+            return true;
+        }
+        let Some(d) = self.doc.as_ref() else { return false };
+        let now = (
+            d.viewer.ed.session.revision().counter,
+            d.viewer.ed.session.selection().clone(),
+            d.viewer.ed.view.source_anchor().0,
+        );
+        if !self.is_partial() {
+            // (the whole document replaced the part in place: its state is not compared)
+            return false;
+        }
+        match &self.session.seen {
+            Some(seen) => *seen != now,
+            None => {
+                self.session.seen = Some(now);
+                false
+            }
         }
     }
 
@@ -164,14 +216,13 @@ impl MarkiseApp {
         }
     }
 
-    /// Full Source mode: the source line holding `offset` at the top.
+    /// Full Source mode: the source line holding `offset` at the top, placed when the pane is
+    /// laid out at its real width (its y depends on how the lines above it wrap).
     fn session_scroll_source(&mut self, offset: usize) {
         let Some(d) = self.doc.as_mut() else { return };
         let Some(p) = d.viewer.ed.source.as_ref() else { return };
-        let text = d.viewer.ed.session.text();
-        let line = p.view.line_of(text, offset);
-        let y = p.view.y_of_line(text, line as f32);
-        d.source_ui.scroll_to_px(y);
+        let line = p.view.line_of(d.viewer.ed.session.text(), offset);
+        d.source_ui.top_line(line);
     }
 
     /// What is open now, as the session to restore.
@@ -214,13 +265,31 @@ impl MarkiseApp {
         Some(ScrollPos { offset, nth, dy })
     }
 
+    /// The setting as the settings file holds it now: another instance may have turned it off
+    /// since this one read it (the record is shared). Read at quit only.
+    fn restore_session_saved(&self) -> bool {
+        match self.themes.settings_file() {
+            Some(f) if f.is_file() => markise_engine::settings::Settings::load(&f).files.restore_session,
+            _ => self.themes.file_settings().restore_session,
+        }
+    }
+
+    /// Turns session restore on or off (Preferences → General; tests).
+    pub fn set_restore_session(&mut self, on: bool) {
+        let files = markise_engine::settings::FileSettings {
+            restore_session: on,
+            ..self.themes.file_settings()
+        };
+        self.themes.set_file_settings(files);
+    }
+
     /// At quit: records the session, or removes the record when restoring is off.
     pub(super) fn session_write(&mut self) {
         if !self.session.enabled {
             return;
         }
         let Some(file) = self.session_file() else { return };
-        let result = if self.themes.file_settings().restore_session {
+        let result = if self.restore_session_saved() {
             last_session::save(&file, &self.current_session())
         } else {
             last_session::forget(&file)
