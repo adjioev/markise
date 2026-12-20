@@ -390,18 +390,19 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("view.zoomIn", "Zoom In", &[both("Shift+Cmd+=", "Ctrl+Shift+=")]),
     app("view.zoomOut", "Zoom Out", &[both("Shift+Cmd+-", "Ctrl+Shift+-")]),
     app("view.actualSize", "Actual Size", &[both("Shift+Cmd+0", "Ctrl+Shift+0")]),
-    // folding (issue #291): view state, never written to the file
-    app("view.fold", "Fold", &[both("Opt+Cmd+[", "Ctrl+Alt+[")]),
-    app("view.unfold", "Unfold", &[both("Opt+Cmd+]", "Ctrl+Alt+]")]),
+    // folding (issue #291): view state, never written to the file. Elsewhere no Ctrl+Alt: that
+    // is AltGr on many keyboard layouts, which types characters such as [ and ]
+    app("view.fold", "Fold", &[both("Opt+Cmd+[", "Ctrl+Shift+F")]),
+    app("view.unfold", "Unfold", &[both("Opt+Cmd+]", "Ctrl+Shift+G")]),
     app(
         "view.foldAll",
         "Fold All Sections",
-        &[both("Ctrl+Opt+Cmd+[", "Ctrl+Alt+Shift+F")],
+        &[both("Ctrl+Opt+Cmd+[", "Ctrl+Shift+J")],
     ),
     app(
         "view.unfoldAll",
         "Unfold All",
-        &[both("Ctrl+Opt+Cmd+]", "Ctrl+Alt+Shift+U")],
+        &[both("Ctrl+Opt+Cmd+]", "Ctrl+Shift+Y")],
     ),
     // source editor display preferences (spec 02 §12.1.1): Preferences → Source Mode; no menu item
     app("view.sourceLineNumbers", "Line Numbers", &[]),
@@ -856,6 +857,16 @@ mod tests {
         assert_eq!(accelerator_text(&up).as_deref(), Some("Super+ArrowUp"));
         let f11 = Chord::parse("F11", Platform::Other).unwrap();
         assert_eq!(accelerator_text(&f11).as_deref(), Some("F11"));
+    }
+
+    /// Issue #291 review: Ctrl+Alt is AltGr on many layouts (it types `[`, `]`, `{` …), so the
+    /// folding commands' chords elsewhere use none.
+    #[test]
+    fn folding_chords_are_no_altgr_combinations() {
+        for id in ["view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"] {
+            let c = descriptor_chord(app_command(id).unwrap(), Platform::Other).unwrap();
+            assert!(!(c.ctrl && c.alt), "{id}: {c:?}");
+        }
     }
 
     #[test]

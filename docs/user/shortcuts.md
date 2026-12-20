@@ -163,10 +163,10 @@ While the keyboard is in the form. Other document commands wait until it closes.
 | Toggle Sidebar | Shift+Cmd+L | Ctrl+Shift+L |
 | Zoom In / Zoom Out | Shift+Cmd+= / Shift+Cmd+- | Ctrl+Shift+= / Ctrl+Shift+- |
 | Actual Size | Shift+Cmd+0 | Ctrl+Shift+0 |
-| Fold (section or code block at the caret) | Alt+Cmd+[ | Ctrl+Alt+[ |
-| Unfold | Alt+Cmd+] | Ctrl+Alt+] |
-| Fold All Sections | Ctrl+Alt+Cmd+[ | Ctrl+Alt+Shift+F |
-| Unfold All | Ctrl+Alt+Cmd+] | Ctrl+Alt+Shift+U |
+| Fold (section or code block at the caret) | Alt+Cmd+[ | Ctrl+Shift+F |
+| Unfold | Alt+Cmd+] | Ctrl+Shift+G |
+| Fold All Sections | Ctrl+Alt+Cmd+[ | Ctrl+Shift+J |
+| Unfold All | Ctrl+Alt+Cmd+] | Ctrl+Shift+Y |
 | Full Screen | Ctrl+Cmd+F | F11 |
 | Back / Forward | Alt+Cmd+← / Alt+Cmd+→ | Alt+← / Alt+→ |
 | Keyboard Shortcuts | Shift+Cmd+/ | Ctrl+Shift+/ |

@@ -172,19 +172,27 @@ put back when the document is opened again), which a session restore can store a
 - **Edits.** Starts and ends move with the text. A fold whose start an edit rewrote goes; one the
   re-parsed blocks reach is read again from the document, so a heading written into a section ends
   it there and one removed lets it run on; an edit inside the heading itself keeps the end it had.
-  Typing anywhere else touches no fold and derives nothing. A model rebuilt from scratch finds its
-  folds again by position.
+  Typing anywhere else touches no fold and derives nothing. The folds move once per edit, before the
+  items do, however the items follow (a re-paged region or a rebuild then finds them where they
+  are). A composed edit such as Replace All moves them patch by patch, as the reader's callout
+  choices: one between two replacements stays.
 - **Unfolding.** The caret going into a fold, a search hit, an edit landing there, an outline click
-  and a link to a heading inside it open the folds that hide it, as for a callout. Folding around the
-  caret moves the caret to the end of what the fold shows.
+  and a link to a heading inside it open the folds that hide it, as for a callout. A section that runs
+  to the end of the text hides that end too. Folding leaves nothing that acts on the text out of
+  sight: a selection with an end in the fold collapses to a caret where it shows (the end of what the
+  fold keeps, or its shown end), an IME composition aimed there is cancelled, and the selection
+  changes as a find hit's does, so no literal hint is materialised and the text never changes.
 - **Heights.** A folded code block's first item is estimated as one line and the note. A page holding
   part of a fold of the reader's is estimated, not taken as measured: its shown share of bytes of the
   statistics' height, plus the folded headings standing in it. Pages wholly inside a fold have no
   height, as inside a closed `<details>`.
 - **Source mode** folds away the same lines (`SourceView::set_hidden`: whole lines of no height, kept
-  in step with edits like the text); vertical moves step over them, and a source caret that gets into
-  one (across a line break, by Page Down, a find hit) opens it. The toggles stand in the room left of
-  the text, one leaf read per run of lines.
+  in step with edits like the text); items wholly folded away are passed as one, so a frame after
+  folding a 10 MiB section lays out a screen's worth. Vertical moves step over folded lines, and a
+  source caret that gets into one (across a line break, by Page Down, a find hit) opens it before the
+  view scrolls to it. The toggles stand in the room left of the text, one leaf read per run of lines;
+  the rendered view keeps code blocks' line counts by block, so a warm frame reads none.
+- **Shortcuts** on Windows and Linux use no Ctrl+Alt, which is AltGr on many keyboard layouts.
 
 Measured 2026-12-21 with `cargo bench -p markise-layout --bench layout -- folds/`: the 10 MiB corpus,
 paged, release, Apple Silicon, other builds running on the machine, so upper bounds.
@@ -195,6 +203,7 @@ paged, release, Apple Silicon, other builds running on the machine, so upper bou
 | A warm frame | 1.5 µs | 1.6 µs |
 | A keystroke that derives the disclosures again (model, view) | 0.27 ms | 1.9 ms |
 | Total height | 25,780,234 pt | 98,157 pt |
+| Source mode: fold a 10 MiB section under the top, frame, unfold, frame | | 0.7 ms |
 
 The keystroke measured is one the cross-block index reports (the corpus has a callout there), so the
 view derives again, O(folds); typing that touches no marker and no fold derives nothing (test

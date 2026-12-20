@@ -26,7 +26,7 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
 - Sections fold under their headings and code blocks fold to their first line (issue #291): a
   chevron in the margin beside a heading or a code block, also in Source Code Mode, and **View →
   Folding** with **Fold**, **Unfold**, **Fold All Sections** and **Unfold All** (Alt+Cmd+[ and
-  Alt+Cmd+] on macOS, Ctrl+Alt+[ and Ctrl+Alt+] on Windows and Linux). Folding never changes the
+  Alt+Cmd+] on macOS, Ctrl+Shift+F and Ctrl+Shift+G on Windows and Linux). Folding never changes the
   file; the caret, a search hit, the outline or a link going into a fold opens it. Folds are kept
   per document while Markise runs.
 
