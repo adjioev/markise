@@ -162,6 +162,9 @@ fn disabled_commands_are_listed_disabled_and_do_not_run() {
 fn typing_gt_in_quick_open_switches_to_commands_and_back() {
     let mut h = open("quick", "Note\n");
     let ctx = h.ctx.clone();
+    let surface = h.state_mut().viewer().unwrap().surface_id().unwrap();
+    ctx.memory_mut(|m| m.request_focus(surface));
+    steps(&mut h, 1);
     h.state_mut().menu_action(&ctx, &MenuAction::Command("file.quickOpen"));
     steps(&mut h, 2);
     assert!(h.state().find_and_quick_open().1);
@@ -181,8 +184,15 @@ fn typing_gt_in_quick_open_switches_to_commands_and_back() {
     steps(&mut h, 2);
     assert!(!h.state().is_palette_open(), "without > it is Quick Open again");
     assert!(h.state().find_and_quick_open().1);
+    // the palette's shortcut in Quick Open replaces it; closing gives the document the keyboard
+    open_palette(&mut h);
+    assert!(!h.state().find_and_quick_open().1);
     h.key_press(Key::Escape);
     steps(&mut h, 2);
-    assert!(!h.state().find_and_quick_open().1);
+    assert!(!h.state().is_palette_open());
+    assert!(
+        ctx.memory(|m| m.has_focus(surface)),
+        "the document has the keyboard again"
+    );
     assert_eq!(h.state().document_text().unwrap(), "Note\n");
 }

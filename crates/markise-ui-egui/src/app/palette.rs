@@ -156,8 +156,16 @@ fn command_row(ui: &mut egui::Ui, command: &Command, selected: bool) -> egui::Re
 impl MarkiseApp {
     /// View → Command Palette….
     pub(super) fn open_palette(&mut self, ctx: &Context) {
-        let previous_focus = ctx.memory(|m| m.focused());
+        let previous_focus = self.focus_behind_finders(ctx);
         self.show_palette(String::new(), previous_focus, false);
+    }
+
+    /// The focus Quick Open or the palette gives back on closing: the one it took over from
+    /// when either is open (opening one replaces the other), else the focus now.
+    pub(super) fn focus_behind_finders(&self, ctx: &Context) -> Option<egui::Id> {
+        let palette = self.palette.open.then_some(self.palette.previous_focus);
+        let open = palette.or(self.quick.focus_to_restore());
+        open.unwrap_or_else(|| ctx.memory(|m| m.focused()))
     }
 
     /// Opens the palette with `query`; `previous_focus` gets the keyboard back when it closes.

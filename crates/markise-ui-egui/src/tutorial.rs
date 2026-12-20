@@ -180,6 +180,7 @@ mod tests {
             ("<kbd>⌥⌘F</kbd>", "find.replace"),
             ("<kbd>⇧⌘O</kbd>", "file.openFolder"),
             ("<kbd>⌘P</kbd>", "file.quickOpen"),
+            ("<kbd>⇧⌘P</kbd>", "view.commandPalette"),
             ("<kbd>⌥⌘←</kbd>", "go.back"),
             ("<kbd>⌥⌘→</kbd>", "go.forward"),
             ("<kbd>⇧⌘=</kbd>", "view.zoomIn"),

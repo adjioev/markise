@@ -18,10 +18,15 @@ impl QuickOpen {
         self.open = false;
         self.search = None;
     }
+
+    /// The focus to give back on closing, while the window is open.
+    pub(super) fn focus_to_restore(&self) -> Option<Option<egui::Id>> {
+        self.open.then_some(self.previous_focus)
+    }
 }
 impl MarkiseApp {
     pub(super) fn open_quick(&mut self, ctx: &Context) {
-        let previous_focus = ctx.memory(|m| m.focused());
+        let previous_focus = self.focus_behind_finders(ctx);
         self.show_quick(String::new(), previous_focus);
     }
 
