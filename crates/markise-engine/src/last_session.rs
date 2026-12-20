@@ -284,10 +284,12 @@ mod tests {
             .unwrap();
         assert!(s.is_empty(), "{s:?}");
         // unknown view and odd numbers fall back to defaults
-        let s = LastSession::from_json(
-            r#"{"version":1,"active":9,"documents":[{"path":"/a.md","view":"weird","caret":-1,"scroll":{"dy":"x"}}]}"#,
-        )
-        .unwrap();
+        // (an absolute path on every platform)
+        let abs = std::env::temp_dir().join("a.md");
+        let doc =
+            serde_json::json!({"path": abs.to_str().unwrap(), "view": "weird", "caret": -1, "scroll": {"dy": "x"}});
+        let s = LastSession::from_json(&serde_json::json!({"version": 1, "active": 9, "documents": [doc]}).to_string())
+            .unwrap();
         let d = &s.documents[0];
         assert_eq!(
             (d.caret, d.view, d.scroll, s.active),
