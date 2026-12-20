@@ -14,7 +14,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use markise_ui_egui::menu::{MenuAction, shortcut_text};
 use markise_ui_egui::palette::{Command, PALETTE_COMMAND};
-use markise_ui_egui::{AppOptions, MarkiseApp};
+use markise_ui_egui::{AppOptions, MarkiseApp, ViewMode};
 
 type H = Harness<'static, MarkiseApp>;
 
@@ -195,4 +195,119 @@ fn typing_gt_in_quick_open_switches_to_commands_and_back() {
         "the document has the keyboard again"
     );
     assert_eq!(h.state().document_text().unwrap(), "Note\n");
+}
+
+fn listed_enabled(h: &H, key: &str) -> Option<bool> {
+    h.state()
+        .palette_listed()
+        .iter()
+        .find(|c| c.key == key)
+        .map(|c| c.enabled)
+}
+
+fn surface(h: &mut H) -> egui::Id {
+    h.state_mut().viewer().unwrap().surface_id().unwrap()
+}
+
+fn click(h: &mut H, p: egui::Pos2) {
+    h.hover_at(p);
+    h.drag_at(p);
+    h.step();
+    h.drop_at(p);
+    steps(h, 2);
+}
+
+/// Codex review of PR #293 (P2): opened through Quick Open, the palette judged the commands
+/// with Quick Open's field focused instead of the pane that gets them.
+#[test]
+fn enablement_is_judged_for_the_pane_that_gets_the_command() {
+    let mut h = open("target", "# A\n\nalpha\n");
+    h.state_mut().set_view_mode(ViewMode::SideBySide);
+    steps(&mut h, 3);
+    let in_source = h.state().menu_model().item("block.heading2").map(|i| i.enabled);
+    assert_eq!(in_source, Some(false), "not available in the focused source pane");
+    let ctx = h.ctx.clone();
+    h.state_mut().menu_action(&ctx, &MenuAction::Command("file.quickOpen"));
+    steps(&mut h, 2);
+    type_text(&mut h, ">heading 2");
+    assert!(h.state().is_palette_open());
+    assert_eq!(listed_enabled(&h, "block.heading2"), Some(false));
+}
+
+/// Codex review of PR #293 (P2): a click into the document dismisses the palette, so its
+/// Enter is the document's again.
+#[test]
+fn a_click_outside_dismisses_the_palette_and_returns_the_keys() {
+    let mut h = open("outside", "alpha\n");
+    open_palette(&mut h);
+    click(&mut h, egui::pos2(940.0, 640.0));
+    assert!(!h.state().is_palette_open(), "dismissed");
+    // Enter is no longer the palette's: its first command (About, or File → New) does not run
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert!(!h.state().is_about_open() && !h.state().is_untitled(), "nothing ran");
+    assert!(h.state().document_path().is_some_and(|p| p.ends_with("note.md")));
+}
+
+/// Codex review of PR #293 (P2): the listed commands belong to the document and view the
+/// palette opened on; replacing either closes it.
+#[test]
+fn another_document_or_view_closes_the_palette() {
+    let mut h = open("replaced", "alpha\n");
+    open_palette(&mut h);
+    h.state_mut().new_document();
+    steps(&mut h, 3);
+    assert!(!h.state().is_palette_open(), "File → New");
+    open_palette(&mut h);
+    h.state_mut().set_view_mode(ViewMode::Source);
+    steps(&mut h, 2);
+    assert!(!h.state().is_palette_open(), "another view");
+}
+
+/// Codex review of PR #293 (P3): Escape closes the palette, not the Find bar under it; and
+/// when the Find bar closes under the palette, closing the palette does not focus its gone field.
+#[test]
+fn escape_and_focus_go_to_the_topmost_finder() {
+    let mut h = open("find", "alpha\n");
+    let id = surface(&mut h);
+    let ctx = h.ctx.clone();
+    ctx.memory_mut(|m| m.request_focus(id));
+    steps(&mut h, 1);
+    h.state_mut().open_find(false);
+    steps(&mut h, 2);
+    open_palette(&mut h);
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    assert!(!h.state().is_palette_open());
+    assert!(h.state().find_and_quick_open().0, "Find stays open");
+    open_palette(&mut h);
+    h.state_mut().close_find();
+    steps(&mut h, 1);
+    assert!(h.state().is_palette_open(), "the palette keeps the keyboard");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(!h.state().is_palette_open());
+    assert!(
+        ctx.memory(|m| m.has_focus(id)),
+        "the document, not the closed Find field"
+    );
+}
+
+/// Codex review of PR #293 (P2): a command disabled after the list was taken does not run.
+#[test]
+fn a_command_disabled_meanwhile_does_not_run() {
+    let mut h = open("meanwhile", "alpha\n");
+    h.state_mut().set_critic_markup(true);
+    steps(&mut h, 2);
+    let before = h.state().comment_view();
+    open_palette(&mut h);
+    type_text(&mut h, "simple markup");
+    assert_eq!(listed_enabled(&h, "view.commentsSimple"), Some(true));
+    // the comment views need comments and suggestions on
+    h.state_mut().set_critic_markup(false);
+    steps(&mut h, 2);
+    assert!(h.state().is_palette_open(), "same document and view");
+    h.key_press(Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(h.state().comment_view(), before, "not run");
 }

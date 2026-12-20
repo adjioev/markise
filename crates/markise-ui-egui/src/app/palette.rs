@@ -25,6 +25,26 @@ pub(super) struct Palette {
     from_quick: bool,
     /// Keys of the commands run from the palette in this session, most recent first.
     recent: Vec<String>,
+    /// The document and view the commands were listed for.
+    target: Option<Target>,
+    /// The search field and the window (last frame): what belongs to the palette.
+    field: Option<egui::Id>,
+    window: Option<(egui::LayerId, egui::Rect)>,
+}
+
+/// What a listed command acts on: another document or view makes the list stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    document: Option<u64>,
+    view: ViewMode,
+    read_mode: bool,
+}
+
+/// Retargets a saved focus that points at a field going away (`gone`) to `to`.
+pub(super) fn retarget(saved: &mut Option<egui::Id>, gone: &[egui::Id], to: Option<egui::Id>) {
+    if saved.is_some_and(|id| gone.contains(&id)) {
+        *saved = to;
+    }
 }
 
 /// Keys the palette takes before the document sees them.
@@ -92,9 +112,13 @@ impl Palette {
         let response = ui.add(field);
         ui.ctx()
             .accesskit_node_builder(response.id, |n| n.set_label(FIELD_LABEL));
+        self.field = Some(response.id);
         if self.focus {
             focus_field_at_end(ui, &response, self.query.chars().count());
             self.focus = false;
+        } else if ui.memory(|m| m.focused().is_none()) {
+            // a press inside the window (a row, the scroll bar) took the field's focus
+            response.request_focus();
         }
         response.changed()
     }
@@ -169,9 +193,12 @@ impl MarkiseApp {
     }
 
     /// Opens the palette with `query`; `previous_focus` gets the keyboard back when it closes.
+    /// The commands are judged with that focus, as they will run.
     pub(super) fn show_palette(&mut self, query: String, previous_focus: Option<egui::Id>, from_quick: bool) {
         self.quick.close();
+        self.focus_for_commands(previous_focus);
         let commands = crate::palette::commands(&self.menu_model());
+        let target = Some(self.palette_target());
         let p = &mut self.palette;
         p.open = true;
         p.query = query;
@@ -179,18 +206,46 @@ impl MarkiseApp {
         p.focus = true;
         p.previous_focus = previous_focus;
         p.from_quick = from_quick;
+        p.target = target;
+        p.field = None;
+        p.window = None;
         p.rank();
+    }
+
+    /// Puts the keyboard focus where a chosen command acts (its enabled state depends on it).
+    fn focus_for_commands(&self, target: Option<egui::Id>) {
+        let Some(ctx) = &self.ctx else { return };
+        ctx.memory_mut(|m| match target {
+            Some(id) => m.request_focus(id),
+            None => {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            }
+        });
+    }
+
+    fn palette_target(&self) -> Target {
+        Target {
+            document: self.doc.as_ref().map(|d| d.id),
+            view: self.view_mode(),
+            read_mode: self.read_mode_on(),
+        }
     }
 
     pub(super) fn palette_window(&mut self, ctx: &Context) {
         if !self.palette.open {
             return;
         }
-        let keys = take_keys(ctx);
+        if self.palette_stale(ctx) {
+            self.dismiss_palette(ctx);
+            return;
+        }
+        let keys = self.palette_keys(ctx);
         self.palette.navigate(keys);
         let mut open = true;
         let mut outcome = Outcome::default();
-        egui::Window::new("Command Palette")
+        let shown = egui::Window::new("Command Palette")
             .id(egui::Id::unique("markise-command-palette"))
             .open(&mut open)
             .collapsible(false)
@@ -198,6 +253,7 @@ impl MarkiseApp {
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0))
             .default_width((ctx.content_rect().width() - 48.0).clamp(240.0, 560.0))
             .show(ctx, |ui| outcome = self.palette.ui(ui, keys));
+        self.palette.window = shown.map(|r| (r.response.layer_id, r.response.rect));
         if outcome.changed && self.palette_query_changed() {
             return;
         }
@@ -207,6 +263,46 @@ impl MarkiseApp {
         }
         if let Some(command) = chosen {
             self.run_palette_command(ctx, &command);
+        }
+    }
+
+    /// The palette's list no longer applies: another document or view, or the user went on
+    /// elsewhere (a press outside the window, the keyboard focus in another window or panel).
+    fn palette_stale(&self, ctx: &Context) -> bool {
+        if self.palette.target != Some(self.palette_target()) {
+            return true;
+        }
+        let Some((layer, rect)) = self.palette.window else {
+            return false;
+        };
+        let pressed_outside = ctx.input(|i| {
+            let pos = i.pointer.interact_pos();
+            i.pointer.any_pressed() && pos.is_some_and(|p| !rect.contains(p))
+        });
+        let focused = ctx.memory(|m| m.focused());
+        let focus_elsewhere = focused
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|r| r.layer_id != layer);
+        pressed_outside || focus_elsewhere
+    }
+
+    /// Arrow keys, Enter and Escape are the palette's while its field has the keyboard (a
+    /// focused row button handles its own Enter).
+    fn palette_keys(&self, ctx: &Context) -> Keys {
+        let focused = ctx.memory(|m| m.focused());
+        let owns = self.palette.focus || focused.is_none() || focused == self.palette.field;
+        if owns { take_keys(ctx) } else { Keys::default() }
+    }
+
+    /// Closes the palette without giving the keyboard back: it went on elsewhere already, or
+    /// its document is gone (then the current document takes it).
+    fn dismiss_palette(&mut self, ctx: &Context) {
+        let document_changed = self.palette.target != Some(self.palette_target());
+        self.palette.previous_focus = None;
+        self.palette.open = false;
+        self.palette.commands.clear();
+        if document_changed && ctx.memory(|m| m.focused()) == self.palette.field {
+            self.focus_document();
         }
     }
 
@@ -229,13 +325,38 @@ impl MarkiseApp {
     fn close_palette(&mut self, ctx: &Context) {
         self.palette.open = false;
         self.palette.commands.clear();
-        if let Some(id) = self.palette.previous_focus.take() {
-            ctx.memory_mut(|m| m.request_focus(id));
+        let previous = self.palette.previous_focus.take();
+        self.restore_focus(ctx, previous);
+    }
+
+    /// Gives the keyboard back to `previous`, or to the document when there is none.
+    pub(super) fn restore_focus(&mut self, ctx: &Context, previous: Option<egui::Id>) {
+        match previous {
+            Some(id) => ctx.memory_mut(|m| m.request_focus(id)),
+            None => self.focus_document(),
         }
     }
 
-    /// Runs a command of the closed palette as its menu item would.
+    /// Quick Open or the palette is open (it gets Escape before the Find bar).
+    pub(super) fn finder_open(&self) -> bool {
+        self.palette.open || self.quick.open
+    }
+
+    /// The Find bar closes under an open finder: a finder that would give the keyboard back
+    /// to one of its fields gives it to `to` instead.
+    pub(super) fn retarget_finders(&mut self, gone: &[egui::Id], to: Option<egui::Id>) {
+        retarget(&mut self.palette.previous_focus, gone, to);
+        self.quick.retarget_focus(gone, to);
+    }
+
+    /// Runs a command of the closed palette as its menu item would, if it still can run (its
+    /// state may have changed since the list was taken).
     fn run_palette_command(&mut self, ctx: &Context, command: &Command) {
+        let commands = crate::palette::commands(&self.menu_model());
+        let enabled = commands.iter().any(|c| c.key == command.key && c.enabled);
+        if !enabled {
+            return;
+        }
         remember(&mut self.palette.recent, &command.key);
         self.menu_action(ctx, &command.action);
     }

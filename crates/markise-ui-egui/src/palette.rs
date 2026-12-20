@@ -4,7 +4,7 @@
 //! state; the search is Quick Open's matcher ([`Matcher`]: fuzzy, transliteration and
 //! keyboard layout); recently run commands come first.
 
-use markise_engine::fuzzy::Matcher;
+use markise_engine::fuzzy::{Matcher, Score};
 
 use crate::menu::{Entry, Item, MenuAction, MenuBar, Platform, shortcut_text};
 
@@ -121,7 +121,7 @@ impl Ranked {
 /// first.
 pub fn rank(commands: &[Command], query: &str, recent: &[String]) -> Ranked {
     let matcher = Matcher::new(search_text(query));
-    let scores: Vec<Option<usize>> = commands.iter().map(|c| score(&matcher, c)).collect();
+    let scores: Vec<Option<Score>> = commands.iter().map(|c| score(&matcher, c)).collect();
     let recent: Vec<usize> = recent
         .iter()
         .filter_map(|key| commands.iter().position(|c| &c.key == key))
@@ -137,7 +137,7 @@ pub fn rank(commands: &[Command], query: &str, recent: &[String]) -> Ranked {
 }
 
 /// A command's best score over its label, its menu path with the label, and its aliases.
-fn score(matcher: &Matcher, command: &Command) -> Option<usize> {
+fn score(matcher: &Matcher, command: &Command) -> Option<Score> {
     let full = format!("{} {}", command.path, command.label);
     let aliases = match command.action {
         MenuAction::Command(id) => crate::shortcuts::aliases(id),

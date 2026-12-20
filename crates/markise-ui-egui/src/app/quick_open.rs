@@ -23,6 +23,11 @@ impl QuickOpen {
     pub(super) fn focus_to_restore(&self) -> Option<Option<egui::Id>> {
         self.open.then_some(self.previous_focus)
     }
+
+    /// See [`MarkiseApp::retarget_finders`].
+    pub(super) fn retarget_focus(&mut self, gone: &[egui::Id], to: Option<egui::Id>) {
+        super::palette::retarget(&mut self.previous_focus, gone, to);
+    }
 }
 impl MarkiseApp {
     pub(super) fn open_quick(&mut self, ctx: &Context) {
@@ -174,11 +179,9 @@ impl MarkiseApp {
             self.quick_query();
         }
         if !open || escape || choose.is_some() {
-            self.quick.open = false;
-            self.quick.search = None;
-            if let Some(id) = self.quick.previous_focus.take() {
-                ctx.memory_mut(|m| m.request_focus(id));
-            }
+            self.quick.close();
+            let previous = self.quick.previous_focus.take();
+            self.restore_focus(ctx, previous);
         }
         if let Some(p) = choose {
             self.open_known_file(p);

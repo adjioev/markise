@@ -1,5 +1,5 @@
 //! Bounded, cancellable filename indexing and fuzzy matching; never runs on the UI thread.
-use crate::fuzzy::Matcher;
+use crate::fuzzy::{Matcher, Score};
 use crate::{Wake, tree::is_markdown};
 use std::{
     path::{Path, PathBuf},
@@ -118,7 +118,7 @@ impl Search {
     }
 }
 /// Score of a file's name (lower is better; see [`Matcher::score`]).
-fn file_score(matcher: &Matcher, path: &Path) -> Option<usize> {
+fn file_score(matcher: &Matcher, path: &Path) -> Option<Score> {
     matcher.score(&path.file_name()?.to_string_lossy())
 }
 fn rank(paths: &[PathBuf], matcher: &Matcher, limit: usize) -> Vec<PathBuf> {

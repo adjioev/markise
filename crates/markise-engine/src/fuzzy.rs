@@ -7,9 +7,16 @@
 //! (Russian ЙЦУКЕН ↔ US QWERTY), and a candidate is tried as written and transliterated. So
 //! `формат`, `format` and `ащкьфе` all find "Format", and `zametki` finds `заметки.md`.
 
-/// Extra cost of a match found only through a transliterated or re-read variant: a match as
-/// typed ranks first.
-const VARIANT_COST: usize = 1;
+/// How good a match is; lower is better. Every match as typed ranks before every match found
+/// only through a transliterated or re-read spelling; then fewer skipped characters, then a
+/// shorter candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Score {
+    /// Found only through another spelling of the query or the candidate.
+    variant: bool,
+    cost: usize,
+    length: usize,
+}
 
 /// A prepared query: its spellings to try against each candidate.
 #[derive(Clone, Debug)]
@@ -25,7 +32,8 @@ impl Matcher {
         let typed = normalize(query);
         let mut variants = vec![typed.clone()];
         for v in [transliterate(&typed), ru_keys_as_us(&typed), us_keys_as_ru(&typed)] {
-            if !variants.contains(&v) {
+            // a letter that spells as nothing (`ь`) must not turn into a match-all query
+            if !v.is_empty() && !variants.contains(&v) {
                 variants.push(v);
             }
         }
@@ -38,30 +46,23 @@ impl Matcher {
         self.variants[0].is_empty()
     }
 
-    /// The candidate's score (lower is better), `None` when it does not match.
-    pub fn score(&self, candidate: &str) -> Option<usize> {
+    /// The candidate's score, `None` when it does not match.
+    pub fn score(&self, candidate: &str) -> Option<Score> {
         let written = candidate.to_lowercase();
         let length = written.chars().count();
+        let score = |variant, cost| Score { variant, cost, length };
         if written == self.exact {
-            return Some(length);
+            return Some(score(false, 0));
+        }
+        if let Some(cost) = subsequence_cost(&written, &self.variants[0]) {
+            return Some(score(false, cost));
         }
         let latin = has_cyrillic(&written).then(|| transliterate(&written));
-        let mut best = None;
-        for (i, query) in self.variants.iter().enumerate() {
-            let extra = if i == 0 { 0 } else { VARIANT_COST };
-            best = min_some(best, subsequence_cost(&written, query).map(|c| c + extra));
-            if let Some(latin) = &latin {
-                best = min_some(best, subsequence_cost(latin, query).map(|c| c + VARIANT_COST));
-            }
-        }
-        best.map(|cost| cost * 1000 + length)
-    }
-}
-
-fn min_some(a: Option<usize>, b: Option<usize>) -> Option<usize> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
+        let spellings = std::iter::once(&written).chain(&latin);
+        let cost = spellings
+            .flat_map(|text| self.variants.iter().filter_map(|q| subsequence_cost(text, q)))
+            .min()?;
+        Some(score(true, cost))
     }
 }
 
@@ -196,7 +197,7 @@ pub fn us_keys_as_ru(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn score(candidate: &str, query: &str) -> Option<usize> {
+    fn score(candidate: &str, query: &str) -> Option<Score> {
         Matcher::new(query).score(candidate)
     }
 
@@ -205,9 +206,10 @@ mod tests {
         assert!(score("ქართული.md", "ქრთ").is_some());
         assert!(score("note.md", "xyz").is_none());
         assert!(score("notes.md", "note").unwrap() < score("north-east.md", "note").unwrap());
-        assert_eq!(score("Note.md", "note.md"), Some(7));
+        assert!(score("Note.md", "note.md").unwrap() < score("Notes.md", "note.md").unwrap());
         assert!(score("Toggle Sidebar", "tog side").is_some());
-        assert_eq!(score("My Note.md", "my note.md"), Some(10));
+        let exact = score("My Note.md", "my note.md").unwrap();
+        assert!(exact < score("My Notes.md", "my note.md").unwrap());
     }
 
     #[test]
@@ -229,6 +231,24 @@ mod tests {
         let direct = score("format", "format").unwrap();
         let via_layout = score("format", "ащкьфе").unwrap();
         assert!(direct < via_layout);
+    }
+
+    #[test]
+    fn a_letter_that_transliterates_to_nothing_matches_nothing() {
+        // Codex review of PR #293: `ь` / `ъ` (and `m`, `]` typed on the Russian layout) became
+        // an empty variant that matched every candidate
+        assert_eq!(score("notes", "ь"), None);
+        assert_eq!(score("notes", "ъ"), None);
+        assert_eq!(score("notes", "m"), None);
+        assert!(score("mark.md", "ь").is_some(), "the key's US letter still matches");
+    }
+
+    #[test]
+    fn every_match_as_typed_ranks_before_every_variant_match() {
+        // Codex review of PR #293: `note` ranked `ноте.md` above `my-note.md`
+        let direct = score("my-note.md", "note").unwrap();
+        let transliterated = score("ноте.md", "note").unwrap();
+        assert!(direct < transliterated);
     }
 
     #[test]
