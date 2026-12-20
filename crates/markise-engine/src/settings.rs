@@ -30,7 +30,7 @@
 //! | `source` | object: `line_numbers` (default `false`), `soft_wrap` (`true`), `current_line` (highlight the caret's line, `true`), `whitespace_marks` (`false`), `font_size` (points, `8`–`40`; omitted = automatic, matched to the body text — issue #130) — source editor display (spec 02 §12.1.1; Preferences → Source Mode) | defaults |
 //! | `keyBinding` | object: command label (menu title) or id → accelerator (`"Ctrl+Shift+K"`), `""` unbinds (spec 05 §4.7); read only, kept verbatim | none |
 //! | `images` | object: `location` (`"note_folder"`: a folder next to the note, `"root_folder"`: a folder below the vault / opened folder root, `"same_folder"`: the note's own folder; default `"note_folder"`), `folder` (the folder for the first two, default `"assets"`), `obsidian` (use an Obsidian vault's `attachmentFolderPath` when set, `true`), `relative_paths` (`true`), `copy_images` (copy dropped image files into the image folder, `true`), `copy_files` (also copy other dropped files, `false`), `paste_urls` (a pasted image URL becomes an image, `true`) — pasted and dropped images (spec 04 §7, spec 05 §4.4; Preferences → Files & Images) | defaults |
-//! | `markdown` | object: `wikilinks` (default `true`), `highlight` (`==text==` highlights, default `true`), `subscript` (`~text~`, default `true`), `superscript` (`^text^`, default `true`), `criticMarkup` (CriticMarkup comments and suggestions, default `true`; ADR 0012), `exportComments` (keep review comments in HTML/PDF exports, default `true`), `commentDisplay` (`"margin"` cards, default, or `"bubbles"` with hover popovers), `commentView` (`"all"` markup, default, `"simple"`, `"final"` or `"original"`; display only, issue #88) — Markdown dialect extensions (spec 01 §5; spec 06 V2.1 wikilinks; Preferences → Markdown) | defaults |
+//! | `markdown` | object: `wikilinks` (default `true`), `highlight` (`==text==` highlights, default `true`), `subscript` (`~text~`, default `true`), `superscript` (`^text^`, default `true`), `tags` (`#tags` in text, default `true`; ADR 0027), `criticMarkup` (CriticMarkup comments and suggestions, default `true`; ADR 0012), `exportComments` (keep review comments in HTML/PDF exports, default `true`), `commentDisplay` (`"margin"` cards, default, or `"bubbles"` with hover popovers), `commentView` (`"all"` markup, default, `"simple"`, `"final"` or `"original"`; display only, issue #88) — Markdown dialect extensions (spec 01 §5; spec 06 V2.1 wikilinks; Preferences → Markdown) | defaults |
 //! | `side_by_side_split` | Side by Side divider position: fraction of the editor width given to the source pane, `0.15`–`0.85` (spec 04 §3.3); omitted until the divider is moved | `0.5` |
 //! | `tutorialShown` | `true` once the welcome tutorial was opened at first launch (issue #63); omitted until then | `false` |
 //! | `updates.autoCheck` | `true` / `false`: check GitHub for a newer release at launch, at most once a day (Preferences → General; issue #70); omitted until the user answered the first-launch question — omitted means off | none |
@@ -559,6 +559,8 @@ pub struct MarkdownSettings {
     pub wikilinks: bool,
     /// `==highlight==` (default on, issue #246).
     pub highlight: bool,
+    /// `#tags` in text (default on, ADR 0027).
+    pub tags: bool,
     /// `~subscript~` (default on, issue #283).
     pub subscript: bool,
     /// `^superscript^` (default on, issue #283).
@@ -578,6 +580,7 @@ impl Default for MarkdownSettings {
         MarkdownSettings {
             wikilinks: true,
             highlight: true,
+            tags: true,
             subscript: true,
             superscript: true,
             critic_markup: true,
@@ -593,6 +596,7 @@ impl MarkdownSettings {
         let mut m = Map::new();
         m.insert("wikilinks".into(), Value::from(self.wikilinks));
         m.insert("highlight".into(), Value::from(self.highlight));
+        m.insert("tags".into(), Value::from(self.tags));
         m.insert("subscript".into(), Value::from(self.subscript));
         m.insert("superscript".into(), Value::from(self.superscript));
         m.insert("criticMarkup".into(), Value::from(self.critic_markup));
@@ -607,6 +611,7 @@ impl MarkdownSettings {
         Some(MarkdownSettings {
             wikilinks: m.get("wikilinks").and_then(Value::as_bool).unwrap_or(d.wikilinks),
             highlight: m.get("highlight").and_then(Value::as_bool).unwrap_or(d.highlight),
+            tags: m.get("tags").and_then(Value::as_bool).unwrap_or(d.tags),
             subscript: m.get("subscript").and_then(Value::as_bool).unwrap_or(d.subscript),
             superscript: m.get("superscript").and_then(Value::as_bool).unwrap_or(d.superscript),
             critic_markup: m
@@ -1790,6 +1795,14 @@ mod tests {
         let off = Settings::from_json(r#"{"version": 2, "markdown": {"highlight": false}}"#).unwrap();
         assert!(!off.markdown.highlight && off.markdown.wikilinks);
         assert!(!Settings::from_json(&off.to_json()).unwrap().markdown.highlight);
+    }
+
+    #[test]
+    fn tags_setting_defaults_on_and_round_trips() {
+        assert!(Settings::default().markdown.tags);
+        let off = Settings::from_json(r#"{"version": 2, "markdown": {"tags": false}}"#).unwrap();
+        assert!(!off.markdown.tags && off.markdown.highlight);
+        assert!(!Settings::from_json(&off.to_json()).unwrap().markdown.tags);
     }
 
     /// Issue #283: subscript and superscript default on, each switch is read and written alone.

@@ -235,10 +235,51 @@ fn plain_text_pairs_are_scripts() {
     assert!(scripts("2^10 and ~/notes and para ^block-id").is_empty());
 }
 
+fn tags_in<'a>(text: &'a str, nodes: &[Inline], out: &mut Vec<&'a str>) {
+    for n in nodes {
+        if n.kind == InlineKind::Tag {
+            out.push(n.span.slice(text));
+        }
+        tags_in(text, &n.children, out);
+    }
+}
+
+/// The sources of the `#tags` in `text`, with the scripts on or off.
+fn tags(text: &str, scripts: bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    tags_in(text, &parse(text, scripts), &mut out);
+    out
+}
+
+/// ADR 0027: a tag is a construct of its own. Scripts may enclose a whole tag, never cut one,
+/// and the tags read the same with the scripts on or off.
+#[test]
+fn scripts_never_cut_a_tag() {
+    for text in [
+        "#tag~x~",
+        "#tag^2^",
+        "~#tag~",
+        "^(#tag)^",
+        "x~y #tag~z",
+        "#a^b #c^d",
+        "H~2~O #chem/water x^2^",
+    ] {
+        assert_yields(text);
+        assert_eq!(tags(text, true), tags(text, false), "{text}");
+    }
+    assert_eq!(scripts("^(#tag)^"), ["^(#tag)^"]);
+    assert_eq!(tags("^(#tag)^", true), ["#tag"]);
+    assert_eq!(scripts("#tag~x~ and #tag^2^"), ["~x~", "^2^"]);
+    assert_eq!(tags("#tag~x~ and #tag^2^", true), ["#tag", "#tag"]);
+    assert!(scripts("x~y #tag~z").is_empty(), "whitespace ends a script");
+}
+
 fn fragment() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec![
         "~",
         "^",
+        "#",
+        "#t",
         "~~",
         "a",
         "2",

@@ -74,6 +74,7 @@ impl MarkiseApp {
             diagrams: self.diagrams,
             wikilinks: t.wikilinks(),
             highlight: t.highlight(),
+            tags: t.tags(),
             subscript: t.subscript(),
             superscript: t.superscript(),
             critic_markup: t.critic_markup(),
@@ -161,6 +162,7 @@ impl MarkiseApp {
             Change::Diagrams(on) => self.set_diagrams(on),
             Change::Wikilinks(on) => self.set_wikilinks(on),
             Change::Highlight(on) => self.set_highlight(on),
+            Change::Tags(on) => self.set_tags(on),
             Change::Subscript(on) => self.set_subscript(on),
             Change::Superscript(on) => self.set_superscript(on),
             Change::CriticMarkup(on) => self.set_critic_markup(on),
@@ -215,6 +217,7 @@ impl MarkiseApp {
                 self.set_diagrams(true);
                 self.set_wikilinks(true);
                 self.set_highlight(true);
+                self.set_tags(true);
                 self.set_subscript(true);
                 self.set_superscript(true);
                 self.set_critic_markup(true);

@@ -118,7 +118,7 @@ pub(crate) struct VaultState {
     /// Wikilinks may be on at all (the startup parse options allow them).
     pub(crate) allowed: bool,
     /// The startup parse options: an inline extension they leave off (`==highlight==`,
-    /// `~sub~`, `^sup^`) stays off whatever its setting says.
+    /// `~sub~`, `^sup^`, `#tags`) stays off whatever its setting says.
     pub(crate) inline_allowed: ParseOptions,
 }
 
@@ -329,7 +329,7 @@ impl MarkiseApp {
         let base = index.as_ref().map_or(0, |ix| ix.generation().wrapping_add(1));
         // the CriticMarkup switch likewise (ADR 0012)
         let generation = (base << 3) | ((shown.critic_markup as u64) << 2) | ((shown.wikilinks as u64) << 1) | 1;
-        // `==highlight==`, `~sub~` and `^sup^` change how any paragraph reads
+        // `==highlight==`, `~sub~`, `^sup^` and `#tags` change how any paragraph reads
         d.viewer.ed.view.set_dialect(super::dialect::dialect_fingerprint(shown));
         d.viewer.ed.view.set_links(Arc::new(VaultLinks {
             index,
@@ -339,7 +339,7 @@ impl MarkiseApp {
     }
 
     /// The open document's vault path.
-    fn current_rel(&self) -> Option<String> {
+    pub(super) fn current_rel(&self) -> Option<String> {
         let ix = self.vault.index.as_ref()?;
         self.doc.as_ref().and_then(|d| d.file()).and_then(|p| ix.rel_of(p))
     }

@@ -107,6 +107,7 @@ pub enum RowId {
     Diagrams,
     Wikilinks,
     Highlight,
+    Tags,
     Subscript,
     Superscript,
     CriticMarkup,
@@ -290,6 +291,13 @@ pub const ROWS: &[Row] = &[
         "Extensions",
         "Superscript ^text^",
         "sup raised exponent power caret",
+    ),
+    row(
+        R::Tags,
+        S::Markdown,
+        "Extensions",
+        "Tags #tag",
+        "hashtag label folder sidebar",
     ),
     row(
         R::CriticMarkup,
@@ -591,6 +599,7 @@ pub struct Values {
     pub diagrams: bool,
     pub wikilinks: bool,
     pub highlight: bool,
+    pub tags: bool,
     pub subscript: bool,
     pub superscript: bool,
     pub critic_markup: bool,
@@ -637,6 +646,7 @@ pub enum Change {
     Diagrams(bool),
     Wikilinks(bool),
     Highlight(bool),
+    Tags(bool),
     Subscript(bool),
     Superscript(bool),
     CriticMarkup(bool),
@@ -1338,6 +1348,11 @@ fn row_ui(ui: &mut Ui, p: &Palette, r: &Row, v: &Values, out: &mut Vec<Change>) 
                 out.push(Change::Superscript(on));
             }
         }
+        R::Tags => {
+            if let Some(on) = switch(ui, v.tags) {
+                out.push(Change::Tags(on));
+            }
+        }
         R::CriticMarkup => {
             if let Some(on) = switch(ui, v.critic_markup) {
                 out.push(Change::CriticMarkup(on));
@@ -1883,6 +1898,7 @@ pub fn section_at_defaults(s: Section, v: &Values) -> bool {
             v.diagrams
                 && v.wikilinks
                 && v.highlight
+                && v.tags
                 && v.subscript
                 && v.superscript
                 && v.critic_markup

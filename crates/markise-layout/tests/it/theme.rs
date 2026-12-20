@@ -666,3 +666,19 @@ fn missing_glyphs_are_checked_against_each_runs_own_font_chain() {
         );
     }
 }
+
+/// ADR 0027 on the parley path: a tag paints one pill in the theme's tag colour behind its
+/// glyphs, a tag inside a superscript too.
+#[test]
+fn a_tag_paints_one_pill_in_the_tag_colour() {
+    for src in ["Filed under #idea today.\n", "Raised ^(#idea)^ here.\n"] {
+        let t = Theme::light();
+        let mut f = testing::parley();
+        let mut v = testing::Shown::new(Arc::new(markise_md::parse(src))).view(t.clone(), 600.0, 1.0);
+        let _ = v.frame(2000.0, 0.0, &mut f, &NoImages);
+        let l = v.layout(0, &mut f, &NoImages);
+        let pill = color(t.tag_colors().1);
+        let pills = rects(&l).into_iter().filter(|c| *c == pill).count();
+        assert_eq!(pills, 1, "{src}");
+    }
+}

@@ -1,6 +1,6 @@
 //! Inline dialect extensions switched in Preferences → Markdown: `==highlight==` (issue #246),
-//! `~subscript~` and `^superscript^` (issue #283). Switching one re-parses the open document
-//! in the background; the text and the file are never changed.
+//! `~subscript~` and `^superscript^` (issue #283), `#tags` (ADR 0027). Switching one re-parses
+//! the open document in the background; the text and the file are never changed.
 
 use markise_md::ParseOptions;
 
@@ -13,10 +13,11 @@ pub enum InlineExtension {
     Highlight,
     Subscript,
     Superscript,
+    Tags,
 }
 
 impl InlineExtension {
-    pub const ALL: [InlineExtension; 3] = [Self::Highlight, Self::Subscript, Self::Superscript];
+    pub const ALL: [InlineExtension; 4] = [Self::Highlight, Self::Subscript, Self::Superscript, Self::Tags];
 
     /// What switched (the view's label for the re-parsed document's install).
     fn label(self) -> &'static str {
@@ -24,6 +25,7 @@ impl InlineExtension {
             Self::Highlight => "Highlight",
             Self::Subscript => "Subscript",
             Self::Superscript => "Superscript",
+            Self::Tags => "Tags",
         }
     }
 
@@ -33,6 +35,7 @@ impl InlineExtension {
             Self::Highlight => o.highlight,
             Self::Subscript => o.subscript,
             Self::Superscript => o.superscript,
+            Self::Tags => o.tags,
         }
     }
 
@@ -41,6 +44,7 @@ impl InlineExtension {
             Self::Highlight => &mut o.highlight,
             Self::Subscript => &mut o.subscript,
             Self::Superscript => &mut o.superscript,
+            Self::Tags => &mut o.tags,
         }
     }
 
@@ -50,6 +54,7 @@ impl InlineExtension {
             Self::Highlight => t.highlight(),
             Self::Subscript => t.subscript(),
             Self::Superscript => t.superscript(),
+            Self::Tags => t.tags(),
         }
     }
 
@@ -58,6 +63,7 @@ impl InlineExtension {
             Self::Highlight => t.set_highlight(on),
             Self::Subscript => t.set_subscript(on),
             Self::Superscript => t.set_superscript(on),
+            Self::Tags => t.set_tags(on),
         }
     }
 }
@@ -137,6 +143,16 @@ impl MarkiseApp {
     pub fn set_superscript(&mut self, on: bool) {
         self.set_inline_extension(InlineExtension::Superscript, on);
     }
+
+    /// Whether `#tags` are parsed (setting `markdown.tags`).
+    pub fn tags(&self) -> bool {
+        self.inline_extension(InlineExtension::Tags)
+    }
+
+    /// Preferences → Markdown → Tags.
+    pub fn set_tags(&mut self, on: bool) {
+        self.set_inline_extension(InlineExtension::Tags, on);
+    }
 }
 
 #[cfg(test)]
@@ -146,15 +162,21 @@ mod tests {
     #[test]
     fn the_fingerprint_has_one_bit_per_extension() {
         let all = ParseOptions::default();
-        assert_eq!(dialect_fingerprint(&all), 0b111);
+        assert_eq!(dialect_fingerprint(&all), 0b1111);
         let no_sub = ParseOptions {
             subscript: false,
             ..all.clone()
         };
-        assert_eq!(dialect_fingerprint(&no_sub), 0b101);
+        assert_eq!(dialect_fingerprint(&no_sub), 0b1101);
+        let no_tags = ParseOptions {
+            tags: false,
+            ..all.clone()
+        };
+        assert_eq!(dialect_fingerprint(&no_tags), 0b0111);
         let none = ParseOptions {
             highlight: false,
             superscript: false,
+            tags: false,
             ..no_sub
         };
         assert_eq!(dialect_fingerprint(&none), 0);

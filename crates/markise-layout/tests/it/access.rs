@@ -80,6 +80,21 @@ fn links_are_their_own_runs_on_the_line_t8() {
     });
 }
 
+/// ADR 0027: a tag stays clickable (its hit target opens the Tags view) but reads as plain text,
+/// not as a link with an internal address.
+#[test]
+fn a_tag_reads_as_its_text() {
+    on_parley(|sh, what| {
+        let vis = frame("Filed under #idea today.\n", sh, 600.0);
+        let l = &vis[0].layout;
+        let targets: Vec<&str> = l.links.iter().map(|k| k.target.as_str()).collect();
+        assert_eq!(targets, [format!("{}idea", markise_layout::TAG_LINK_PREFIX)], "{what}");
+        let a = ItemAccess::describe(l, true, None);
+        assert_eq!(text_of(&a), "Filed under #idea today.\n", "{what}");
+        assert!(a.runs.iter().all(|r| r.link.is_none()), "{what}: no link runs");
+    });
+}
+
 #[test]
 fn caret_positions_round_trip_and_wrap_by_affinity_t8() {
     on_parley(|sh, what| {

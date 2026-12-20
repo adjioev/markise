@@ -18,8 +18,9 @@ use epaint::{Pos2, Rect, pos2};
 use markise_text::Affinity;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::block::{BlockLayout, Prim};
+use crate::block::{BlockLayout, LinkHit, Prim};
 use crate::caret::{ItemPos, preedit_start, rendered_pos, text_pos};
+use crate::links::TAG_LINK_PREFIX;
 use crate::text::{Cluster, FragmentId, LineInfo, TextBlock};
 
 /// Most characters in one run (AccessKit stores word starts as `u8`).
@@ -397,13 +398,19 @@ fn is_rtl(chars: &[Char]) -> bool {
     }
 }
 
+/// Whether a hit target is exposed as a link. A tag (`tag:#name`, ADR 0027) is read as its
+/// plain text: its target only opens the Tags view and is no address to announce.
+fn is_exposed_link(k: &LinkHit) -> bool {
+    !k.target.starts_with(TAG_LINK_PREFIX)
+}
+
 /// Cuts `line` into runs (at links and every [`MAX_RUN_CHARS`] characters) and appends them.
 fn push_line(runs: &mut Vec<AccessRun>, line: &Line<'_>, l: &BlockLayout) {
     let links: Vec<(usize, &Range<usize>)> = l
         .links
         .iter()
         .enumerate()
-        .filter(|(_, k)| k.prim == line.prim)
+        .filter(|(_, k)| k.prim == line.prim && is_exposed_link(k))
         .map(|(i, k)| (i, &k.range))
         .collect();
     let link_of = |c: &Char| links.iter().find(|(_, r)| r.contains(&c.start)).map(|(i, _)| *i as u32);

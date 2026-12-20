@@ -21,4 +21,5 @@ mod roundtrip;
 mod scripts;
 mod sections;
 mod spec01;
+mod tags;
 mod wikilinks;
