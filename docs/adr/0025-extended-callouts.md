@@ -192,7 +192,8 @@ put back when the document is opened again), which a session restore can store a
   source caret that gets into one (across a line break, by Page Down, a find hit) opens it before the
   view scrolls to it. The toggles stand in the room left of the text, one leaf read per run of lines;
   the rendered view keeps code blocks' line counts by block, so a warm frame reads none.
-- **Shortcuts** on Windows and Linux use no Ctrl+Alt, which is AltGr on many keyboard layouts.
+- **Shortcuts** on Windows and Linux use no Ctrl+Alt, which is AltGr on many keyboard layouts, and no
+  shifted bracket (Shift+[ is `{`): Ctrl+Shift+F and G fold and unfold, Ctrl+Shift+A and Y all of them.
 
 Measured 2026-12-21 with `cargo bench -p markise-layout --bench layout -- folds/`: the 10 MiB corpus,
 paged, release, Apple Silicon, other builds running on the machine, so upper bounds.

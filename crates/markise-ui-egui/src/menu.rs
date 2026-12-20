@@ -397,7 +397,7 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app(
         "view.foldAll",
         "Fold All Sections",
-        &[both("Ctrl+Opt+Cmd+[", "Ctrl+Shift+J")],
+        &[both("Ctrl+Opt+Cmd+[", "Ctrl+Shift+A")],
     ),
     app(
         "view.unfoldAll",
@@ -863,9 +863,22 @@ mod tests {
     /// folding commands' chords elsewhere use none.
     #[test]
     fn folding_chords_are_no_altgr_combinations() {
+        // taken by Focus Mode (#296) and the command palette (#293), which are not on main yet
+        let taken = [
+            ("Ctrl+Shift+J", Platform::Other),
+            ("Shift+Cmd+J", Platform::Mac),
+            ("Ctrl+Shift+P", Platform::Other),
+            ("Shift+Cmd+P", Platform::Mac),
+            ("Ctrl+B", Platform::Other),
+            ("Cmd+B", Platform::Mac),
+        ];
         for id in ["view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"] {
-            let c = descriptor_chord(app_command(id).unwrap(), Platform::Other).unwrap();
+            let d = app_command(id).unwrap();
+            let c = descriptor_chord(d, Platform::Other).unwrap();
             assert!(!(c.ctrl && c.alt), "{id}: {c:?}");
+            for (t, p) in taken {
+                assert_ne!(descriptor_chord(d, p), Chord::parse(t, p), "{id} takes {t}");
+            }
         }
     }
 

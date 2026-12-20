@@ -165,7 +165,7 @@ While the keyboard is in the form. Other document commands wait until it closes.
 | Actual Size | Shift+Cmd+0 | Ctrl+Shift+0 |
 | Fold (section or code block at the caret) | Alt+Cmd+[ | Ctrl+Shift+F |
 | Unfold | Alt+Cmd+] | Ctrl+Shift+G |
-| Fold All Sections | Ctrl+Alt+Cmd+[ | Ctrl+Shift+J |
+| Fold All Sections | Ctrl+Alt+Cmd+[ | Ctrl+Shift+A |
 | Unfold All | Ctrl+Alt+Cmd+] | Ctrl+Shift+Y |
 | Full Screen | Ctrl+Cmd+F | F11 |
 | Back / Forward | Alt+Cmd+← / Alt+Cmd+→ | Alt+← / Alt+→ |
