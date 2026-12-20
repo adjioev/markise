@@ -701,6 +701,7 @@ impl MarkiseApp {
         {
             self.scroll_to_heading(&segs);
         }
+        self.backlinks_installed(&path);
         if let Some(t) = self.tree.as_mut() {
             t.reveal(&path);
         }

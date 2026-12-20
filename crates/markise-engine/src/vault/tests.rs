@@ -933,6 +933,54 @@ fn scanner_indexes_tags() {
     assert!(quiet(&sc), "unchanged tags");
 }
 
+/// Issue #288: the scanner keeps the links between notes as a reverse map — a note edited in
+/// place, a new note taking over a link's resolution and a removed source all update it, and
+/// unchanged links publish nothing.
+#[test]
+fn scanner_indexes_backlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("Home.md"), "# Home\n\nSee [[Plan]] and [b](sub/B.md).\n").unwrap();
+    std::fs::write(root.join("Plan.md"), "Back to [[Home]].\n").unwrap();
+    std::fs::write(root.join("sub/B.md"), "Nothing yet.\n").unwrap();
+    let sc = VaultScanner::new(Arc::new(|| {})).unwrap();
+    sc.mount(root.clone());
+    let ix = latest(&sc);
+    let sources = |ix: &VaultIndex, rel: &str| -> Vec<String> {
+        ix.backlinks().of(rel).iter().map(|b| b.source.to_string()).collect()
+    };
+    assert!(ix.backlinks().is_complete());
+    assert_eq!(sources(&ix, "Plan.md"), ["Home.md"]);
+    assert_eq!(sources(&ix, "sub/B.md"), ["Home.md"]);
+    assert_eq!(sources(&ix, "Home.md"), ["Plan.md"]);
+    let b = &ix.backlinks().of("Plan.md")[0];
+    assert_eq!(&*b.context, "See [[Plan]] and [b](sub/B.md).");
+    assert_eq!(b.offset, "# Home\n\nSee ".len());
+    // an edit in place: the link moves to another note
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(root.join("sub/B.md"), "Now [[Plan]] here, a longer text.\n").unwrap();
+    sc.changed(root.join("sub/B.md"));
+    let ix = latest(&sc);
+    assert_eq!(sources(&ix, "Plan.md"), ["Home.md", "sub/B.md"]);
+    // a new note in the linking note's folder takes over `[[Plan]]` from `sub/` (same-folder
+    // preference): the file list alone changes where links resolve
+    std::fs::write(root.join("sub/Plan.md"), "").unwrap();
+    sc.changed(root.join("sub"));
+    let ix = latest(&sc);
+    assert_eq!(sources(&ix, "Plan.md"), ["Home.md"]);
+    assert_eq!(sources(&ix, "sub/Plan.md"), ["sub/B.md"]);
+    // a removed source drops its links
+    std::fs::remove_file(root.join("Home.md")).unwrap();
+    sc.changed(root.clone());
+    let ix = latest(&sc);
+    assert!(sources(&ix, "Plan.md").is_empty());
+    // the same links (and lines) again: no snapshot
+    std::fs::write(root.join("Plan.md"), "Back to [[Home]].\n\nAnother paragraph.\n").unwrap();
+    sc.changed(root.join("Plan.md"));
+    assert!(quiet(&sc), "unchanged links");
+}
+
 /// The newest snapshot once the scanner has finished everything asked of it (one must come).
 fn latest(sc: &VaultScanner) -> Arc<VaultIndex> {
     let mut ix = sc.recv_timeout(HANG_GUARD).expect("a snapshot");

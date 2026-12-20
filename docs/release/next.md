@@ -52,3 +52,15 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   the old reading.
 
 See [Folders and vaults → Tags](https://github.com/adjioev/markise/blob/main/docs/user/folders-and-vaults.md#tags).
+
+## Backlinks
+
+- A new **Backlinks** view in the sidebar lists the notes that link to the open note —
+  wikilinks, embeds and Markdown links — with the line of each link. Click a line to open the
+  linking note with the cursor at the link.
+- It works in any opened folder and follows the files on disk: saving a note or changing it in
+  another program updates the list. The links are read in the background, in the same pass as
+  tags.
+- Not yet: unlinked mentions (a note's name in plain text).
+
+See [Folders and vaults → Backlinks](https://github.com/adjioev/markise/blob/main/docs/user/folders-and-vaults.md#backlinks).

@@ -83,6 +83,20 @@ Embeds of images (`![[photo.png]]`) show the image; see [Images](editing.md#imag
 supported yet: embeds of notes (`![[note]]` is shown as a link to the note, not its text) and
 block references (`[[note#^id]]` opens the note without scrolling).
 
+### Backlinks
+
+**The Backlinks view** (the arrow-into-a-page icon in the activity bar) lists the notes of the
+opened folder that link to the open note: wikilinks, embeds such as `![[Tides]]`, and Markdown
+links such as `[Tides](../Tides.md)`. Each linking note is listed with the line of every link
+in it. Click a line to open that note with the cursor at the link; click the note's name to
+open it at its first link. Links in code are not counted, and a note's links to itself are left
+out.
+
+Backlinks work in any folder, not only in vaults. They follow the files on disk: the list
+updates when a note is saved or changed by another program, not while you type. Notes larger
+than 4 MB are not read. Mentions of a note's name without a link ("unlinked mentions") are not
+listed yet.
+
 ## Tags
 
 Label notes with tags, in the text or in the front matter:
@@ -135,6 +149,6 @@ Markise is an independent project; see the trademark notice at the bottom of thi
 ## Background indexing
 
 When a folder opens, Markise lists its files on a background thread, so the window stays
-responsive, then reads the notes for their tags, and then follows changes made by other
-programs. Links work as soon as the files are listed; while notes are still being read, the Tags
-view says so. The index lives in memory only; nothing is written to the folder.
+responsive, then reads the notes for their tags and links, and then follows changes made by
+other programs. Links work as soon as the files are listed; while notes are still being read,
+the Tags and Backlinks views say so. The index lives in memory only; nothing is written to the folder.

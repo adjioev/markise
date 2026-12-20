@@ -4,6 +4,7 @@
 //! links its own executable.
 
 mod accessibility;
+mod backlinks;
 mod block_form;
 mod block_gaps;
 mod block_ids;

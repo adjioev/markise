@@ -1,13 +1,12 @@
 //! The tags of a vault (spec 06 §6, §10; ADR 0027): which notes carry which tags.
 //!
-//! The scanner reads each note once in the background ([`read_note_tags`]) and keeps the
-//! answers per note; a [`TagIndex`] is the immutable summary a [`super::VaultIndex`] snapshot
-//! carries for the UI: every tag with the notes that have it, nested tags included in their
-//! parents (`#a/b` counts for `a` too, V10.3). Tags compare without regard to case; a tag is
+//! The scanner reads each note once in the background ([`super::links::read_note`], together
+//! with its links) and keeps the answers per note; a [`TagIndex`] is the immutable summary a
+//! [`super::VaultIndex`] snapshot carries for the UI: every tag with the notes that have it,
+//! nested tags included in their parents (`#a/b` counts for `a` too, V10.3). Tags compare without regard to case; a tag is
 //! shown with the first casing seen in vault-path order.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::Arc;
 
 /// Notes larger than this are not read for tags (a tag index is no reason to read huge files).
@@ -142,33 +141,6 @@ impl TagIndex {
     }
 }
 
-/// Reads the tags of the note at `path` (file I/O: worker threads only). Not a regular file,
-/// unreadable or larger than [`MAX_NOTE_BYTES`]: no tags. The text is parsed with the default
-/// Markdown options, so the index finds tags where the editor shows them.
-pub fn read_note_tags(path: &Path) -> Vec<String> {
-    let Ok(m) = std::fs::metadata(path) else {
-        return Vec::new();
-    };
-    if !m.is_file() || m.len() > MAX_NOTE_BYTES {
-        return Vec::new();
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    note_tags(&String::from_utf8_lossy(&bytes))
-}
-
-/// The tags of a note's text (front matter, then `#tags`).
-pub fn note_tags(text: &str) -> Vec<String> {
-    let body = text.trim_start_matches('\u{FEFF}');
-    // nothing to find: no `#` and no front matter
-    if !text.contains('#') && !body.starts_with("---") {
-        return Vec::new();
-    }
-    let doc = markise_md::Document::parse(text, markise_md::ParseOptions::default());
-    markise_md::tags::document_tags(&doc)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,8 +202,9 @@ mod tests {
 
     #[test]
     fn note_text() {
-        assert!(note_tags("plain text").is_empty());
-        assert_eq!(note_tags("---\ntags: a\n---\nsee #b\n"), ["a", "b"]);
-        assert_eq!(note_tags("\u{FEFF}---\ntags: [a]\n---\n"), ["a"]);
+        let tags = |t: &str| super::super::links::note_facts(t).tags.to_vec();
+        assert!(tags("plain text").is_empty());
+        assert_eq!(tags("---\ntags: a\n---\nsee #b\n"), ["a", "b"]);
+        assert_eq!(tags("\u{FEFF}---\ntags: [a]\n---\n"), ["a"]);
     }
 }
