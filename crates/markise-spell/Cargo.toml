@@ -1,0 +1,29 @@
+[package]
+name = "markise-spell"
+description = "Markise L0: spell checking on a background thread — word segmentation, script filter, system checkers and Hunspell dictionaries (ADR 0028); knows nothing of Markdown"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unicode-segmentation.workspace = true
+icu_properties.workspace = true
+# Hunspell dictionaries in pure Rust (MPL-2.0, file-level; used unmodified; ADR 0028 §1)
+spellbook = "0.4.2"
+# the system language (MIT OR Apache-2.0)
+sys-locale = "0.3.2"
+
+# NSSpellChecker (MIT OR Apache-2.0 OR Zlib; already in the tree through the web helper)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSRange"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSSpellChecker"] }
+
+# ISpellChecker (MIT OR Apache-2.0; already in the tree through accesskit and fontique)
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Globalization", "Win32_System_Com"] }
+
+[dev-dependencies]
+tempfile.workspace = true
