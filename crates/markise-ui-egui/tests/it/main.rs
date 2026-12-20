@@ -20,6 +20,7 @@ mod editing;
 mod export;
 mod files;
 mod find;
+mod focus;
 mod full_view;
 mod harness;
 mod help;

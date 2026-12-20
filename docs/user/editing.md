@@ -14,6 +14,28 @@ and redo work across views: an edit made in the source is one undo step in the r
 Source Code Mode has its own preferences (line numbers, soft wrap, current-line highlight,
 visible whitespace, font size): see [Settings](settings.md#source-mode).
 
+## Focus mode
+
+**View → Focus Mode** (<kbd>Shift+Cmd+J</kbd>, <kbd>Ctrl+Shift+J</kbd>) hides the sidebar, the
+formatting toolbar and the status bar and keeps the text in a centred column of a comfortable
+width (at most 720 points; a narrower theme column stays as it is). It works in every view and
+in full screen. <kbd>Esc</kbd> or the same command leaves it; while a dialog, the find bar or a
+popup is open, Esc closes that first.
+
+Two separate toggles in the **View** menu change how focus mode looks; they are remembered and
+apply only while focus mode is on:
+
+- **Typewriter Scrolling:** while you type or move the caret with the keyboard, its line stays
+  in the middle of the window. Scrolling with the mouse or the trackpad is not pulled back.
+- **Dim Other Paragraphs:** every paragraph but the caret's is drawn faded. Screen readers read
+  the whole document as before.
+
+## The last session
+
+When Markise quits it remembers the open folder and document with the caret, the scroll
+position and the view (Rendered, Source Code Mode or Side by Side), and reopens them at the next
+start. Turn this off in **Preferences → General → Reopen the last folder and document at start**.
+
 ## Formatting
 
 Select text and use the **Format** menu or a shortcut, or type the Markdown yourself — writing

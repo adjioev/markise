@@ -31,6 +31,8 @@
 //! | `keyBinding` | object: command label (menu title) or id → accelerator (`"Ctrl+Shift+K"`), `""` unbinds (spec 05 §4.7); read only, kept verbatim | none |
 //! | `images` | object: `location` (`"note_folder"`: a folder next to the note, `"root_folder"`: a folder below the vault / opened folder root, `"same_folder"`: the note's own folder; default `"note_folder"`), `folder` (the folder for the first two, default `"assets"`), `obsidian` (use an Obsidian vault's `attachmentFolderPath` when set, `true`), `relative_paths` (`true`), `copy_images` (copy dropped image files into the image folder, `true`), `copy_files` (also copy other dropped files, `false`), `paste_urls` (a pasted image URL becomes an image, `true`) — pasted and dropped images (spec 04 §7, spec 05 §4.4; Preferences → Files & Images) | defaults |
 //! | `markdown` | object: `wikilinks` (default `true`), `highlight` (`==text==` highlights, default `true`), `subscript` (`~text~`, default `true`), `superscript` (`^text^`, default `true`), `tags` (`#tags` in text, default `true`; ADR 0027), `criticMarkup` (CriticMarkup comments and suggestions, default `true`; ADR 0012), `exportComments` (keep review comments in HTML/PDF exports, default `true`), `commentDisplay` (`"margin"` cards, default, or `"bubbles"` with hover popovers), `commentView` (`"all"` markup, default, `"simple"`, `"final"` or `"original"`; display only, issue #88) — Markdown dialect extensions (spec 01 §5; spec 06 V2.1 wikilinks; Preferences → Markdown) | defaults |
+//! | `focus` | object: `typewriter` (the caret's line stays mid-view in focus mode, default `false`), `dimOthers` (dim the other paragraphs in focus mode, `false`) — View → Focus Mode options (issue #290) | defaults |
+//! | `files` | object: `enableAutoSave`, `autoSaveTimer`, `noUnsavedDraftsBackup`, `saveOnClose`, `noRecentFiles`, `restoreSession` (reopen the last folder and document at start, default `true`; issue #290) | defaults |
 //! | `side_by_side_split` | Side by Side divider position: fraction of the editor width given to the source pane, `0.15`–`0.85` (spec 04 §3.3); omitted until the divider is moved | `0.5` |
 //! | `tutorialShown` | `true` once the welcome tutorial was opened at first launch (issue #63); omitted until then | `false` |
 //! | `updates.autoCheck` | `true` / `false`: check GitHub for a newer release at launch, at most once a day (Preferences → General; issue #70); omitted until the user answered the first-launch question — omitted means off | none |
@@ -314,6 +316,30 @@ impl EditingSettings {
             auto_pair_markdown: b("auto_pair_markdown", d.auto_pair_markdown),
             smart_punctuation: b("smart_punctuation", d.smart_punctuation),
             smart_dashes_em: b("smart_dashes_em", d.smart_dashes_em),
+        })
+    }
+}
+
+/// Focus mode options (issue #290), settings key `focus`: separate toggles, both off by
+/// default. Focus mode itself is not a setting: every start begins without it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FocusSettings {
+    /// Typewriter scrolling: the caret's line stays in the middle of the view.
+    pub typewriter: bool,
+    /// Dim every paragraph but the caret's.
+    pub dim_others: bool,
+}
+
+impl FocusSettings {
+    fn to_json(self) -> Value {
+        serde_json::json!({ "typewriter": self.typewriter, "dimOthers": self.dim_others })
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let Value::Object(m) = v else { return None };
+        let b = |k: &str| m.get(k).and_then(Value::as_bool).unwrap_or(false);
+        Some(FocusSettings {
+            typewriter: b("typewriter"),
+            dim_others: b("dimOthers"),
         })
     }
 }
@@ -717,6 +743,8 @@ pub struct Settings {
     /// Pasted and dropped images (key `images`).
     pub images: ImageSettings,
     pub files: FileSettings,
+    /// Focus mode options (key `focus`, issue #290).
+    pub focus: FocusSettings,
     pub overrides: FontOverrides,
     /// Members of `overrides` this version does not know, kept verbatim.
     pub overrides_extra: Map<String, Value>,
@@ -787,6 +815,7 @@ impl Default for Settings {
             markdown: MarkdownSettings::default(),
             images: ImageSettings::default(),
             files: FileSettings::default(),
+            focus: FocusSettings::default(),
             overrides: FontOverrides::default(),
             overrides_extra: Map::new(),
             consumed_pending: Vec::new(),
@@ -904,6 +933,7 @@ pub struct SettingsPatch {
     pub markdown: Option<MarkdownSettings>,
     pub images: Option<ImageSettings>,
     pub files: Option<FileSettings>,
+    pub focus: Option<FocusSettings>,
     pub overrides: OverridesPatch,
     pub side_by_side_split: Option<f32>,
     pub zoom: Option<f32>,
@@ -985,6 +1015,9 @@ impl SettingsPatch {
         }
         if let Some(v) = self.files {
             s.files = v;
+        }
+        if let Some(v) = self.focus {
+            s.focus = v;
         }
         if let Some(v) = &self.images {
             s.images = v.clone();
@@ -1070,6 +1103,9 @@ impl SettingsPatch {
         if saved.files.is_some() {
             self.files = None;
         }
+        if saved.focus.is_some() {
+            self.focus = None;
+        }
         if saved.images.is_some() {
             self.images = None;
         }
@@ -1137,6 +1173,9 @@ impl SettingsPatch {
         }
         if later.files.is_some() {
             self.files = later.files;
+        }
+        if later.focus.is_some() {
+            self.focus = later.focus;
         }
         if later.images.is_some() {
             self.images = later.images;
@@ -1222,6 +1261,9 @@ impl SettingsPatch {
         if let Some(v) = self.files {
             m.insert("files".into(), v.to_json());
         }
+        if let Some(v) = self.focus {
+            m.insert("focus".into(), v.to_json());
+        }
         if let Some(v) = &self.images {
             m.insert("images".into(), v.to_json());
         }
@@ -1283,6 +1325,7 @@ impl SettingsPatch {
             markdown: m.get("markdown").and_then(MarkdownSettings::from_json),
             images: m.get("images").and_then(ImageSettings::from_json),
             files: m.get("files").and_then(FileSettings::from_json),
+            focus: m.get("focus").and_then(FocusSettings::from_json),
             ..Default::default()
         };
         if let Some(Value::Object(o)) = m.get("overrides") {
@@ -1437,6 +1480,9 @@ impl Settings {
         if let Some(e) = map.remove("files").as_ref().and_then(FileSettings::from_json) {
             s.files = e;
         }
+        if let Some(e) = map.remove("focus").as_ref().and_then(FocusSettings::from_json) {
+            s.focus = e;
+        }
         if let Some(e) = map.remove("images").as_ref().and_then(ImageSettings::from_json) {
             s.images = e;
         }
@@ -1463,6 +1509,7 @@ impl Settings {
         map.insert("markdown".into(), self.markdown.to_json());
         map.insert("images".into(), self.images.to_json());
         map.insert("files".into(), self.files.to_json());
+        map.insert("focus".into(), self.focus.to_json());
         if !self.consumed_pending.is_empty() {
             map.insert("consumed_pending".into(), Value::from(self.consumed_pending.clone()));
         }
@@ -1743,6 +1790,28 @@ mod tests {
         let mut pending = SettingsPatch::default();
         pending.merge(patch.clone());
         assert_eq!(pending.files, patch.files);
+    }
+
+    /// Issue #290: the focus mode toggles default off and round-trip through file and patch.
+    #[test]
+    fn focus_settings_default_off_and_round_trip() {
+        let s = Settings::from_json(r#"{"version":2}"#).unwrap();
+        assert_eq!(s.focus, FocusSettings::default());
+        let on = FocusSettings {
+            typewriter: true,
+            dim_others: true,
+        };
+        let patch = SettingsPatch::from_json(
+            &SettingsPatch {
+                focus: Some(on),
+                ..Default::default()
+            }
+            .to_json(),
+        )
+        .unwrap();
+        let mut changed = s;
+        patch.apply(&mut changed);
+        assert_eq!(Settings::from_json(&changed.to_json()).unwrap().focus, on);
     }
 
     /// Issue #290: session restore defaults to on, round-trips off, and is kept when absent.

@@ -58,6 +58,7 @@ mod block_library;
 mod dialect;
 mod files;
 mod find;
+mod focus;
 mod full_view;
 mod help;
 mod image_edit;
@@ -637,6 +638,8 @@ pub struct MarkiseApp {
     block_library: block_library::BlockLibraryState,
     /// Session restore (issue #290).
     session: session::SessionRestore,
+    /// Focus mode (issue #290).
+    focus: focus::FocusMode,
 }
 
 impl MarkiseApp {
@@ -759,6 +762,7 @@ impl MarkiseApp {
             block_form: block_form::BlockFormState::new(opts_picker),
             block_library: Default::default(),
             session,
+            focus: Default::default(),
         }
     }
 
@@ -1513,7 +1517,7 @@ impl MarkiseApp {
     /// The toolbar is drawn this frame: enabled, a document is open and the rendered document
     /// is visible (not in source mode).
     fn toolbar_visible(&self) -> bool {
-        self.show_toolbar() && self.doc.is_some() && !self.source_visible
+        self.show_toolbar() && self.doc.is_some() && !self.source_visible && self.chrome_shown()
     }
 
     /// Whether code highlighting is on.
@@ -2615,16 +2619,19 @@ impl MarkiseApp {
             }
         }
         self.full_view_keys(ctx);
+        self.focus_before_widgets(ctx);
 
         self.find_update(ctx);
         self.drag_holds_the_keyboard(ctx);
         self.menus_ui(ui);
         self.find_ui(ui);
-        self.status_bar(ui);
+        if self.chrome_shown() {
+            self.status_bar(ui);
+        }
         if let Some(r) = self.files.rename.as_mut() {
             r.drawn = false;
         }
-        if self.sidebar_visible {
+        if self.sidebar_visible && self.chrome_shown() {
             self.sidebar(ui);
         } else if self.files.rename.is_some() {
             self.tree_action(ctx, TreeAction::EndRename(EditEnd::CommitOrCancel));
@@ -2654,6 +2661,7 @@ impl MarkiseApp {
         self.update_card(ctx);
         self.package_card(ctx);
         self.dialogs(ctx);
+        self.focus_after_widgets(ctx);
         self.update_title(ctx);
         self.sync_native_menu();
         self.after_frame(ctx);
@@ -3301,7 +3309,7 @@ impl MarkiseApp {
 
     fn central(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
-        let t = self.theme.clone();
+        let t = self.focus_theme(self.theme.clone());
         // formatting toolbar (spec 04 §3.2): its drop-down keys are taken before the document
         // surface sees them; the bar itself is drawn on top afterwards
         let toolbar = self.toolbar_visible().then(|| self.toolbar_model(!self.side_by_side));
@@ -3338,6 +3346,9 @@ impl MarkiseApp {
                     } else {
                         body_rect.min.y = body_rect.max.y - room;
                     }
+                }
+                if self.source_visible {
+                    body_rect = self.focus_source_rect(body_rect);
                 }
                 let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect).id_salt("markise-doc-area"));
                 let ui = &mut body;

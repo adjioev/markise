@@ -83,6 +83,8 @@ pub struct SourceEditor {
     text_left: f32,
     /// Wheel / trackpad smoothing (issue #86).
     smooth: SmoothScroll,
+    /// Focus mode's typewriter scrolling and dimming (issue #290), set by the app per frame.
+    pub focus_look: crate::viewer::FocusLook,
 }
 
 impl Default for SourceEditor {
@@ -97,6 +99,44 @@ fn source_anchor(viewer: &DocViewer) -> Option<(usize, usize, f32)> {
         let (i, off) = p.view.anchor();
         (i, 0, off)
     })
+}
+
+/// How far around the caret a paragraph's ends are looked for (focus mode dimming): a longer
+/// paragraph is cut there, so a huge file costs no full scan per frame.
+const PARAGRAPH_SCAN: usize = 64 * 1024;
+
+/// The paragraph around byte `at`: from after the previous blank line to the next one.
+pub fn paragraph_around(text: &str, at: usize) -> std::ops::Range<usize> {
+    let at = text.floor_char_boundary(at.min(text.len()));
+    let lo = text.floor_char_boundary(at.saturating_sub(PARAGRAPH_SCAN));
+    let hi = text.ceil_char_boundary((at + PARAGRAPH_SCAN).min(text.len()));
+    let start = text[lo..at].rfind("\n\n").map_or(lo, |i| lo + i + 2);
+    let end = text[at..hi].find("\n\n").map_or(hi, |i| at + i + 1);
+    start..end
+}
+
+/// Document y of the top and bottom of the caret's paragraph in the source view.
+fn caret_paragraph_y(viewer: &DocViewer) -> Option<(f32, f32)> {
+    let p = viewer.ed.source.as_ref()?;
+    let text = viewer.ed.session.text();
+    let para = paragraph_around(text, p.sel.primary().focus.offset);
+    let first = p.view.line_of(text, para.start);
+    let last = p.view.line_of(text, para.end.saturating_sub(1).max(para.start));
+    let top = p.view.y_of_line(text, first as f32) as f32;
+    let bottom = p.view.y_of_line(text, (last + 1) as f32) as f32;
+    Some((top, bottom))
+}
+
+/// Covers what is above `top` and below `bottom` (screen y) with the page colour.
+fn dim_outside(painter: &egui::Painter, clip: Rect, top: f32, bottom: f32, theme: &Theme) {
+    let veil = color(theme.page_bg).gamma_multiply(crate::viewer::DIM_ALPHA);
+    let above = Rect::from_min_max(clip.min, pos2(clip.right(), top.clamp(clip.top(), clip.bottom())));
+    let below = Rect::from_min_max(pos2(clip.left(), bottom.clamp(clip.top(), clip.bottom())), clip.max);
+    for r in [above, below] {
+        if r.height() > 0.0 {
+            painter.rect_filled(r, 0.0, veil);
+        }
+    }
 }
 
 /// The source view parameters for the display preferences.
@@ -124,6 +164,7 @@ impl SourceEditor {
             last_rect: None,
             text_left: 0.0,
             smooth: SmoothScroll::default(),
+            focus_look: Default::default(),
         }
     }
 
@@ -418,7 +459,14 @@ impl SourceEditor {
         }
 
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(parley, |sh| viewer.ed.source_scroll_to_caret(vh, sh));
+            let typewriter = self.focus_look.typewriter;
+            with_shaper(parley, |sh| {
+                if typewriter {
+                    viewer.ed.source_center_caret(vh, sh)
+                } else {
+                    viewer.ed.source_scroll_to_caret(vh, sh)
+                }
+            });
         }
         out.edited = viewer.ed.session.revision().counter != rev0;
         out.moved = out.edited || viewer.ed.source.as_ref().map(|p| p.sel.clone()) != sel0;
@@ -532,6 +580,11 @@ impl SourceEditor {
             theme,
             prefs.whitespace_marks,
         );
+        if self.focus_look.dim_others
+            && let Some((top, bottom)) = caret_paragraph_y(viewer)
+        {
+            dim_outside(&painter, text_clip, place(top), place(bottom), theme);
+        }
         if prefs.line_numbers {
             self.paint_gutter(&painter, viewer, &visible, rect, gutter, size, theme);
         }

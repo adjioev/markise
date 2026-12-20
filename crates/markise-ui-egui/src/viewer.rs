@@ -297,7 +297,21 @@ pub struct DocViewer {
     pub partial: bool,
     /// What the last frame exposed to accessibility clients (ADR 0005 §4.5).
     access: access::AccessState,
+    /// Focus mode's typewriter scrolling and dimming (issue #290), set by the app per frame.
+    pub focus_look: FocusLook,
 }
+
+/// How focus mode shows the document (issue #290).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FocusLook {
+    /// The caret's line stays in the middle of the view when it moves by keyboard or typing.
+    pub typewriter: bool,
+    /// Every block but the caret's is dimmed.
+    pub dim_others: bool,
+}
+
+/// How much of the page colour covers a dimmed block (focus mode).
+pub const DIM_ALPHA: f32 = 0.6;
 
 impl DocViewer {
     pub fn new(
@@ -377,6 +391,7 @@ impl DocViewer {
             smooth: Default::default(),
             partial: false,
             access: Default::default(),
+            focus_look: FocusLook::default(),
         }
     }
 
@@ -1055,7 +1070,14 @@ impl DocViewer {
             self.blink_from = now;
         }
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(parley, |sh| self.ed.scroll_to_caret(vh, sh, &*images));
+            let typewriter = self.focus_look.typewriter;
+            with_shaper(parley, |sh| {
+                if typewriter {
+                    self.ed.center_caret(vh, sh, &*images)
+                } else {
+                    self.ed.scroll_to_caret(vh, sh, &*images)
+                }
+            });
         }
 
         // keyboard scrolling, the scrollbar or a caret / find reveal in this frame took over
@@ -1134,6 +1156,9 @@ impl DocViewer {
         }
         for src in requests {
             images.request(&ctx, &src);
+        }
+        if self.focus_look.dim_others {
+            self.dim_other_blocks(&painter, &visible, rect, theme);
         }
         // ---- code block tools (copy button, language field)
         {
@@ -1350,6 +1375,46 @@ impl DocViewer {
 
     /// Screen rectangle (last frame) of the visible item holding source offset `offset`:
     /// tests click into list items, paragraphs… through it.
+    /// Focus mode (issue #290): covers every visible block but the caret's with the page colour
+    /// (painting only: what accessibility clients read is unchanged).
+    fn dim_other_blocks(
+        &self,
+        painter: &egui::Painter,
+        visible: &[markise_layout::Visible],
+        rect: Rect,
+        theme: &Theme,
+    ) {
+        let model = self.ed.view.model();
+        if model.items.is_empty() {
+            return;
+        }
+        let caret = model.item_at_offset(self.ed.session.selection().primary().focus.offset);
+        let veil = color(theme.page_bg).gamma_multiply(DIM_ALPHA);
+        for v in visible.iter().filter(|v| v.idx != caret) {
+            let top = rect.top() + v.y;
+            let h = self.ed.view.height(v.idx);
+            let r = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + h));
+            painter.rect_filled(r.intersect(rect), 0.0, veil);
+        }
+    }
+
+    /// Blocks drawn dimmed in the last frame's focus mode, by item index (tests).
+    pub fn dimmed_items(&self) -> Vec<usize> {
+        if !self.focus_look.dim_others {
+            return Vec::new();
+        }
+        let model = self.ed.view.model();
+        if model.items.is_empty() {
+            return Vec::new();
+        }
+        let caret = model.item_at_offset(self.ed.session.selection().primary().focus.offset);
+        self.shown()
+            .into_iter()
+            .map(|(i, _)| i)
+            .filter(|i| *i != caret)
+            .collect()
+    }
+
     pub fn item_screen_rect(&self, offset: usize) -> Option<Rect> {
         let model = self.ed.view.model();
         let i = model.item_at_offset(offset);

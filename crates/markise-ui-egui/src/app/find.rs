@@ -48,6 +48,10 @@ impl MarkiseApp {
         self.find.query = query;
         self.find_invalidate();
     }
+    /// The find bar is open.
+    pub fn find_open(&self) -> bool {
+        self.find.open
+    }
     pub fn find_results(&self) -> Option<&Results> {
         self.find.results.as_ref().filter(|r| self.find_current(r.key))
     }

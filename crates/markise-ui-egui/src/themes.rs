@@ -350,6 +350,7 @@ pub struct ThemeManager {
     chose_toolbar_position: bool,
     chose_editing: bool,
     chose_source: bool,
+    chose_focus: bool,
     chose_images: bool,
     chose_files: bool,
     /// Wikilinks switched (Preferences) before the settings file was read.
@@ -441,6 +442,7 @@ impl ThemeManager {
             chose_toolbar_position: false,
             chose_editing: false,
             chose_source: false,
+            chose_focus: false,
             chose_images: false,
             chose_files: false,
             chose_markdown: false,
@@ -725,6 +727,21 @@ impl ThemeManager {
         if e != self.settings.editing {
             self.settings.editing = e;
             self.dirty.editing = Some(e);
+            self.schedule_save();
+        }
+    }
+
+    /// Focus mode options (settings key `focus`; View → Focus Mode options, issue #290).
+    pub fn focus(&self) -> markise_engine::settings::FocusSettings {
+        self.settings.focus
+    }
+
+    /// Changes the focus mode options; persisted like the other settings.
+    pub fn set_focus(&mut self, f: markise_engine::settings::FocusSettings) {
+        self.chose_focus = true;
+        if f != self.settings.focus {
+            self.settings.focus = f;
+            self.dirty.focus = Some(f);
             self.schedule_save();
         }
     }
@@ -1368,6 +1385,9 @@ impl ThemeManager {
                 }
                 if self.chose_source {
                     self.settings.source = chosen.source;
+                }
+                if self.chose_focus {
+                    self.settings.focus = chosen.focus;
                 }
                 if self.chose_files {
                     self.settings.files = chosen.files;
