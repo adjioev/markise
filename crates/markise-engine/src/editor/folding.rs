@@ -60,17 +60,48 @@ impl EditorView {
         }
     }
 
-    /// A caret a fold hides goes to the end of what the fold shows.
+    /// Nothing that will act on the text stays out of sight once a fold closes: a composition
+    /// aimed into a fold is cancelled, and a selection with either end in one collapses to a
+    /// caret where it shows (the end of what the fold keeps, or its shown end). The selection
+    /// changes as a find hit's does: no literal hint is materialised, the text never changes.
     fn caret_out_of_folds(&mut self) {
-        let at = self.session.selection().primary().focus.offset;
-        if let Some(to) = self.view.caret_out_of_folds(at) {
-            self.set_selection(Selection::caret(to));
+        self.cancel_hidden_composition();
+        if let Some(sel) = self.out_of_folds(self.session.selection()) {
+            self.session.set_selection(sel);
             self.refresh_focus();
         }
-        let source_at = self.source.as_ref().map(|p| p.sel.primary().focus.offset);
-        if let Some(to) = source_at.and_then(|at| self.view.caret_out_of_folds(at)) {
-            self.source_set_selection(Selection::caret(to));
+        let source = self.source.as_ref().map(|p| p.sel.clone());
+        if let Some(sel) = source.and_then(|s| self.out_of_folds(&s)) {
+            self.source_set_selection(sel);
         }
+    }
+
+    /// An IME composition whose target a fold now hides is dropped: its commit would land
+    /// out of sight.
+    fn cancel_hidden_composition(&mut self) {
+        let target = self.session.composition().map(|c| {
+            let r = c.replaced.clone().unwrap_or(c.anchor.offset..c.anchor.offset);
+            (c.anchor.offset, r)
+        });
+        let Some((anchor, r)) = target else { return };
+        let hidden = |at: usize| self.view.caret_out_of_folds(at).is_some();
+        if hidden(anchor) || hidden(r.start) || hidden(r.end) {
+            self.session.ime_cancel();
+            self.sync_composition();
+        }
+    }
+
+    /// `sel` with no end in a fold: `None` when neither end is hidden.
+    fn out_of_folds(&self, sel: &Selection) -> Option<Selection> {
+        let s = sel.primary();
+        let (anchor, focus) = (s.anchor.offset, s.focus.offset);
+        let moved_focus = self.view.caret_out_of_folds(focus);
+        let moved_anchor = self.view.caret_out_of_folds(anchor);
+        if moved_focus.is_none() && moved_anchor.is_none() {
+            return None;
+        }
+        // the end that shows, else where the fold that hides the caret ends what it shows
+        Some(Selection::caret(moved_focus.unwrap_or(focus)))
     }
 
     /// Before the source pane draws: a source caret moved into a fold opens it (arrow keys
