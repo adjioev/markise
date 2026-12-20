@@ -66,6 +66,64 @@ fn sections(c: &mut Criterion) {
     g.finish();
 }
 
+/// The reader's folds (issue #291) on the 10 MiB corpus, paged: folding every section, a frame and
+/// a keystroke with all of them folded and with none.
+fn folds(c: &mut Criterion) {
+    use markise_doc::{FormatDoc, PatchSet};
+    let mut g = c.benchmark_group("folds");
+    g.sample_size(20);
+    let text = markise_corpus::generate(10 << 20, 42);
+    let doc = markise_md::parse(&text);
+    let shown = testing::Shown::new(std::sync::Arc::new(doc.clone()));
+    let mut sh = testing::parley_at(2.0);
+    let mut v = shown.view(Theme::light(), 700.0, 2.0);
+    let t = Instant::now();
+    let n = v.fold_all_sections();
+    eprintln!(
+        "folds: {n} sections folded once in {:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    g.bench_function("fold-all-unfold-all-10mb", |b| {
+        b.iter(|| {
+            v.fold_all_sections();
+            v.unfold_all()
+        })
+    });
+    let mid = text.len() / 2;
+    let at = mid + text[mid..].find(". ").unwrap();
+    let placeholder: std::sync::Arc<dyn FormatDoc> = std::sync::Arc::new(markise_md::parse(""));
+    for folded in [false, true] {
+        // the view holds the only reference: the document is edited in place, as the editor does
+        let mut v = testing::Shown::new(std::sync::Arc::new(doc.clone())).view(Theme::light(), 700.0, 2.0);
+        if folded {
+            v.fold_all_sections();
+            v.unfold_at(at);
+        }
+        v.ensure_offset(at);
+        v.frame(800.0, 400.0, &mut sh, &NoImages);
+        g.bench_function(format!("frame-warm-folded-{folded}"), |b| {
+            b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
+        });
+        let mut typed = false;
+        g.bench_function(format!("keystroke-model-view-folded-{folded}"), |b| {
+            b.iter(|| {
+                let p = if typed {
+                    PatchSet::single_verbatim(at..at + 1, "")
+                } else {
+                    PatchSet::single_verbatim(at..at, "x")
+                };
+                typed = !typed;
+                let mut d = v.replace_doc(placeholder.clone());
+                let e = std::sync::Arc::get_mut(&mut d).expect("the only reference").apply(&p);
+                let ch = v.model_mut().apply(&*d, &e);
+                v.apply_change(d, &ch);
+            })
+        });
+        eprintln!("folds: folded {folded}: total height {:.0} pt", v.total_height());
+    }
+    g.finish();
+}
+
 fn bench(c: &mut Criterion) {
     let mut g = c.benchmark_group("layout");
     g.sample_size(20);
@@ -356,5 +414,5 @@ fn remaining_text(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, sections, bench, theme_fonts, remaining_text);
+criterion_group!(benches, sections, folds, bench, theme_fonts, remaining_text);
 criterion_main!(benches);

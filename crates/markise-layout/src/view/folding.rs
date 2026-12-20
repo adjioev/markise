@@ -54,6 +54,18 @@ impl View {
         self.add_folds(vec![fold])
     }
 
+    /// Folds or unfolds the fold of `kind` starting at source offset `start` (the Source mode's
+    /// gutter, where items are not at hand); `true` when something changed.
+    pub fn toggle_fold_starting(&mut self, start: usize, kind: FoldKind) -> bool {
+        if self.model.cross.view_folds().get(start).is_some() {
+            return self.remove_folds(&[start]);
+        }
+        let Some(fold) = folds::fold_of(&*self.doc, kind, start) else {
+            return false;
+        };
+        self.add_folds(vec![fold])
+    }
+
     /// Unfolds what item `i` heads; `false` when it was not folded.
     pub fn unfold_item(&mut self, i: usize) -> bool {
         let start = self.model.item_start(i);
@@ -142,6 +154,11 @@ impl View {
         let outer = folds.hiding(at).into_iter().next()?;
         let f = folds.get(outer)?;
         Some(f.start + f.keep)
+    }
+
+    /// Unfolds the folds hiding source offset `at` (a caret moved there); `true` when one opened.
+    pub fn unfold_hiding(&mut self, at: usize) -> bool {
+        self.reveal_folds(None, Some(at))
     }
 
     /// Opens the reader's folds hiding item `i` or source offset `at`; `true` when one opened.

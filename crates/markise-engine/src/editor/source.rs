@@ -239,6 +239,8 @@ pub struct SourcePane {
     marks: Option<(super::MarkId, super::MarkId)>,
     /// Spaces inserted by Tab and removed by Shift+Tab (the code indent unit, spec 02 §16).
     pub indent: usize,
+    /// The folds' generation and the document's changes the folded lines were set for.
+    pub(crate) folds_seen: Option<(u64, u64)>,
 }
 
 /// Commands the source pane runs (others are disabled there in this version).
@@ -333,6 +335,7 @@ impl EditorView {
             sel: Selection::caret_at(caret),
             marks: None,
             indent: 4,
+            folds_seen: None,
         });
         self.source_store_selection();
     }
@@ -418,6 +421,7 @@ impl EditorView {
 
     /// Lays out the source viewport (see [`SourceView::frame`]).
     pub fn source_frame(&mut self, vh: f32, margin: f32, shaper: &mut dyn TextShaper) -> Vec<SourceVisible> {
+        self.source_follow_folds();
         let Some(pane) = self.source.as_mut() else {
             return Vec::new();
         };

@@ -34,12 +34,14 @@ mod card_edit;
 mod code_tools;
 mod comment_place;
 mod comment_presence;
+mod folding;
 mod practice_tools;
 mod scrollbar;
 mod sections;
 mod site_board;
 pub use block_move::BlockDragShown;
 pub use code_tools::{LangEdit, LangItem, ShownTools, lang_matches};
+pub use folding::FoldToggle;
 pub use sections::SectionAct;
 pub use site_board::{HelperSource, SiteBoard, system_web_helpers};
 
@@ -52,6 +54,8 @@ pub const BLINK_FOR: f64 = 10.0;
 /// What happened in the viewer this frame.
 #[derive(Default, Debug)]
 pub struct ViewerOutput {
+    /// A fold toggle was clicked (issue #291).
+    pub fold_toggled: bool,
     /// A link was opened (Cmd/Ctrl+click; target as written; `#anchor` targets are handled
     /// internally).
     pub link: Option<String>,
@@ -284,6 +288,8 @@ pub struct DocViewer {
     block_language_read_at: u64,
     /// The pointer is on a block's control or its first row, this frame: not text.
     pointer_on_block_control: bool,
+    /// The fold toggles drawn in the last frame ([`folding`]).
+    fold_toggles: Vec<folding::FoldToggle>,
     /// [`Self::outline_rows`], and what they were read for.
     practice_outline: Option<PracticeOutline>,
     /// The keyboard went to the answer at the caret, and not the pointer.
@@ -347,6 +353,7 @@ impl DocViewer {
             block_language: String::new(),
             block_language_read_at: u64::MAX,
             pointer_on_block_control: false,
+            fold_toggles: Vec::new(),
             practice_outline: None,
             practice_ring: false,
             view_press: None,
@@ -1147,6 +1154,7 @@ impl DocViewer {
             self.sections_ui(ui, &visible, rect, left, theme, &mut out);
             self.block_delete_ui(ui, &visible, rect, left, theme, &mut out);
             self.block_move_ui(ui, &visible, rect, left, theme, &mut out);
+            self.fold_toggles_ui(ui, &visible, rect, left, theme, &mut out);
             self.practice_ui(ui, &visible, rect, left);
         }
 

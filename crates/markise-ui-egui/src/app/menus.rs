@@ -548,6 +548,8 @@ impl MarkiseApp {
             self.app_item("view.showRecent", true, Check::Toggle(self.show_recent())),
             self.app_item("view.toolbar", true, Check::Toggle(self.show_toolbar())),
             Entry::Separator,
+            Entry::Submenu(self.folding_menu()),
+            Entry::Separator,
             self.app_item("view.highlightCode", true, Check::Toggle(self.highlight_code)),
             Entry::Submenu(self.theme_menu()),
             Entry::Submenu(self.comments_view_menu()),
@@ -575,6 +577,21 @@ impl MarkiseApp {
             ));
         }
         Menu::new("View", entries)
+    }
+
+    /// View → Folding (issue #291): the caret's section or code block, or all of them.
+    fn folding_menu(&self) -> Menu {
+        let has_doc = self.doc.is_some();
+        Menu::new(
+            "Folding",
+            vec![
+                self.app_item("view.fold", has_doc, Check::None),
+                self.app_item("view.unfold", has_doc, Check::None),
+                Entry::Separator,
+                self.app_item("view.foldAll", has_doc, Check::None),
+                self.app_item("view.unfoldAll", has_doc, Check::None),
+            ],
+        )
     }
 
     /// View → Comments (issue #88): how review marks are shown; disabled while CriticMarkup
@@ -758,6 +775,7 @@ impl MarkiseApp {
             "view.switchBlockView" => return self.switch_block_view_at_caret(),
             "view.switchAllBlockViews" => return self.switch_all_block_views(),
             "view.readMode" => return self.toggle_read_mode(),
+            "view.fold" | "view.unfold" | "view.foldAll" | "view.unfoldAll" => return self.fold_command(id),
             "file.quickOpen" => self.open_quick(ctx),
             "file.clearRecent" => self.clear_recent_paths(),
             "file.recover" => self.workflow.show_recovery = true,

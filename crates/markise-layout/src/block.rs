@@ -4158,7 +4158,6 @@ fn append_highlighted(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The first line of a code block: its first piece and the pieces continuing it.
 fn first_line(lines: &[Span]) -> &[Span] {
     let n = lines.windows(2).take_while(|w| w[1].start == w[0].end).count();
@@ -4196,6 +4195,7 @@ fn code_fold_note(
     y + code_fold_note_height(t)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn code_box_hl(
     out: &mut Out,
     shaper: &mut dyn TextShaper,

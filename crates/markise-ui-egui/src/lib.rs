@@ -36,7 +36,7 @@ pub mod viewer;
 pub mod wake_track;
 pub mod word_count;
 
-pub use app::{AppOptions, MarkiseApp, MenuHost, ThemeChoice, ViewMode, rss_mb};
+pub use app::{AppOptions, FoldMemory, FoldState, MarkiseApp, MenuHost, ThemeChoice, ViewMode, rss_mb};
 pub use markise_engine::settings::Appearance;
 pub use text_look::TextTuning;
 pub use themes::ConfigDir;

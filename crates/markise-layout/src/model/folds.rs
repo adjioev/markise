@@ -333,6 +333,29 @@ pub fn code_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
     })
 }
 
+/// What a fold starting on the source line `line` would fold (the Source mode's gutter): a
+/// heading of the document's own, or a code block of more than one line, starting there. Also
+/// where the leaf read for it ends: no other fold starts on a line before that, so a caller going
+/// down the lines skips them without reading the leaf again.
+pub fn fold_on_line(doc: &dyn FormatDoc, line: Range<usize>) -> (Option<(usize, FoldKind)>, usize) {
+    let Some(leaf) = doc.leaf(line.end) else {
+        return (None, line.end);
+    };
+    let (start, end) = (leaf.span.start, leaf.span.end.max(line.end));
+    if !(line.start..=line.end).contains(&start) {
+        return (None, end);
+    }
+    let fold = match leaf.kind {
+        LeafKind::Heading { .. } if leaf.containers.is_empty() => doc
+            .top_at(start)
+            .and_then(|t| own_heading(doc, t))
+            .map(|_| (start, FoldKind::Section)),
+        LeafKind::CodeBlock { .. } if leaf.lines.len() >= 2 => Some((start, FoldKind::Code)),
+        _ => None,
+    };
+    (fold, end)
+}
+
 /// The fold of `kind` starting at `start`, if one can.
 pub fn fold_of(doc: &dyn FormatDoc, kind: FoldKind, start: usize) -> Option<ViewFold> {
     match kind {

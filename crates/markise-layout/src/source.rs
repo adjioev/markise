@@ -299,6 +299,31 @@ fn chunk(text: &str, start: usize, end: usize, mut mid: bool) -> Vec<Item> {
     out
 }
 
+/// Sorted, apart, none empty.
+fn merged(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|r| !r.is_empty());
+    ranges.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match out.last_mut() {
+            Some(last) if last.end >= r.start => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// The start of the line after the one ending at `end` (its terminator skipped, not past `limit`).
+fn next_line_start(text: &str, end: usize, limit: usize) -> usize {
+    if text[end..].starts_with("\r\n") && end + 2 <= limit {
+        end + 2
+    } else if text[end..].starts_with('\n') && end < limit {
+        end + 1
+    } else {
+        end
+    }
+}
+
 fn empty_item() -> Item {
     Item {
         len: 0,
@@ -339,6 +364,9 @@ pub struct SourceView {
     pub laid_out: Vec<usize>,
     /// Lines shaped (line-cache misses) during the last frame (tests, measurements).
     pub shaped: usize,
+    /// Byte ranges of whole lines folded away (issue #291), sorted and apart: their lines have no
+    /// height. They move with edits like the text.
+    hidden: Vec<Range<usize>>,
 }
 
 impl SourceView {
@@ -366,6 +394,7 @@ impl SourceView {
             final_line: true,
             laid_out: Vec::new(),
             shaped: 0,
+            hidden: Vec::new(),
         };
         v.rebuild(text);
         v
@@ -577,6 +606,7 @@ impl SourceView {
             return;
         }
         let changed = e.changed.clone();
+        self.shift_hidden(&changed, delta);
         let mut i0 = self.item_at(changed.start);
         if i0 > 0 && changed.start == self.item_start(i0) {
             i0 -= 1;
@@ -737,7 +767,12 @@ impl SourceView {
         } else {
             usize::MAX
         };
-        let mut rows: usize = it.units.iter().map(|&u| (u as usize).div_ceil(cols).max(1)).sum();
+        let rows_of = |u: u32| (u as usize).div_ceil(cols).max(1);
+        let mut rows: usize = if self.hidden_meets(self.item_range(i)) {
+            self.shown_units(i).map(rows_of).sum()
+        } else {
+            it.units.iter().map(|&u| rows_of(u)).sum()
+        };
         if i + 1 == self.items.len() && self.final_line {
             rows += 1;
         }
@@ -766,6 +801,94 @@ impl SourceView {
 
     pub fn total_height(&self) -> f64 {
         self.heights.total()
+    }
+
+    // ------------------------------------------------------------------ folded lines
+
+    /// Folds away the whole lines starting in `ranges` (issue #291; byte ranges, sorted). Only the
+    /// items whose folded lines change are laid out again.
+    pub fn set_hidden(&mut self, ranges: Vec<Range<usize>>) {
+        let ranges = merged(ranges);
+        if ranges == self.hidden {
+            return;
+        }
+        let old = std::mem::replace(&mut self.hidden, ranges);
+        let touched: Vec<Range<usize>> = old.iter().chain(self.hidden.iter()).cloned().collect();
+        let frac = self.anchor_frac();
+        for r in touched {
+            let (a, b) = (self.item_at(r.start), self.item_at(r.end));
+            for i in a..=b.min(self.items.len() - 1) {
+                self.forget(i);
+                let h = self.estimate(i) as f64;
+                self.heights.set(i, h);
+            }
+        }
+        self.anchor_off = frac * self.height(self.anchor);
+    }
+
+    /// The byte ranges folded away.
+    pub fn hidden(&self) -> &[Range<usize>] {
+        &self.hidden
+    }
+
+    /// Whether the line (or piece) starting at `at` is folded away.
+    pub fn is_hidden(&self, at: usize) -> bool {
+        let k = self.hidden.partition_point(|r| r.end <= at);
+        self.hidden.get(k).is_some_and(|r| r.start <= at)
+    }
+
+    fn hidden_meets(&self, r: Range<usize>) -> bool {
+        let k = self.hidden.partition_point(|h| h.end <= r.start);
+        self.hidden.get(k).is_some_and(|h| h.start < r.end.max(r.start + 1))
+    }
+
+    /// The lengths of item `i`'s units that are shown (line terminators taken as one byte: an
+    /// estimate).
+    fn shown_units(&self, i: usize) -> impl Iterator<Item = u32> + '_ {
+        let mut pos = self.item_start(i);
+        self.items[i].units.iter().filter_map(move |&u| {
+            let at = pos;
+            pos += u as usize + 1;
+            (!self.is_hidden(at)).then_some(u)
+        })
+    }
+
+    /// A folded-away line: no height, no text.
+    fn hidden_line(&mut self, start: usize, len: u32, first: bool, y: f32, shaper: &mut dyn TextShaper) -> SourceLine {
+        let text = self.shape_line("", self.text_len, &[], &[], shaper);
+        SourceLine {
+            start: start as u32,
+            len,
+            first,
+            y,
+            height: 0.0,
+            text,
+            rows: vec![(0..0, 0.0, 0.0)],
+        }
+    }
+
+    /// The folded ranges after an edit that replaced `changed` and moved what follows by
+    /// `delta`: a range the edit touched keeps what is left of it.
+    fn shift_hidden(&mut self, changed: &Range<usize>, delta: isize) {
+        if self.hidden.is_empty() {
+            return;
+        }
+        let shift = |p: usize| (p as isize + delta).max(0) as usize;
+        let map = |p: usize| {
+            if p <= changed.start {
+                p
+            } else if p >= changed.end {
+                shift(p)
+            } else {
+                shift(changed.end)
+            }
+        };
+        let moved = self
+            .hidden
+            .iter()
+            .map(|r| map(r.start)..map(r.end))
+            .filter(|r| !r.is_empty());
+        self.hidden = merged(moved.collect());
     }
 
     // ------------------------------------------------------------------ line ↔ y
@@ -803,7 +926,11 @@ impl SourceView {
         let first = self.first_line_of_item(i) as f32;
         let local = (y - self.item_y(i)).max(0.0) as f32;
         if let Some(lay) = &self.items[i].layout {
-            let k = lay.lines.iter().rposition(|ln| ln.y <= local).unwrap_or(0);
+            let k = lay
+                .lines
+                .iter()
+                .rposition(|ln| ln.y <= local && ln.height > 0.0)
+                .unwrap_or(0);
             let Some(ln) = lay.lines.get(k) else { return first };
             let line = first + lay.lines[1..=k].iter().filter(|l| l.first).count() as f32;
             let frac = ((local - ln.y) / ln.height.max(1.0)).clamp(0.0, 0.999);
@@ -1138,6 +1265,11 @@ impl SourceView {
         for (k, &u) in units.iter().enumerate() {
             let s = pos;
             let e = (pos + u as usize).min(text.len());
+            if self.is_hidden(s) {
+                lines.push(self.hidden_line(s - r.start, u, !(k == 0 && mid), y, shaper));
+                pos = next_line_start(text, e, r.end);
+                continue;
+            }
             let block = self.shape_line(&text[s..e], s, &toks, &code, shaper);
             let rows: Vec<(Range<usize>, f32, f32)> = block
                 .lines()
@@ -1355,7 +1487,7 @@ impl SourceView {
         let k = l
             .lines
             .iter()
-            .rposition(|ln| ln.y <= ly)
+            .rposition(|ln| ln.y <= ly && ln.height > 0.0)
             .unwrap_or(0)
             .min(l.lines.len().saturating_sub(1));
         let Some(ln) = l.lines.get(k) else {
@@ -1376,7 +1508,7 @@ impl SourceView {
         }
         let (size, _) = metrics(&self.theme, &self.params);
         for v in visible {
-            for ln in &v.layout.lines {
+            for ln in v.layout.lines.iter().filter(|ln| ln.height > 0.0) {
                 let s = v.start + ln.start as usize;
                 let e = s + ln.len as usize;
                 if e < range.start || s > range.end {
@@ -1445,6 +1577,7 @@ impl SourceView {
         } else {
             None
         };
+        let target = target.and_then(|t| self.skip_hidden(t, down, ctx, shaper));
         let Some((ti, tl, tk, tr)) = target else {
             let edge = if down { self.text_len } else { 0 };
             return (DocPos::new(edge), x);
@@ -1453,6 +1586,40 @@ impl SourceView {
         let ry = tln.rows.get(tr).map_or(0.0, |r| r.1 + r.2 * 0.5);
         let lp = tln.text.hit(pos2(x, ry));
         (self.to_doc(ti, tln, lp), x)
+    }
+
+    /// `target` (item, layout, line, row) or, when its line is folded away, the next line shown
+    /// in the direction of the move.
+    #[allow(clippy::type_complexity)]
+    fn skip_hidden(
+        &mut self,
+        mut target: (usize, Arc<SourceLayout>, usize, usize),
+        down: bool,
+        ctx: &SourceCtx<'_>,
+        shaper: &mut dyn TextShaper,
+    ) -> Option<(usize, Arc<SourceLayout>, usize, usize)> {
+        while target.1.lines[target.2].height <= 0.0 {
+            let (i, l, k, _) = target;
+            target = if down {
+                if k + 1 < l.lines.len() {
+                    (i, l, k + 1, 0)
+                } else {
+                    let i = (i + 1 < self.items.len()).then_some(i + 1)?;
+                    let nl = self.layout(i, ctx, shaper);
+                    (!nl.lines.is_empty()).then_some((i, nl, 0, 0))?
+                }
+            } else if k > 0 {
+                let r = l.lines[k - 1].rows.len().saturating_sub(1);
+                (i, l, k - 1, r)
+            } else {
+                let i = i.checked_sub(1)?;
+                let pl = self.layout(i, ctx, shaper);
+                let last = pl.lines.len().checked_sub(1)?;
+                let r = pl.lines[last].rows.len().saturating_sub(1);
+                (i, pl, last, r)
+            };
+        }
+        Some(target)
     }
 
     /// Start or end of the visual row holding `pos` (a soft-wrapped row ends upstream, before

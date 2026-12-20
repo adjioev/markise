@@ -21,6 +21,15 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   - VoiceOver (and other screen readers) can read the document's text, follow the caret and
     the selection, and set the selection.
 
+## Folding
+
+- Sections fold under their headings and code blocks fold to their first line (issue #291): a
+  chevron in the margin beside a heading or a code block, also in Source Code Mode, and **View →
+  Folding** with **Fold**, **Unfold**, **Fold All Sections** and **Unfold All** (Alt+Cmd+[ and
+  Alt+Cmd+] on macOS, Ctrl+Alt+[ and Ctrl+Alt+] on Windows and Linux). Folding never changes the
+  file; the caret, a search hit, the outline or a link going into a fold opens it. Folds are kept
+  per document while Markise runs.
+
 ## Markdown
 
 - Subscript `H~2~O` and superscript `x^2^` are on by default: the text is drawn lowered or

@@ -390,6 +390,19 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("view.zoomIn", "Zoom In", &[both("Shift+Cmd+=", "Ctrl+Shift+=")]),
     app("view.zoomOut", "Zoom Out", &[both("Shift+Cmd+-", "Ctrl+Shift+-")]),
     app("view.actualSize", "Actual Size", &[both("Shift+Cmd+0", "Ctrl+Shift+0")]),
+    // folding (issue #291): view state, never written to the file
+    app("view.fold", "Fold", &[both("Opt+Cmd+[", "Ctrl+Alt+[")]),
+    app("view.unfold", "Unfold", &[both("Opt+Cmd+]", "Ctrl+Alt+]")]),
+    app(
+        "view.foldAll",
+        "Fold All Sections",
+        &[both("Ctrl+Opt+Cmd+[", "Ctrl+Alt+Shift+F")],
+    ),
+    app(
+        "view.unfoldAll",
+        "Unfold All",
+        &[both("Ctrl+Opt+Cmd+]", "Ctrl+Alt+Shift+U")],
+    ),
     // source editor display preferences (spec 02 §12.1.1): Preferences → Source Mode; no menu item
     app("view.sourceLineNumbers", "Line Numbers", &[]),
     app("view.sourceSoftWrap", "Soft Wrap", &[]),

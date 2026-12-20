@@ -58,6 +58,8 @@ mod block_library;
 mod dialect;
 mod files;
 mod find;
+mod folding;
+pub use folding::{FoldMemory, FoldState};
 mod full_view;
 mod help;
 mod image_edit;
@@ -628,6 +630,8 @@ pub struct MarkiseApp {
     package: package::PackageState,
     /// The form of a block in the side panel (ADR 0020).
     block_form: block_form::BlockFormState,
+    /// The folds of each document, for the session (issue #291).
+    folds: folding::FoldMemory,
     block_library: block_library::BlockLibraryState,
 }
 
@@ -748,6 +752,7 @@ impl MarkiseApp {
             updates: crate::updates::UpdateState::new(opts.updates),
             package,
             block_form: block_form::BlockFormState::new(opts_picker),
+            folds: folding::FoldMemory::default(),
             block_library: Default::default(),
         }
     }
@@ -847,6 +852,13 @@ impl MarkiseApp {
     pub fn source_caret(&self) -> Option<usize> {
         let p = self.doc.as_ref()?.viewer.ed.source.as_ref()?;
         Some(p.sel.primary().focus.offset)
+    }
+
+    /// The fold toggles in the Source mode's gutter in the last frame (tests, issue #291).
+    pub fn source_fold_marks(&self) -> Vec<crate::source::SourceFoldMark> {
+        self.doc
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.source_ui.fold_marks().to_vec())
     }
 
     /// Source editor display preferences (View menu; persisted as `source`).
@@ -1568,6 +1580,7 @@ impl MarkiseApp {
         }
         self.nav_leave();
         self.remember_block_views();
+        self.remember_folds();
         let format: Arc<dyn markise_doc::DocumentFormat> = Arc::new(MarkdownFormat {
             opts: self.parse.clone(),
         });
@@ -1607,6 +1620,7 @@ impl MarkiseApp {
             d.viewer.ed.session.clear_saved_state();
         }
         self.bring_back_block_views();
+        self.bring_back_folds();
         self.nav_installed(untitled);
     }
 

@@ -203,7 +203,12 @@ impl EditorView {
                 // the same kind of model as before (paged or full)
                 let paging = self.view.model().paging();
                 let model = Arc::new(DocModel::build_with(self.session.doc(), self.path.as_deref(), paging));
+                // the reader's folds stay where the new text still has them
+                let folds = self.view.fold_state();
                 self.view.set_model(self.session.doc_arc().clone(), model);
+                if !folds.is_empty() {
+                    self.view.restore_folds(&folds);
+                }
                 if let Some(p) = self.source.as_mut() {
                     p.view.rebuild(self.session.doc().text());
                 }

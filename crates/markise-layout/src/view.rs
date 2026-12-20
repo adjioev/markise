@@ -210,6 +210,7 @@ impl View {
         {
             let m = Arc::make_mut(&mut model);
             m.cross.adopt_choices(&self.model.cross);
+            m.cross.adopt_view_folds(&*doc, &self.model.cross);
             for g in m.cross.disclosures() {
                 let inside = |p: usize| g.start <= p && p <= g.end;
                 if !g.open && g.start < shown && g.end >= shown && (inside(start) || keep.iter().any(|&p| inside(p))) {
