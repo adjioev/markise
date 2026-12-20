@@ -388,6 +388,8 @@ impl View {
             return;
         }
         let disclosure_changed = if change.disclosures {
+            // the old state in the new indices first: only what an edit changed counts
+            self.disclosures.follow(&splices);
             self.disclosures.update(&self.model)
         } else {
             self.disclosures.follow(&splices);

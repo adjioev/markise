@@ -165,15 +165,20 @@ impl ViewFolds {
         total
     }
 
-    /// The levels of the folded headings in `lo..hi` that are shown (not hidden by another fold).
+    /// The levels of the folded headings in `lo..hi` that are shown (not inside another fold).
+    /// One sweep: O(folds starting before `hi`).
     pub fn shown_heads(&self, lo: usize, hi: usize) -> Vec<u8> {
         let a = self.folds.partition_point(|f| f.start < lo);
         let b = self.folds.partition_point(|f| f.start < hi);
-        self.folds[a..b]
-            .iter()
-            .filter(|f| f.kind == FoldKind::Section && self.hiding(f.start).is_empty())
-            .map(|f| f.level)
-            .collect()
+        let mut reach = self.folds[..a].iter().map(|f| f.end).max().unwrap_or(0);
+        let mut out = Vec::new();
+        for f in &self.folds[a..b] {
+            if f.kind == FoldKind::Section && f.start >= reach {
+                out.push(f.level);
+            }
+            reach = reach.max(f.end);
+        }
+        out
     }
 
     /// Follows edit `e`, after which the text is `doc`'s. Starts and ends move with the text; a
