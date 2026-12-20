@@ -9,8 +9,7 @@ use std::sync::Arc;
 const DOC: &str = "# Title\n\n## Pill\n\nText with `code`, ~~gone~~ and a [link](https://x.y).\n\n> quoted\n\n- a\n- b\n\n3. three\n4. four\n";
 
 fn layouts(theme: &Theme) -> Vec<std::sync::Arc<BlockLayout>> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = markise_layout::testing::Shown::new(Arc::new(markise_md::parse(DOC))).view(theme.clone(), 600.0, 1.0);
     let _ = v.frame(2000.0, 0.0, &mut f, &NoImages);
     (0..v.len()).map(|i| v.layout(i, &mut f, &NoImages)).collect()
@@ -86,8 +85,7 @@ fn heading_quote_link_and_list_styles_reach_the_layout() {
 
 #[test]
 fn a_theme_change_invalidates_cached_layouts_and_switching_back_reuses_them() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let a = Theme::light();
     let b = themed();
     let mut v = markise_layout::testing::Shown::new(Arc::new(markise_md::parse(DOC))).view(a.clone(), 600.0, 1.0);
@@ -112,23 +110,20 @@ fn a_theme_change_invalidates_cached_layouts_and_switching_back_reuses_them() {
     assert_eq!(v.laid_out.len(), v.len());
 }
 
-/// Positions (item-local) of the glyphs spelling `word` in the item's text primitives.
+/// Positions (item-local) of the clusters spelling `word` in the item's text primitives:
+/// left edge, right edge, baseline.
 fn glyph_xs(l: &BlockLayout, word: &str) -> Option<(f32, f32, f32)> {
+    let w: Vec<char> = word.chars().collect();
     for p in &l.prims {
         let Prim::Text { pos, text, .. } = p else { continue };
-        let galley = text.galley().unwrap();
-        for prow in &galley.rows {
-            let chars: Vec<char> = prow.row.glyphs.iter().map(|g| g.chr).collect();
-            let w: Vec<char> = word.chars().collect();
-            if let Some(i) = chars.windows(w.len()).position(|s| s == w.as_slice()) {
-                let g0 = &prow.row.glyphs[i];
-                let g1 = &prow.row.glyphs[i + w.len() - 1];
-                let y = pos.y + prow.pos.y + g0.pos.y;
-                return Some((
-                    pos.x + prow.pos.x + g0.pos.x,
-                    pos.x + prow.pos.x + g1.pos.x + g1.advance_width,
-                    y,
-                ));
+        let lines = text.lines();
+        let cs = text.clusters();
+        for (i, run) in cs.windows(w.len()).enumerate() {
+            let same_row = run.iter().all(|c| c.line == run[0].line);
+            if same_row && run.iter().map(|c| c.ch).eq(w.iter().copied()) {
+                let (g0, g1) = (&cs[i], &cs[i + w.len() - 1]);
+                let y = pos.y + lines[g0.line].baseline;
+                return Some((pos.x + g0.x, pos.x + g1.x + g1.advance, y));
             }
         }
     }
@@ -150,8 +145,7 @@ fn decorations_align_with_their_glyphs_across_wrapped_rows() {
             t.fonts.body = vec!["monospace".into()];
         }
         t.heading_decor[0].letter_spacing = letter;
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut v = markise_layout::testing::Shown::new(Arc::new(markise_md::parse(src))).view(t.clone(), 260.0, 1.0);
         let _ = v.frame(4000.0, 0.0, &mut f, &NoImages);
         let l = v.layout(0, &mut f, &NoImages);
@@ -196,12 +190,12 @@ fn decorations_align_with_their_glyphs_across_wrapped_rows() {
 }
 
 /// A shaper whose fonts lack `missing`.
-struct Lacking<'a, 'b> {
-    inner: &'a mut epaint::text::FontsView<'b>,
+struct Lacking<'a> {
+    inner: &'a mut markise_layout::ParleyShaper,
     missing: char,
 }
 
-impl markise_layout::TextShaper for Lacking<'_, '_> {
+impl markise_layout::TextShaper for Lacking<'_> {
     fn shape(
         &mut self,
         text: &markise_layout::StyledText,
@@ -220,8 +214,7 @@ fn generated_content_without_glyphs_or_emoji_is_skipped() {
     t.quote_prefix = Some("💡".into());
     t.heading_decor[0].prefix = Some("¶ ".into());
     t.heading_decor[1].prefix = Some("§ ".into());
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut sh = Lacking {
         inner: &mut f,
         missing: '¶',
@@ -273,25 +266,39 @@ fn ordered_markers_keep_a_gap_before_the_text() {
     }
 }
 
-/// All glyphs of an item's text primitives in item coordinates: (char, x0, x1, row y).
+/// All clusters of an item's text primitives in item coordinates: (char, x0, x1, row y).
 fn glyphs(l: &BlockLayout) -> Vec<(char, f32, f32, f32)> {
     let mut v = Vec::new();
     for p in &l.prims {
         let Prim::Text { pos, text, .. } = p else { continue };
-        let galley = text.galley().unwrap();
-        for prow in &galley.rows {
-            for g in &prow.row.glyphs {
-                let x0 = pos.x + prow.pos.x + g.pos.x;
-                v.push((g.chr, x0, x0 + g.advance_width, pos.y + prow.pos.y));
-            }
+        let lines = text.lines();
+        for c in text.clusters() {
+            let x0 = pos.x + c.x;
+            v.push((c.ch, x0, x0 + c.advance, pos.y + lines[c.line].origin.y));
         }
     }
     v
 }
 
+/// Item x of the clusters that start a run with leading space (an inline code box's padding).
+fn padded_starts(l: &BlockLayout) -> Vec<f32> {
+    let mut v = Vec::new();
+    for p in &l.prims {
+        let Prim::Text { pos, text, .. } = p else { continue };
+        let runs = testing::parley_block(text.as_ref()).styled_runs();
+        let starts: Vec<usize> = runs.iter().filter(|r| r.lead > 0.0).map(|r| r.range.start).collect();
+        v.extend(
+            text.clusters()
+                .iter()
+                .filter(|c| starts.contains(&c.byte))
+                .map(|c| pos.x + c.x),
+        );
+    }
+    v
+}
+
 fn lay(t: &Theme, src: &str, width: f32) -> std::sync::Arc<BlockLayout> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = markise_layout::testing::Shown::new(Arc::new(markise_md::parse(src))).view(t.clone(), width, 1.0);
     let _ = v.frame(4000.0, 0.0, &mut f, &NoImages);
     v.layout(0, &mut f, &NoImages)
@@ -312,6 +319,7 @@ fn justify_widens_only_spaces_and_leaves_last_and_sparse_rows_ragged() {
         let width = w as f32;
         let l = lay(&t, RU, width);
         let gs = glyphs(&l);
+        let padded = padded_starts(&l);
         let mut rows: Vec<f32> = gs.iter().map(|g| g.3).collect();
         rows.dedup();
         assert!(rows.len() >= 4, "several rows: {rows:?}");
@@ -346,8 +354,9 @@ fn justify_widens_only_spaces_and_leaves_last_and_sparse_rows_ragged() {
                         && row[i - 1].0.is_alphabetic()
                     {
                         let eff = row[i + 1].1 - g.1;
+                        let pad = if padded.contains(&row[i + 1].1) { 3.0 } else { 0.0 };
                         assert!(
-                            eff <= normal * 1.5 + 1.0,
+                            eff <= normal * 1.5 + pad + 1.0,
                             "width {width}: space {eff} vs normal {normal}"
                         );
                     }
@@ -466,8 +475,7 @@ fn code_boxes(l: &BlockLayout, t: &Theme) -> Vec<epaint::Rect> {
 #[test]
 fn code_blocks_and_inline_code_scale_independently() {
     let measure = |t: &Theme, src: &str| {
-        let mut fonts = testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = testing::parley();
         let mut v = testing::Shown::new(Arc::new(markise_md::parse(src))).view(t.clone(), 600.0, 1.0);
         let _ = v.frame(4000.0, 0.0, &mut f, &NoImages);
         let l = v.layout(0, &mut f, &NoImages);
@@ -497,8 +505,7 @@ fn code_blocks_and_inline_code_scale_independently() {
 fn trailing_inline_box_padding_stays_inside_the_column() {
     let mut t = Theme::light();
     t.inline_code.padding = 5.0;
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let srcs = [
         "Ends with `code`\n",
         "# Heading `code`\n",
@@ -526,8 +533,7 @@ fn trailing_inline_box_padding_stays_inside_the_column() {
             // the padding is not a glyph of its own, so it can never wrap to a row by itself
             for p in &l.prims {
                 if let Prim::Text { text, .. } = p {
-                    let galley = text.galley().unwrap();
-                    assert!(!galley.job.text.contains('\u{200B}'), "{src:?}: padding carrier glyph");
+                    assert!(!text.text().contains('\u{200B}'), "{src:?}: padding carrier glyph");
                 }
             }
         }
@@ -542,7 +548,10 @@ fn trailing_inline_box_padding_stays_inside_the_column() {
                 .iter()
                 .find_map(|p| match p {
                     Prim::Text { text, .. } if text.text().trim_start().starts_with("after") => {
-                        text.galley().unwrap().job.sections.first().map(|s| s.leading_space)
+                        testing::parley_block(text.as_ref())
+                            .styled_runs()
+                            .first()
+                            .map(|r| r.lead)
                     }
                     _ => None,
                 })
@@ -565,15 +574,8 @@ fn the_justification_cap_holds_for_every_space_with_mixed_fonts_and_separators()
         let width = w as f32;
         let l = lay(&t, src, width);
         let mut gs: Vec<(char, f32, f32, f32, f32)> = Vec::new(); // chr, x0, x1, row, advance
-        for p in &l.prims {
-            let Prim::Text { pos, text, .. } = p else { continue };
-            let galley = text.galley().unwrap();
-            for prow in &galley.rows {
-                for g in &prow.row.glyphs {
-                    let x0 = pos.x + prow.pos.x + g.pos.x;
-                    gs.push((g.chr, x0, x0 + g.advance_width, pos.y + prow.pos.y, g.advance_width));
-                }
-            }
+        for (ch, x0, x1, y) in glyphs(&l) {
+            gs.push((ch, x0, x1, y, x1 - x0));
         }
         let mut rows: Vec<f32> = gs.iter().map(|g| g.3).collect();
         rows.dedup();
@@ -602,8 +604,7 @@ fn the_justification_cap_holds_for_every_space_with_mixed_fonts_and_separators()
 
 #[test]
 fn missing_glyphs_are_detected_for_lazy_fallback_fonts() {
-    let mut fonts = testing::fonts(); // egui's bundled fonts: no CJK
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley(); // egui's bundled fonts: no CJK
     let mut latin = markise_layout::testing::Shown::new(Arc::new(markise_md::parse("Plain text, ünïcödé — fine.\n")))
         .view(Theme::light(), 500.0, 1.0);
     let _ = latin.frame(800.0, 0.0, &mut f, &NoImages);
@@ -622,10 +623,11 @@ fn missing_glyphs_are_detected_for_lazy_fallback_fonts() {
 
 #[test]
 fn missing_glyphs_are_checked_against_each_runs_own_font_chain() {
-    use epaint::text::{FontDefinitions, FontFamily, Fonts};
+    use epaint::text::{FontDefinitions, FontFamily};
     use markise_layout::{
         FAMILY_BODY, FAMILY_BOLD, FAMILY_HEADING, FAMILY_HEADING_BOLD, FAMILY_MONO, FAMILY_MONO_BOLD,
     };
+    use markise_layout::{FontRole, TextShaper};
     // body covers more than the heading / code chains (Hack vs Ubuntu-Light only)
     let mut defs = FontDefinitions::default();
     let wide = vec!["Hack".to_string()];
@@ -640,16 +642,9 @@ fn missing_glyphs_are_checked_against_each_runs_own_font_chain() {
     ] {
         defs.families.insert(FontFamily::Name(fam.into()), list.clone());
     }
-    let mut fonts = Fonts::new(
-        epaint::text::TextOptions {
-            max_texture_side: 8192,
-            ..Default::default()
-        },
-        defs,
-    );
-    let mut f = fonts.with_pixels_per_point(1.0);
-    let body = epaint::FontId::new(14.0, FontFamily::Name(FAMILY_BODY.into()));
-    let head = epaint::FontId::new(14.0, FontFamily::Name(FAMILY_HEADING.into()));
+    let mut f = markise_layout::ParleyShaper::from_font_definitions(&defs);
+    let style = |role| markise_layout::TextStyle::new(14.0, 20.0, role, epaint::Color32::BLACK);
+    let (body, head) = (style(FontRole::Body), style(FontRole::Heading));
     let probe = ['─', '│', '┌', '█', '░', '▲', '►', '◆', '≈', '∑', '⌘', '⟶']
         .into_iter()
         .find(|c| {
@@ -669,5 +664,21 @@ fn missing_glyphs_are_checked_against_each_runs_own_font_chain() {
             v.missing_glyphs(),
             "{src:?}: the run's own (heading / mono) chain lacks {probe:?}"
         );
+    }
+}
+
+/// ADR 0027 on the parley path: a tag paints one pill in the theme's tag colour behind its
+/// glyphs, a tag inside a superscript too.
+#[test]
+fn a_tag_paints_one_pill_in_the_tag_colour() {
+    for src in ["Filed under #idea today.\n", "Raised ^(#idea)^ here.\n"] {
+        let t = Theme::light();
+        let mut f = testing::parley();
+        let mut v = testing::Shown::new(Arc::new(markise_md::parse(src))).view(t.clone(), 600.0, 1.0);
+        let _ = v.frame(2000.0, 0.0, &mut f, &NoImages);
+        let l = v.layout(0, &mut f, &NoImages);
+        let pill = color(t.tag_colors().1);
+        let pills = rects(&l).into_iter().filter(|c| *c == pill).count();
+        assert_eq!(pills, 1, "{src}");
     }
 }

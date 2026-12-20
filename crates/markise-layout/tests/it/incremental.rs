@@ -357,8 +357,7 @@ fn text_inserted_above_keeps_cached_layouts_of_unchanged_blocks() {
     let mut m = full(&doc, None);
     let n = m.items.len();
     assert!(n > 5, "code is segmented");
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = View::new(Arc::new(doc.clone()), Arc::new(m.clone()), Theme::light(), 600.0, 1.0);
     for i in 0..n {
         v.layout(i, &mut f, &NoImages);
@@ -394,8 +393,7 @@ fn check_view_apply_matches_a_fresh_view(edits: usize) {
     let text = markise_corpus::generate(64 << 10, 3);
     let mut doc = md(&text);
     let mut m = full(&doc, None);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = View::new(Arc::new(doc.clone()), Arc::new(m.clone()), Theme::light(), 600.0, 1.0);
     v.scroll_to_item(m.items.len() / 2);
     v.frame(800.0, 200.0, &mut f, &NoImages);
@@ -432,8 +430,7 @@ fn check_view_apply_matches_a_fresh_view(edits: usize) {
 // ---- source maps (§2.3) ----------------------------------------------------------------
 
 fn text_prims(v: &mut View, i: usize) -> Vec<(markise_layout::FragmentId, Arc<dyn markise_layout::TextBlock>)> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.layout(i, &mut f, &NoImages)
         .prims
         .iter()
@@ -523,8 +520,7 @@ fn step_view(
     let ch = m.apply(&*doc, &e);
     m.diff(&full(&*doc, None)).unwrap();
     v.apply(Arc::new(doc.clone()), Arc::new(m.clone()), &ch);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.scroll_to_item(m.items.len().saturating_sub(1));
     v.frame(800.0, 200.0, &mut f, &NoImages);
     let mut fresh = View::new(Arc::new(doc.clone()), Arc::new(m.clone()), Theme::light(), 600.0, 1.0);
@@ -654,8 +650,7 @@ fn segmented_table_keys_cover_row_offsets() {
     let mut m = full(&doc, None);
     assert!(m.items.len() >= 3, "segmented: {}", m.items.len());
     let mut v = View::new(Arc::new(doc.clone()), Arc::new(m.clone()), Theme::light(), 600.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     for i in 0..m.items.len() {
         v.layout(i, &mut f, &NoImages);
     }
@@ -720,8 +715,7 @@ fn definition_change_after_memo_pruning_demotes_dependent_heights() {
     let mut doc = md(&src);
     let mut m = full(&doc, None);
     let mut v = View::new(Arc::new(doc.clone()), Arc::new(m.clone()), Theme::light(), 600.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let user = (0..m.items.len())
         .find(|&i| m.item_span(i).slice(doc.text()).contains("[foo] here"))
         .unwrap();
@@ -770,8 +764,7 @@ fn resource_root_change_demotes_image_heights_in_the_view() {
     let mut doc = md(&src);
     let mut m = full(&doc, None);
     let mut v = View::new(Arc::new(doc.clone()), Arc::new(m.clone()), Theme::light(), 600.0, 1.0);
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let img = (0..m.items.len()).find(|&i| m.items[i].has_image).unwrap();
     v.layout(img, &mut f, &Ready);
     assert!(v.is_exact(img));
@@ -1166,8 +1159,7 @@ fn pasted_block(heads: usize, toc: bool, def: bool, tag: usize) -> String {
 
 /// Lays out the items around byte `at` (they get exact heights and cached layouts).
 fn show_at(v: &mut View, m: &DocModel, at: usize) {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     v.scroll_to_item(m.item_at_offset(at).saturating_sub(2));
     v.frame(600.0, 300.0, &mut f, &NoImages);
 }

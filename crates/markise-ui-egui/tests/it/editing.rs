@@ -240,13 +240,12 @@ fn caret(h: &mut Harness<'static, MarkiseApp>) -> usize {
     sel.focus.offset
 }
 
-fn open_with(name: &str, src: &str, backend: markise_ui_egui::TextBackend) -> (Harness<'static, MarkiseApp>, PathBuf) {
+fn open_with(name: &str, src: &str) -> (Harness<'static, MarkiseApp>, PathBuf) {
     let dir = tmpdir(name);
     let p = dir.join("t.md");
     std::fs::write(&p, src).unwrap();
     let app = MarkiseApp::new(AppOptions {
         open: vec![p.clone()],
-        text_backend: backend,
         ..common::no_watch()
     });
     let mut h = Harness::builder()
@@ -259,7 +258,7 @@ fn open_with(name: &str, src: &str, backend: markise_ui_egui::TextBackend) -> (H
 }
 
 fn open(name: &str, src: &str) -> (Harness<'static, MarkiseApp>, PathBuf) {
-    open_with(name, src, Default::default())
+    open_with(name, src)
 }
 
 fn save(h: &mut Harness<'static, MarkiseApp>, p: &PathBuf) -> String {
@@ -274,21 +273,16 @@ const SENTENCE: &str = "Foo bar, «цитата» \"q\" 'x' 123!";
 fn space_at_the_end_of_a_paragraph_issue_31() {
     // the reported case: typing a sentence at the end of a paragraph (and into an empty
     // document) — the trailing space must keep a caret stop after it
-    for backend in [
-        markise_ui_egui::TextBackend::Epaint,
-        markise_ui_egui::TextBackend::Parley,
-    ] {
-        let (mut h, p) = open_with("smoke-space-end", "Hello\n", backend);
-        key(&mut h, Key::End);
-        type_keys(&mut h, " Foo bar ");
-        assert_eq!(text(&h), "Hello Foo bar \n", "{backend:?}");
-        assert_eq!(caret(&mut h), 14);
-        type_keys(&mut h, "baz");
-        assert_eq!(save(&mut h, &p), "Hello Foo bar baz\n");
-        let (mut h, p) = open_with("smoke-space-empty", "", backend);
-        type_keys(&mut h, "Foo bar");
-        assert_eq!(save(&mut h, &p), "Foo bar", "{backend:?}");
-    }
+    let (mut h, p) = open_with("smoke-space-end", "Hello\n");
+    key(&mut h, Key::End);
+    type_keys(&mut h, " Foo bar ");
+    assert_eq!(text(&h), "Hello Foo bar \n");
+    assert_eq!(caret(&mut h), 14);
+    type_keys(&mut h, "baz");
+    assert_eq!(save(&mut h, &p), "Hello Foo bar baz\n");
+    let (mut h, p) = open_with("smoke-space-empty", "");
+    type_keys(&mut h, "Foo bar");
+    assert_eq!(save(&mut h, &p), "Foo bar");
 }
 
 #[test]
@@ -693,38 +687,30 @@ fn space_and_enter_at_other_block_ends_issue_16() {
 fn spaces_after_a_heading_are_drawn_issue_16() {
     // the caret is drawn one space further after each Space (the whitespace after an ATX
     // heading lies outside its item's source: its layout must still be refreshed)
-    for backend in [
-        markise_ui_egui::TextBackend::Epaint,
-        markise_ui_egui::TextBackend::Parley,
+    for (src, want) in [
+        ("# Title\n\nPara\n", "# Title   x\n\nPara\n"),
+        ("# Title\nPara\n", "# Title   x\nPara\n"),
+        ("# Title\n", "# Title   x\n"),
     ] {
-        for (src, want) in [
-            ("# Title\n\nPara\n", "# Title   x\n\nPara\n"),
-            ("# Title\nPara\n", "# Title   x\nPara\n"),
-            ("# Title\n", "# Title   x\n"),
-        ] {
-            let (mut h, p) = open_with("hd16-drawn", src, backend);
-            key(&mut h, Key::End);
-            let mut x = caret_screen(&mut h);
-            let mut step: Option<f32> = None;
-            for n in 1..=3 {
-                type_keys(&mut h, " ");
-                assert_eq!(caret(&mut h), 7 + n, "{backend:?} {src:?}");
-                let r = caret_screen(&mut h);
-                assert_eq!(r.center().y, x.center().y, "same line: {backend:?} {src:?} space {n}");
-                let dx = r.min.x - x.min.x;
-                assert!(dx > 2.0, "advanced by a space: {backend:?} {src:?} space {n}: {dx}");
-                if let Some(s) = step {
-                    assert!(
-                        (dx - s).abs() < 0.5,
-                        "one space width each: {backend:?} {src:?} {dx} vs {s}"
-                    );
-                }
-                step = Some(dx);
-                x = r;
+        let (mut h, p) = open_with("hd16-drawn", src);
+        key(&mut h, Key::End);
+        let mut x = caret_screen(&mut h);
+        let mut step: Option<f32> = None;
+        for n in 1..=3 {
+            type_keys(&mut h, " ");
+            assert_eq!(caret(&mut h), 7 + n, "{src:?}");
+            let r = caret_screen(&mut h);
+            assert_eq!(r.center().y, x.center().y, "same line: {src:?} space {n}");
+            let dx = r.min.x - x.min.x;
+            assert!(dx > 2.0, "advanced by a space: {src:?} space {n}: {dx}");
+            if let Some(s) = step {
+                assert!((dx - s).abs() < 0.5, "one space width each: {src:?} {dx} vs {s}");
             }
-            type_keys(&mut h, "x");
-            assert_eq!(save(&mut h, &p), want, "{backend:?}");
+            step = Some(dx);
+            x = r;
         }
+        type_keys(&mut h, "x");
+        assert_eq!(save(&mut h, &p), want);
     }
 }
 
@@ -802,12 +788,8 @@ fn caret_state(h: &mut Harness<'static, MarkiseApp>) -> (usize, egui::Rect, &'st
     (c, r, label)
 }
 
-fn open_toolbar_with(
-    name: &str,
-    src: &str,
-    backend: markise_ui_egui::TextBackend,
-) -> (Harness<'static, MarkiseApp>, PathBuf) {
-    let (mut h, p) = open_with(name, src, backend);
+fn open_toolbar_with(name: &str, src: &str) -> (Harness<'static, MarkiseApp>, PathBuf) {
+    let (mut h, p) = open_with(name, src);
     h.state_mut().set_show_toolbar(true);
     h.step();
     (h, p)
@@ -830,35 +812,26 @@ fn backspace_at_the_end_of_a_heading_issue_16() {
         ("- # Title\n\nPara\n", &[Key::End], "Heading 1"),
         ("> # Title\n\nPara\n", &[Key::End], "Heading 1"),
     ];
-    for backend in [
-        markise_ui_egui::TextBackend::Epaint,
-        markise_ui_egui::TextBackend::Parley,
-    ] {
-        for (src, nav, label) in variants {
-            for spaces in [0, 1, 3] {
-                let (mut h, p) = open_toolbar_with("hd16-bs", src, backend);
-                for k in *nav {
-                    key(&mut h, *k);
-                }
-                type_keys(&mut h, &" ".repeat(spaces));
-                let (mut c, mut r, l) = caret_state(&mut h);
-                assert_eq!(l, *label, "{backend:?} {src:?}");
-                for n in 0..spaces + 2 {
-                    key(&mut h, Key::Backspace);
-                    let (c2, r2, l2) = caret_state(&mut h);
-                    let what = format!("{backend:?} {src:?} spaces={spaces} backspace {}", n + 1);
-                    assert_eq!(c2 + 1, c, "{what}");
-                    assert_eq!(r2.center().y, r.center().y, "same line: {what}");
-                    assert!(r2.min.x < r.min.x - 1.0, "drawn further left: {what}");
-                    assert_eq!(l2, *label, "{what}");
-                    (c, r) = (c2, r2);
-                }
-                assert_eq!(
-                    save(&mut h, &p),
-                    src.replacen("Title", "Tit", 1),
-                    "{backend:?} {spaces}"
-                );
+    for (src, nav, label) in variants {
+        for spaces in [0, 1, 3] {
+            let (mut h, p) = open_toolbar_with("hd16-bs", src);
+            for k in *nav {
+                key(&mut h, *k);
             }
+            type_keys(&mut h, &" ".repeat(spaces));
+            let (mut c, mut r, l) = caret_state(&mut h);
+            assert_eq!(l, *label, "{src:?}");
+            for n in 0..spaces + 2 {
+                key(&mut h, Key::Backspace);
+                let (c2, r2, l2) = caret_state(&mut h);
+                let what = format!("{src:?} spaces={spaces} backspace {}", n + 1);
+                assert_eq!(c2 + 1, c, "{what}");
+                assert_eq!(r2.center().y, r.center().y, "same line: {what}");
+                assert!(r2.min.x < r.min.x - 1.0, "drawn further left: {what}");
+                assert_eq!(l2, *label, "{what}");
+                (c, r) = (c2, r2);
+            }
+            assert_eq!(save(&mut h, &p), src.replacen("Title", "Tit", 1), "{spaces}");
         }
     }
 }
@@ -1282,22 +1255,17 @@ fn assert_spaces_drawn(h: &mut Harness<'static, MarkiseApp>, at: usize, n: usize
 #[test]
 fn spaces_after_a_final_heading_are_drawn() {
     // owner report: a heading that is the last block — without a final newline, and with one
-    for backend in [
-        markise_ui_egui::TextBackend::Epaint,
-        markise_ui_egui::TextBackend::Parley,
-    ] {
-        for ((src, want), toolbar) in [("# Title", "# Title   x"), ("# Title\n", "# Title   x\n")]
-            .into_iter()
-            .flat_map(|c| [(c, false), (c, true)])
-        {
-            let (mut h, p) = open_with("final-heading-ws", src, backend);
-            h.state_mut().set_show_toolbar(toolbar);
-            h.step();
-            key(&mut h, Key::End);
-            assert_spaces_drawn(&mut h, 7, 3, &format!("{backend:?} {src:?} toolbar={toolbar}"));
-            type_keys(&mut h, "x");
-            assert_eq!(save(&mut h, &p), want, "{backend:?}");
-        }
+    for ((src, want), toolbar) in [("# Title", "# Title   x"), ("# Title\n", "# Title   x\n")]
+        .into_iter()
+        .flat_map(|c| [(c, false), (c, true)])
+    {
+        let (mut h, p) = open_with("final-heading-ws", src);
+        h.state_mut().set_show_toolbar(toolbar);
+        h.step();
+        key(&mut h, Key::End);
+        assert_spaces_drawn(&mut h, 7, 3, &format!("{src:?} toolbar={toolbar}"));
+        type_keys(&mut h, "x");
+        assert_eq!(save(&mut h, &p), want);
     }
 }
 
@@ -1319,11 +1287,8 @@ fn owner_look(h: &mut Harness<'static, MarkiseApp>, style: &str) {
 }
 
 /// Opens an untitled document (File → New) with `style`, and types `src` into it.
-fn untitled_with(backend: markise_ui_egui::TextBackend, style: &str, src: &str) -> Harness<'static, MarkiseApp> {
-    let app = MarkiseApp::new(AppOptions {
-        text_backend: backend,
-        ..common::no_watch()
-    });
+fn untitled_with(style: &str, src: &str) -> Harness<'static, MarkiseApp> {
+    let app = MarkiseApp::new(common::no_watch());
     let mut h = Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
         .allow_missing_glyphs()
@@ -1357,68 +1322,63 @@ fn check_spaces_after_a_heading_move_the_caret_in_every_style_and_level(exhausti
     // - the built-in CSS theme Drake (the owner's theme) centres H1 too.
     // The caret's pixel x must grow with each Space, and a letter typed after them must appear
     // after the gap; for every built-in style (the registry, incl. justified text) and every
-    // built-in CSS theme, every heading level, both text backends, a saved file and (styles)
+    // built-in CSS theme, every heading level, a saved file and (styles)
     // an untitled document, with a font size override, dark appearance and the toolbar at
     // the bottom.
-    use markise_ui_egui::TextBackend::{Epaint, Parley};
     let styles: Vec<&str> = markise_theme::style::BUILTIN_STYLES.iter().map(|s| s.id).collect();
     assert!(styles.len() >= 5, "{styles:?}");
     let mut fails = Vec::new();
-    for backend in [Epaint, Parley] {
-        for style in styles.iter().filter(|s| exhaustive || **s == "classic") {
-            for level in (1..=6).filter(|level| exhaustive || [1, 3].contains(level)) {
-                let hashes = "#".repeat(level);
-                let what = format!("{backend:?} {style} h{level}");
-                // a saved file (heading, an empty line, a paragraph)
-                let src = format!("{hashes} Title\n\nPara\n");
-                let (mut h, p) = open_with("ws-styles", &src, backend);
-                owner_look(&mut h, style);
-                key(&mut h, Key::End);
-                let at = caret(&mut h);
-                assert_eq!(at, level + 6, "{what}");
-                if let Err(e) = spaces_and_letter(&mut h, at, &what) {
-                    fails.push(e);
-                } else {
-                    assert_eq!(save(&mut h, &p), format!("{hashes} Title   x\n\nPara\n"), "{what}");
-                }
-                // an untitled document
-                let mut h = untitled_with(backend, style, &format!("{hashes} Title"));
-                let at = caret(&mut h);
-                if let Err(e) = spaces_and_letter(&mut h, at, &format!("{what} untitled")) {
-                    fails.push(e);
-                } else {
-                    assert!(text(&h).starts_with(&format!("{hashes} Title   x")), "{what} untitled");
-                }
+    for style in styles.iter().filter(|s| exhaustive || **s == "classic") {
+        for level in (1..=6).filter(|level| exhaustive || [1, 3].contains(level)) {
+            let hashes = "#".repeat(level);
+            let what = format!("{style} h{level}");
+            // a saved file (heading, an empty line, a paragraph)
+            let src = format!("{hashes} Title\n\nPara\n");
+            let (mut h, p) = open_with("ws-styles", &src);
+            owner_look(&mut h, style);
+            key(&mut h, Key::End);
+            let at = caret(&mut h);
+            assert_eq!(at, level + 6, "{what}");
+            if let Err(e) = spaces_and_letter(&mut h, at, &what) {
+                fails.push(e);
+            } else {
+                assert_eq!(save(&mut h, &p), format!("{hashes} Title   x\n\nPara\n"), "{what}");
+            }
+            // an untitled document
+            let mut h = untitled_with(style, &format!("{hashes} Title"));
+            let at = caret(&mut h);
+            if let Err(e) = spaces_and_letter(&mut h, at, &format!("{what} untitled")) {
+                fails.push(e);
+            } else {
+                assert!(text(&h).starts_with(&format!("{hashes} Title   x")), "{what} untitled");
             }
         }
     }
     // the built-in CSS themes (complete themes: their own heading alignment — Drake centres
     // H1, the owner's case), dark, opened from a file
-    for backend in [Epaint, Parley] {
-        for theme in markise_theme::builtin::BUILTIN_THEMES
-            .iter()
-            .map(|t| t.id)
-            .filter(|t| exhaustive || *t == "drake")
-        {
-            for level in (1..=6).filter(|level| exhaustive || [1, 3].contains(level)) {
-                let hashes = "#".repeat(level);
-                let what = format!("{backend:?} builtin:{theme} h{level}");
-                let src = format!("{hashes} Title\n\nPara\n");
-                let (mut h, p) = open_with("ws-themes", &src, backend);
-                let before = h.state().theme().name.clone();
-                h.state_mut()
-                    .select_theme(markise_theme::catalog::ThemeId::Builtin(theme.into()));
-                h.state_mut().set_theme_choice(markise_ui_egui::Appearance::Dark);
-                wait_until(&mut h, "theme imported", |a| a.theme().name != before);
-                h.step();
-                key(&mut h, Key::End);
-                let at = caret(&mut h);
-                assert_eq!(at, level + 6, "{what}");
-                if let Err(e) = spaces_and_letter(&mut h, at, &what) {
-                    fails.push(e);
-                } else {
-                    assert_eq!(save(&mut h, &p), format!("{hashes} Title   x\n\nPara\n"), "{what}");
-                }
+    for theme in markise_theme::builtin::BUILTIN_THEMES
+        .iter()
+        .map(|t| t.id)
+        .filter(|t| exhaustive || *t == "drake")
+    {
+        for level in (1..=6).filter(|level| exhaustive || [1, 3].contains(level)) {
+            let hashes = "#".repeat(level);
+            let what = format!("builtin:{theme} h{level}");
+            let src = format!("{hashes} Title\n\nPara\n");
+            let (mut h, p) = open_with("ws-themes", &src);
+            let before = h.state().theme().name.clone();
+            h.state_mut()
+                .select_theme(markise_theme::catalog::ThemeId::Builtin(theme.into()));
+            h.state_mut().set_theme_choice(markise_ui_egui::Appearance::Dark);
+            wait_until(&mut h, "theme imported", |a| a.theme().name != before);
+            h.step();
+            key(&mut h, Key::End);
+            let at = caret(&mut h);
+            assert_eq!(at, level + 6, "{what}");
+            if let Err(e) = spaces_and_letter(&mut h, at, &what) {
+                fails.push(e);
+            } else {
+                assert_eq!(save(&mut h, &p), format!("{hashes} Title   x\n\nPara\n"), "{what}");
             }
         }
     }
@@ -1615,4 +1575,105 @@ fn scrollbar_thumb_keeps_its_grab_point_and_reaches_the_end() {
         "end not shown: …{}",
         &shown[shown.len().saturating_sub(200)..]
     );
+}
+
+// ---- ADR 0005 §4.4 (T7): IME composition in the document view
+
+fn preedit(h: &mut Harness<'static, MarkiseApp>, s: &str) {
+    h.event(Event::Ime(egui::ImeEvent::Preedit {
+        text: s.into(),
+        active_range_chars: None,
+    }));
+}
+
+fn commit(h: &mut Harness<'static, MarkiseApp>, s: &str) {
+    h.event(Event::Ime(egui::ImeEvent::Commit(s.into())));
+}
+
+/// The caret rectangle the frame gave the platform IME (candidate window position).
+fn ime_caret(h: &Harness<'static, MarkiseApp>) -> egui::Rect {
+    h.output().platform_output.ime.as_ref().expect("IME output").cursor_rect
+}
+
+fn composing(h: &mut Harness<'static, MarkiseApp>) -> bool {
+    h.state_mut().viewer().unwrap().ed.session.composition().is_some()
+}
+
+#[test]
+fn t7_ime_preedit_then_commit_is_one_undo_step() {
+    let (mut h, _) = open_with("ime-commit", "Hello world\n");
+    key(&mut h, Key::End);
+    h.step();
+    let before = ime_caret(&h);
+    preedit(&mut h, "か");
+    h.step();
+    assert_eq!(text(&h), "Hello world\n", "a preedit is not an edit");
+    let during = ime_caret(&h);
+    assert!(during.min.x > before.min.x + 2.0, "the IME caret follows the preedit");
+    assert!((during.center().y - before.center().y).abs() < 2.0);
+    preedit(&mut h, "");
+    commit(&mut h, "家");
+    h.step();
+    assert_eq!(text(&h), "Hello world家\n");
+    assert!(!composing(&mut h));
+    h.key_press_modifiers(cmd(), Key::Z);
+    h.step();
+    assert_eq!(text(&h), "Hello world\n", "one undo step");
+}
+
+#[test]
+fn t7_ime_clearing_without_commit_cancels_and_keeps_the_selection() {
+    let (mut h, _) = open_with("ime-cancel", "Hello world\n");
+    key(&mut h, Key::End);
+    for _ in 0..5 {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+    }
+    h.step();
+    preedit(&mut h, "せ");
+    h.step();
+    assert!(composing(&mut h));
+    preedit(&mut h, "");
+    h.step();
+    h.step();
+    h.step();
+    assert!(!composing(&mut h), "a frame without IME events cancelled");
+    assert_eq!(text(&h), "Hello world\n");
+    let sel = h.state_mut().viewer().unwrap().ed.session.selection().primary();
+    assert_eq!(sel.range(), 6..11, "the selection is intact");
+}
+
+#[test]
+fn t7_ime_composition_ends_when_the_view_mode_changes() {
+    let (mut h, _) = open_with("ime-mode", "Hello\n");
+    key(&mut h, Key::End);
+    preedit(&mut h, "か");
+    h.step();
+    assert!(composing(&mut h));
+    h.state_mut().toggle_source();
+    h.run_steps(3);
+    h.state_mut().toggle_source();
+    h.run_steps(3);
+    assert!(!composing(&mut h), "the mode switch cancelled");
+    assert_eq!(text(&h), "Hello\n");
+}
+
+/// Codex review of #280 (P1): the platform can end a composition without an empty preedit (an
+/// input-source switch on macOS); keys and text egui delivers afterwards are the app's and must
+/// not be swallowed by a stale local composition.
+#[test]
+fn t7_r1_delivered_keys_and_text_end_a_stale_composition() {
+    let (mut h, _) = open_with("ime-stale", "Hello\n");
+    key(&mut h, Key::End);
+    preedit(&mut h, "か");
+    h.step();
+    assert!(composing(&mut h));
+    h.event(Event::Text("a".into()));
+    h.step();
+    assert!(!composing(&mut h), "delivered text ends the composition");
+    assert_eq!(text(&h), "Helloa\n", "and is typed");
+    preedit(&mut h, "か");
+    h.step();
+    key(&mut h, Key::Backspace);
+    assert!(!composing(&mut h));
+    assert_eq!(text(&h), "Hello\n", "Backspace is a command again");
 }

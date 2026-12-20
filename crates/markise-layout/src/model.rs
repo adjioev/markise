@@ -110,7 +110,8 @@ pub enum Gap {
 pub const SEG_UNITS: usize = 64;
 /// Bytes per segment (soft cap: a segment ends after the unit that crosses it).
 pub const SEG_BYTES: usize = 16 * 1024;
-/// Lines longer than this are split into pieces (each piece renders on its own row).
+/// Lines longer than this are split into pieces (each piece renders on its own row; cut
+/// positions: [`pieces`], ADR 0005 §4.2).
 pub const MAX_UNIT_BYTES: usize = 4 * 1024;
 /// Blocks with more units or bytes than this are split into segments.
 pub const SEG_MIN_UNITS: usize = 2 * SEG_UNITS;
@@ -131,6 +132,10 @@ pub enum Segment {
         /// Hash of the pieces' texts (the segment's content; lets an edit re-key the other
         /// segments of the block without re-reading their text).
         text_hash: u64,
+        /// The whole block's base direction is right-to-left (its first strong character,
+        /// [`pieces::first_strong_rtl`]): every segment shapes its pieces with it (ADR 0005
+        /// §4.2 degraded mode), and an edit that flips it re-keys every segment.
+        rtl: bool,
     },
     /// Table body rows `start..end` (indices into the table's rows); the first segment also
     /// draws the header. Column widths come from the header and the first [`SEG_UNITS`] body
@@ -332,6 +337,7 @@ mod cross;
 pub use cross::{CrossBlockIndex, DepGens, DisclosureGroup, DisclosureMarker};
 mod paged;
 pub use paged::{PAGE_TOPS, PageStats, Paging, PagingCounters, paging_counters};
+pub mod pieces;
 
 pub(crate) fn hasher() -> ahash::AHasher {
     // fixed keys: hashes must be stable within a process run (cache keys), not across runs
@@ -1282,6 +1288,10 @@ impl DocModel {
             it.hash = it.content_hash;
             out.push(it);
         }
+        // an edit that flips the block's base direction re-keys every segment: rebuild
+        if segments_rtl(&out) != Some(block_rtl(text, start, &out)) {
+            return None;
+        }
         // the shared whole-block key (highlighter and diagram renderer input) follows the edit
         if let ItemKind::Code { lang } | ItemKind::Diagram { lang } = &out[0].kind
             && out[0].code.is_some()
@@ -1901,6 +1911,7 @@ impl Flattener<'_> {
                     return;
                 }
                 let offsets = lang.as_ref().map(|_| unit_offsets(lines, &units));
+                let rtl = pieces::first_strong_rtl(lines.iter().map(|l| l.slice(self.text)));
                 let groups = group_units(&units, |u| u.len());
                 let n = groups.len();
                 let first_item = self.items.len();
@@ -1916,6 +1927,7 @@ impl Flattener<'_> {
                         first: gi == 0,
                         last: gi + 1 == n,
                         text_hash,
+                        rtl,
                     };
                     self.push(kind.clone(), span, Some(seg));
                     if let Some(offs) = &offsets {
@@ -2109,29 +2121,26 @@ fn item_kind(k: &LeafKind) -> ItemKind {
 fn split_units(text: &str, lines: &[Span]) -> Vec<Span> {
     let mut out = Vec::with_capacity(lines.len());
     for l in lines {
-        let mut start = l.start;
-        while l.end - start > MAX_UNIT_BYTES {
-            let mut cut = start + MAX_UNIT_BYTES;
-            while !text.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            // prefer breaking after a space in the second half; both ends of the searched
-            // slice must be char boundaries (multibyte text, second review item 5)
-            let mut lo = start + MAX_UNIT_BYTES / 2;
-            while !text.is_char_boundary(lo) {
-                lo += 1;
-            }
-            if lo < cut
-                && let Some(sp) = text[lo..cut].rfind(' ')
-            {
-                cut = lo + sp + 1;
-            }
-            out.push(Span::new(start, cut));
-            start = cut;
-        }
-        out.push(Span::new(start, l.end));
+        pieces::line_pieces(text, *l, &mut out);
     }
     out
+}
+
+/// The stored base direction of segmented items (`None`: no line segments).
+fn segments_rtl(items: &[Item]) -> Option<bool> {
+    match items.first()?.segment.as_ref()? {
+        Segment::Lines { rtl, .. } => Some(*rtl),
+        _ => None,
+    }
+}
+
+/// The base direction of the block whose segments are `items` (spans relative to `start`).
+fn block_rtl(text: &str, start: usize, items: &[Item]) -> bool {
+    let spans = items.iter().filter_map(|it| match &it.segment {
+        Some(Segment::Lines { spans, .. }) => Some(spans.iter()),
+        _ => None,
+    });
+    pieces::first_strong_rtl(spans.flatten().map(|s| &text[start + s.start..start + s.end]))
 }
 
 /// Hash of a segment's pieces (texts in order).

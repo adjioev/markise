@@ -336,7 +336,7 @@ impl MarkiseApp {
             && !self.side_by_side
             && let (Some(p), Some(d)) = (pos, self.doc.as_mut())
         {
-            at = d.viewer.offset_at_screen(ctx, self.parley.as_mut(), &self.images, p);
+            at = d.viewer.offset_at_screen(&mut self.parley, &self.images, p);
             if let Some(o) = at {
                 // the caret goes to the drop point (and the surface takes the focus)
                 d.viewer.ed.session.set_selection(Selection::caret(o));

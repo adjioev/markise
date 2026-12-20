@@ -396,6 +396,8 @@ pub fn adversarial() -> Vec<(&'static str, AdversarialGen)> {
         ("footnote-brackets", |n| "[^a ".repeat(n)),
         ("link-dest-no-space", |n| "[a](b".repeat(n)),
         ("link-titles", |n| "[a](b \"c ".repeat(n)),
+        ("script-openers", |n| "~a^b".repeat(n) + &"~~^^[".repeat(n)),
+        ("script-long-words", |n| format!("~{}", "^a*b*`c`".repeat(n))),
         ("nested-brackets", |n| format!("{}{}", "[".repeat(n), "]".repeat(n))),
         ("bare-url-parens", |n| format!("www.a.com/{}", ")".repeat(n))),
         ("emphasis-mix", |n| "*a _b **c __d ".repeat(n)),

@@ -87,7 +87,7 @@ impl MarkiseApp {
         let params = Params::new()
             .with("columns", ParamValue::Int(t.columns as i64))
             .with("rows", ParamValue::Int(t.rows as i64));
-        let ok = d.viewer.run(ctx, self.parley.as_mut(), "table.insert", &params).is_ok();
+        let ok = d.viewer.run(ctx, &mut self.parley, "table.insert", &params).is_ok();
         if ok {
             d.sync();
             d.viewer.request_refocus();

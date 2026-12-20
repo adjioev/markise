@@ -12,10 +12,6 @@
 //! Diagnostics: start, panics and fatal errors are appended to a small log file
 //! (`markise.log`; folder per platform in `diag`).
 //!
-//! Developer switch:
-//! - `MARKISE_TEXT=parley` lays out and paints document text with parley (`markise-text`) and a
-//!   vello_cpu glyph atlas instead of epaint (ADR 0005 T2/T3; interim quality, default off).
-//!
 //! Renderer: wgpu with a glow fallback (`renderer`; `MARKISE_RENDERER=glow` forces glow).
 //! Frame pacing diagnostics: `MARKISE_FRAME_LOG` (`frame_log`, `docs/diagnostics.md`).
 //!
@@ -158,7 +154,6 @@ fn main() -> eframe::Result {
         exit_after_idle: if timing { exit_after_idle } else { None },
         start,
         system_fonts: true,
-        text_backend: markise_ui_egui::TextBackend::from_env(),
         text_tuning: markise_ui_egui::TextTuning::from_env(),
         commit: option_env!("MARKISE_COMMIT").map(String::from),
         // settings file and user themes in the platform config folder (ADR 0004)

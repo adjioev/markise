@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use markise_layout::BlockViewMode;
+use markise_ui_egui::text_paint::ParleyText;
 use markise_ui_egui::{AppOptions, ConfigDir, MarkiseApp, ViewMode};
 
 use crate::block_views::{Fixture, caret, shown, text};
+
 use crate::common::{self, wait_until};
 
 type H = Harness<'static, MarkiseApp>;
@@ -225,7 +227,12 @@ fn horizontal_line_writes_stars_on_a_page_with_sections_and_dashes_elsewhere() {
         caret(&mut h, doc.find("One").unwrap());
         let ctx = h.ctx.clone();
         (h.state_mut().viewer().unwrap())
-            .run(&ctx, None, "block.insertRule", &markise_doc::Params::new())
+            .run(
+                &ctx,
+                &mut ParleyText::bundled(),
+                "block.insertRule",
+                &markise_doc::Params::new(),
+            )
             .unwrap();
         common::run(&mut h);
         assert!(

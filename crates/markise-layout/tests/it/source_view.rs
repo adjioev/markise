@@ -17,8 +17,7 @@ use proptest::prelude::*;
 /// background) — pieces of an over-long line are joined (piece boundaries may differ between
 /// an incrementally updated view and a rebuild; that is not a difference users see in content).
 fn rendered(v: &mut SourceView, doc: &Arc<dyn FormatDoc>) -> Vec<(String, Vec<String>)> {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let ctx = SourceCtx {
         doc,
         model: None,
@@ -28,29 +27,30 @@ fn rendered(v: &mut SourceView, doc: &Arc<dyn FormatDoc>) -> Vec<(String, Vec<St
     for i in 0..v.len() {
         let l = v.layout(i, &ctx, &mut f);
         for ln in &l.lines {
-            let g = ln.text.galley().expect("epaint galley");
-            let mut sig = vec![String::new(); g.job.text.len()];
-            for sec in &g.job.sections {
+            let text = ln.text.text();
+            let mut sig = vec![String::new(); text.len()];
+            for run in testing::parley_block(ln.text.as_ref()).styled_runs() {
+                let st = &run.style;
                 let s = format!(
                     "{:?}{}{}",
-                    sec.format.color,
-                    if sec.format.italics { "i" } else { "" },
-                    if sec.format.background != epaint::Color32::TRANSPARENT {
+                    st.color,
+                    if st.italic { "i" } else { "" },
+                    if st.background != epaint::Color32::TRANSPARENT {
                         "b"
                     } else {
                         ""
                     }
                 );
-                for x in &mut sig[sec.byte_range.start.0..sec.byte_range.end.0] {
+                for x in &mut sig[run.range.clone()] {
                     *x = s.clone();
                 }
             }
             match out.last_mut() {
                 Some(last) if !ln.first => {
-                    last.0.push_str(&g.job.text);
+                    last.0.push_str(text);
                     last.1.extend(sig);
                 }
-                _ => out.push((g.job.text.clone(), sig)),
+                _ => out.push((text.to_string(), sig)),
             }
         }
     }
@@ -183,8 +183,7 @@ fn check_large_document_edits_stay_local(size: usize) {
     }
     v.check(doc.text()).unwrap();
     let a: Arc<dyn FormatDoc> = Arc::new(doc.clone());
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let ctx = SourceCtx {
         doc: &a,
         model: None,

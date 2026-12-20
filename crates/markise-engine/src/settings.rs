@@ -30,12 +30,13 @@
 //! | `source` | object: `line_numbers` (default `false`), `soft_wrap` (`true`), `current_line` (highlight the caret's line, `true`), `whitespace_marks` (`false`), `font_size` (points, `8`–`40`; omitted = automatic, matched to the body text — issue #130) — source editor display (spec 02 §12.1.1; Preferences → Source Mode) | defaults |
 //! | `keyBinding` | object: command label (menu title) or id → accelerator (`"Ctrl+Shift+K"`), `""` unbinds (spec 05 §4.7); read only, kept verbatim | none |
 //! | `images` | object: `location` (`"note_folder"`: a folder next to the note, `"root_folder"`: a folder below the vault / opened folder root, `"same_folder"`: the note's own folder; default `"note_folder"`), `folder` (the folder for the first two, default `"assets"`), `obsidian` (use an Obsidian vault's `attachmentFolderPath` when set, `true`), `relative_paths` (`true`), `copy_images` (copy dropped image files into the image folder, `true`), `copy_files` (also copy other dropped files, `false`), `paste_urls` (a pasted image URL becomes an image, `true`) — pasted and dropped images (spec 04 §7, spec 05 §4.4; Preferences → Files & Images) | defaults |
-//! | `markdown` | object: `wikilinks` (default `true`), `highlight` (`==text==` highlights, default `true`), `tags` (`#tags` in text, default `true`; ADR 0027), `criticMarkup` (CriticMarkup comments and suggestions, default `true`; ADR 0012), `exportComments` (keep review comments in HTML/PDF exports, default `true`), `commentDisplay` (`"margin"` cards, default, or `"bubbles"` with hover popovers), `commentView` (`"all"` markup, default, `"simple"`, `"final"` or `"original"`; display only, issue #88) — Markdown dialect extensions (spec 01 §5; spec 06 V2.1 wikilinks; Preferences → Markdown) | defaults |
+//! | `markdown` | object: `wikilinks` (default `true`), `highlight` (`==text==` highlights, default `true`), `subscript` (`~text~`, default `true`), `superscript` (`^text^`, default `true`), `tags` (`#tags` in text, default `true`; ADR 0027), `criticMarkup` (CriticMarkup comments and suggestions, default `true`; ADR 0012), `exportComments` (keep review comments in HTML/PDF exports, default `true`), `commentDisplay` (`"margin"` cards, default, or `"bubbles"` with hover popovers), `commentView` (`"all"` markup, default, `"simple"`, `"final"` or `"original"`; display only, issue #88) — Markdown dialect extensions (spec 01 §5; spec 06 V2.1 wikilinks; Preferences → Markdown) | defaults |
 //! | `side_by_side_split` | Side by Side divider position: fraction of the editor width given to the source pane, `0.15`–`0.85` (spec 04 §3.3); omitted until the divider is moved | `0.5` |
 //! | `tutorialShown` | `true` once the welcome tutorial was opened at first launch (issue #63); omitted until then | `false` |
 //! | `updates.autoCheck` | `true` / `false`: check GitHub for a newer release at launch, at most once a day (Preferences → General; issue #70); omitted until the user answered the first-launch question — omitted means off | none |
 //! | `updates.lastCheck` | Unix time (seconds) of the last update check that got an answer from GitHub (throttling); omitted until then | none |
 //! | `updates.dismissed` | the version (`"0.2.0"`) whose update notice the user dismissed; a newer version is shown again | none |
+//! | `monocolorEmoji` | `true` / `false`: draw emoji in the text colour instead of in colour (advanced setting, spec B2; edited by hand, read only; the parley text path only — ADR 0005 T5) | `false` |
 //! | `zoom` | whole-window zoom factor, `0.5`–`3.0` (View → Zoom In / Zoom Out / Actual Size, issue #43); omitted until zoomed | `1.0` |
 //!
 //! **Versions.** A version-1 file (or one without `version`) stores one `theme` id; it migrates
@@ -560,6 +561,10 @@ pub struct MarkdownSettings {
     pub highlight: bool,
     /// `#tags` in text (default on, ADR 0027).
     pub tags: bool,
+    /// `~subscript~` (default on, issue #283).
+    pub subscript: bool,
+    /// `^superscript^` (default on, issue #283).
+    pub superscript: bool,
     /// CriticMarkup comments and suggestions (ADR 0012; owner default on, issue #69).
     pub critic_markup: bool,
     /// Review comments are kept in HTML/PDF exports (`false`: stripped).
@@ -576,6 +581,8 @@ impl Default for MarkdownSettings {
             wikilinks: true,
             highlight: true,
             tags: true,
+            subscript: true,
+            superscript: true,
             critic_markup: true,
             export_comments: true,
             comment_display: CommentDisplay::Margin,
@@ -590,6 +597,8 @@ impl MarkdownSettings {
         m.insert("wikilinks".into(), Value::from(self.wikilinks));
         m.insert("highlight".into(), Value::from(self.highlight));
         m.insert("tags".into(), Value::from(self.tags));
+        m.insert("subscript".into(), Value::from(self.subscript));
+        m.insert("superscript".into(), Value::from(self.superscript));
         m.insert("criticMarkup".into(), Value::from(self.critic_markup));
         m.insert("exportComments".into(), Value::from(self.export_comments));
         m.insert("commentDisplay".into(), Value::from(self.comment_display.as_str()));
@@ -603,6 +612,8 @@ impl MarkdownSettings {
             wikilinks: m.get("wikilinks").and_then(Value::as_bool).unwrap_or(d.wikilinks),
             highlight: m.get("highlight").and_then(Value::as_bool).unwrap_or(d.highlight),
             tags: m.get("tags").and_then(Value::as_bool).unwrap_or(d.tags),
+            subscript: m.get("subscript").and_then(Value::as_bool).unwrap_or(d.subscript),
+            superscript: m.get("superscript").and_then(Value::as_bool).unwrap_or(d.superscript),
             critic_markup: m
                 .get("criticMarkup")
                 .and_then(Value::as_bool)
@@ -722,6 +733,15 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Advanced setting `monocolorEmoji` (spec B2): emoji in the text colour instead of in
+    /// colour. Read only, kept verbatim among the unknown keys; anything but `true` is off.
+    pub fn monocolor_emoji(&self) -> bool {
+        self.extra
+            .get("monocolorEmoji")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
     /// `keyBinding` overrides (spec 05 §4.7, ADR 0006 §3.3): the object's string members in
     /// file order (command label or id → accelerator; `""` unbinds). Kept verbatim in
     /// `extra` (the settings UI does not write it).
@@ -1785,6 +1805,20 @@ mod tests {
         assert!(!Settings::from_json(&off.to_json()).unwrap().markdown.tags);
     }
 
+    /// Issue #283: subscript and superscript default on, each switch is read and written alone.
+    #[test]
+    fn script_settings_default_on_and_round_trip() {
+        let d = Settings::default().markdown;
+        assert!(d.subscript && d.superscript);
+        let empty = Settings::from_json(r#"{"version": 2, "markdown": {}}"#).unwrap();
+        assert!(empty.markdown.subscript && empty.markdown.superscript);
+        let json = r#"{"version": 2, "markdown": {"subscript": false}}"#;
+        let off = Settings::from_json(json).unwrap().markdown;
+        assert!(!off.subscript && off.superscript && off.highlight);
+        let back = Settings::from_json(&Settings::from_json(json).unwrap().to_json()).unwrap();
+        assert!(!back.markdown.subscript && back.markdown.superscript);
+    }
+
     /// Issue #63: the first-launch tutorial flag defaults off, is not written until set, and
     /// round-trips through the file and a settings patch.
     #[test]
@@ -1965,6 +1999,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(SettingsPatch::from_json(&p.to_json()).unwrap().editing, p.editing);
+    }
+
+    /// Advanced setting `monocolorEmoji` (spec B2): off by default, read from the file, kept.
+    #[test]
+    fn monocolor_emoji_is_read_and_kept_t5() {
+        assert!(!Settings::default().monocolor_emoji());
+        let on = Settings::from_json(r#"{"version": 2, "monocolorEmoji": true}"#).unwrap();
+        assert!(on.monocolor_emoji());
+        assert!(on.to_json().contains("\"monocolorEmoji\": true"));
+        let odd = Settings::from_json(r#"{"version": 2, "monocolorEmoji": "yes"}"#).unwrap();
+        assert!(!odd.monocolor_emoji());
     }
 
     /// Spec 04 §3.2 / spec 05 (owner, 2026-10-28): `showToolbar` defaults to on for fresh

@@ -32,7 +32,6 @@ fn shoot(doc: &Path, config: &Path, appearance: Appearance, out: &Path) {
     let mut app = MarkiseApp::new(AppOptions {
         open: vec![doc.to_path_buf()],
         system_fonts: true,
-        text_backend: markise_ui_egui::TextBackend::from_env(),
         text_tuning: markise_ui_egui::TextTuning::from_env(),
         config: ConfigDir::Dir(config.to_path_buf()),
         ..Default::default()

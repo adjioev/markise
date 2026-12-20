@@ -694,3 +694,83 @@ fn highlight_is_on_by_default_and_the_setting_turns_it_off() {
     common::assert_settings(&mut h, &settings_file(&d), |s| s.contains("\"highlight\": false"));
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
 }
+
+/// Markdown → Tags (ADR 0027): on by default, `#idea` at a line start is a paragraph with a tag;
+/// off, it reads as a heading after a re-parse (the switch is an inline dialect extension, with
+/// its own cache-key bit), the file and the document are untouched, and the setting is saved.
+#[test]
+fn tags_are_on_by_default_and_the_setting_turns_them_off() {
+    let d = tmpdir("tags");
+    let doc = d.join("note.md");
+    let text = "#idea\n\nWater H~2~O and #chem.\n";
+    std::fs::write(&doc, text).unwrap();
+    let cfg = d.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let mut h = harness_with(AppOptions {
+        open: vec![doc.clone()],
+        config: ConfigDir::Dir(cfg),
+        ..common::no_watch()
+    });
+    wait_until(&mut h, "load", |a| a.model().is_some() && !a.is_busy());
+    h.run_steps(2);
+    assert!(h.state().tags() && h.state().subscript());
+    let first_is_heading = |h: &H| !h.state().model().unwrap().outline.is_empty();
+    assert!(!first_is_heading(&h), "a tag line, not a heading");
+    let shown = |h: &mut H| h.state_mut().viewer().unwrap().visible_text();
+    assert!(shown(&mut h).contains("Water H2O and #chem."), "{}", shown(&mut h));
+    open_at(&mut h, Section::Markdown);
+    assert!(toggled(&h, "Tags #tag"));
+    h.get_by_label("Tags #tag").click();
+    h.run_steps(2);
+    assert!(!h.state().tags() && h.state().subscript());
+    wait_until(&mut h, "re-parse", |a| !a.is_reparsing());
+    h.run_steps(2);
+    assert!(first_is_heading(&h), "without tags `#idea` is a heading again");
+    assert_eq!(h.state().document_text().unwrap(), text);
+    assert!(!h.state().is_dirty());
+    common::assert_settings(&mut h, &settings_file(&d), |s| s.contains("\"tags\": false"));
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
+}
+
+/// Markdown → Subscript / Superscript (#283): on by default, `H~2~O` and `x^2^` read without
+/// their marks; off, the marks show as text after a re-parse, the file and the document are
+/// untouched, and each setting is saved.
+#[test]
+fn scripts_are_on_by_default_and_the_settings_turn_them_off() {
+    let d = tmpdir("scripts");
+    let doc = d.join("note.md");
+    let text = "Water H~2~O and x^2^ and ~~gone~~.\n";
+    std::fs::write(&doc, text).unwrap();
+    let cfg = d.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let mut h = harness_with(AppOptions {
+        open: vec![doc.clone()],
+        config: ConfigDir::Dir(cfg),
+        ..common::no_watch()
+    });
+    wait_until(&mut h, "load", |a| a.model().is_some() && !a.is_busy());
+    h.run_steps(2);
+    assert!(h.state().subscript() && h.state().superscript());
+    let shown = |h: &mut H| h.state_mut().viewer().unwrap().visible_text();
+    assert!(
+        shown(&mut h).contains("Water H2O and x2 and gone."),
+        "{}",
+        shown(&mut h)
+    );
+    open_at(&mut h, Section::Markdown);
+    for label in ["Subscript ~text~", "Superscript ^text^"] {
+        assert!(toggled(&h, label), "{label}");
+        h.get_by_label(label).click();
+        h.run_steps(2);
+    }
+    assert!(!h.state().subscript() && !h.state().superscript());
+    wait_until(&mut h, "re-parse", |a| !a.is_reparsing());
+    h.run_steps(2);
+    assert!(shown(&mut h).contains("H~2~O and x^2^ and gone."), "{}", shown(&mut h));
+    assert_eq!(h.state().document_text().unwrap(), text);
+    assert!(!h.state().is_dirty());
+    common::assert_settings(&mut h, &settings_file(&d), |s| {
+        s.contains("\"subscript\": false") && s.contains("\"superscript\": false")
+    });
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
+}

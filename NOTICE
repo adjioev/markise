@@ -125,7 +125,8 @@ Other fonts: none bundled in this repository. The desktop app reads (or, from th
 Symbol, Linux DejaVu Sans / Noto Sans CJK / Noto Sans Symbols 2) and otherwise uses the fonts bundled inside egui.
 
 Fonts bundled inside egui (crate epaint_default_fonts 0.37.0, compiled into the desktop app as
-egui's fallback fonts); licence texts copied unchanged from the crate into THIRD_PARTY/fonts/
+egui's fallback fonts; since ADR 0005 T9 they are also the last fallbacks of document text,
+which markise-text shapes with parley from the same font data); licence texts copied unchanged from the crate into THIRD_PARTY/fonts/
 (see THIRD_PARTY/fonts/README.md; shipped in every release archive):
 - Ubuntu-Light.ttf — Ubuntu Font Licence 1.0 — THIRD_PARTY/fonts/ubuntu-font-licence-1.0.txt
 - Hack-Regular.ttf — MIT, Copyright (c) 2018 Source Foundry Authors, and the Bitstream Vera

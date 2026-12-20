@@ -98,6 +98,10 @@ pub struct ExportRequest {
     pub highlight: bool,
     /// Parse `#tags` (the `markdown.tags` setting).
     pub tags: bool,
+    /// Parse `~subscript~` (the `markdown.subscript` setting).
+    pub subscript: bool,
+    /// Parse `^superscript^` (the `markdown.superscript` setting).
+    pub superscript: bool,
     /// Keep or strip review comments in the output (setting `export.comments`, ADR 0012).
     pub comments: CommentExport,
     /// HTML export: stop before writing, reporting [`ExportDone::too_large`], when the
@@ -127,6 +131,8 @@ impl ExportRequest {
             critic_markup: true,
             highlight: true,
             tags: true,
+            subscript: true,
+            superscript: true,
             comments: CommentExport::Keep,
             confirm_html_above: Some(LARGE_HTML_BYTES),
             sections: false,
@@ -231,6 +237,8 @@ pub fn run_export(req: &ExportRequest, control: &JobControl) -> Result<ExportDon
             critic_markup: req.critic_markup,
             highlight: req.highlight,
             tags: req.tags,
+            subscript: req.subscript,
+            superscript: req.superscript,
             ..ParseOptions::default()
         },
     );
@@ -740,6 +748,47 @@ mod tests {
         assert!(s.contains("Some ==marked== text"), "{s}");
         // the review highlight is CriticMarkup's, not this switch's
         assert!(s.contains("critic"), "{s}");
+    }
+
+    /// Issue #283: `~x~` / `^x^` export as `<sub>` / `<sup>` unless switched off.
+    #[test]
+    fn scripts_export_as_sub_and_sup_unless_switched_off() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = ExportRequest::new(
+            ExportKind::HtmlPlain,
+            "H~2~O and x^2^, ~~gone~~.\n".into(),
+            None,
+            d.path().join("s.html"),
+            Theme::light(),
+        );
+        let c = JobControl::new();
+        let s = std::fs::read_to_string(&run_export(&r, &c).unwrap().outputs[0]).unwrap();
+        assert!(s.contains("H<sub>2</sub>O and x<sup>2</sup>"), "{s}");
+        assert!(s.contains("<del>gone</del>"), "{s}");
+        r.subscript = false;
+        r.superscript = false;
+        let s = std::fs::read_to_string(&run_export(&r, &c).unwrap().outputs[0]).unwrap();
+        assert!(s.contains("H~2~O and x^2^"), "{s}");
+        assert!(s.contains("<del>gone</del>"), "{s}");
+    }
+
+    /// Codex review on #284: a `~` pair must not swallow the start of a comment and so leak
+    /// its text into an export without comments.
+    #[test]
+    fn scripts_never_leak_a_stripped_comment() {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = ExportRequest::new(
+            ExportKind::HtmlPlain,
+            "About ~5{>>~10 internal only<<} people.\n".into(),
+            None,
+            d.path().join("c.html"),
+            Theme::light(),
+        );
+        r.comments = CommentExport::Strip;
+        let done = run_export(&r, &JobControl::new()).unwrap();
+        let s = std::fs::read_to_string(&done.outputs[0]).unwrap();
+        assert!(!s.contains("internal only"), "{s}");
+        assert!(s.contains("About ~5 people."), "{s}");
     }
 
     #[test]

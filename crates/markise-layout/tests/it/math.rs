@@ -123,8 +123,7 @@ fn math_prims(prims: &[Prim]) -> Vec<(epaint::Rect, u64, bool)> {
 
 #[test]
 fn inline_math_reserves_its_width_on_the_text_baseline() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("before $x^2$ after\n", 700.0);
     let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
     let l = &vis[0].layout;
@@ -159,8 +158,7 @@ fn inline_math_reserves_its_width_on_the_text_baseline() {
 
 #[test]
 fn display_math_is_a_centred_bitmap() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("para\n\n$$\n\\frac{a}{b}\n$$\n\n```math\ny\n```\n", 600.0);
     let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
     for item in &vis[1..3] {
@@ -175,8 +173,7 @@ fn display_math_is_a_centred_bitmap() {
 
 #[test]
 fn pending_and_failed_math_show_source() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = "a $x$ b\n\n$$\nx\n$$\n\nc $\\bad$ d\n\n$$\n\\bad\n$$\n";
     let mut v = view(src, 600.0);
     let vis = v.frame(600.0, 0.0, &mut f, &NoImages);
@@ -194,8 +191,7 @@ fn pending_and_failed_math_show_source() {
 
 #[test]
 fn math_changed_relayouts_only_math_items() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("text\n\n$$\nx\n$$\n\nmore $y$\n\nplain\n", 700.0);
     let vis = v.frame(600.0, 0.0, &mut f, &NoImages);
     assert!(vis.iter().all(|it| math_prims(&it.layout.prims).is_empty()));
@@ -226,8 +222,7 @@ impl Images for Partly {
 #[test]
 fn arriving_formulas_relayout_only_the_items_that_showed_them_pending() {
     // issue #29: a finished formula used to re-key every item that may hold math
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("a $x$ b\n\nc $y$ d\n\ne $x$ f $z$\n\nplain $x$\n", 700.0);
     let p = Partly(std::sync::Mutex::new(vec!["x"]));
     v.frame(600.0, 0.0, &mut f, &p);
@@ -265,8 +260,7 @@ fn math_query_is_sized_from_text_and_ppp() {
             MathState::Pending
         }
     }
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(2.0);
+    let mut f = testing::parley_at(2.0);
     let theme = Theme::light();
     let size = theme.font_size;
     let mut v = testing::Shown::new(Arc::new(markise_md::parse("x $a+b$\n\n$$\nc\n$$\n"))).view(theme, 600.0, 2.0);
@@ -287,8 +281,7 @@ fn math_query_is_sized_from_text_and_ppp() {
 /// stay on the text baseline.
 #[test]
 fn deep_inline_math_reserves_ascent_and_descent() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("first line here  \nbefore $deep$ after  \nlast line here\n", 700.0);
     let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
     let l = &vis[0].layout;
@@ -323,8 +316,7 @@ fn deep_inline_math_reserves_ascent_and_descent() {
 #[test]
 fn shallow_inline_math_keeps_rows_bottom_aligned() {
     // without a deep formula the job is untouched: same layout as plain text of equal width
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("one line  \nother line\n", 700.0);
     let plain = v.frame(600.0, 0.0, &mut f, &FakeMath)[0].layout.height;
     let mut v = view("one line  \nother $small$\n", 700.0);
@@ -336,8 +328,7 @@ fn shallow_inline_math_keeps_rows_bottom_aligned() {
 /// paragraph is centred, so the tall formula's strut must be sized for centring too.
 #[test]
 fn mixed_tall_and_deep_formulas_overlap_no_row() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src = "top words here  \nrow with $tall$ formula  \nmiddle words  \nrow with $deep$ matrix  \nbottom words\n";
     let mut v = view(src, 700.0);
     let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
@@ -386,8 +377,7 @@ impl Images for Recording {
 /// carries the column width (the provider buckets it and renders only that size).
 #[test]
 fn wide_formula_is_limited_to_the_column() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     for col in [600.0, 601.0, 615.0] {
         let rec = Recording(std::sync::Mutex::new(Vec::new()));
         let mut v = view("$$\nwide\n$$\n", col);
@@ -408,8 +398,7 @@ fn wide_formula_is_limited_to_the_column() {
 /// Review round 2: formulas in table cells are sized to their cell and clipped to it.
 #[test]
 fn table_formulas_fit_and_clip_to_their_cells() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let mut v = view("| a | b |\n|---|---|\n| $wide$ | $wide$ |\n", 600.0);
     let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
     let l = &vis[0].layout;
@@ -496,8 +485,7 @@ fn real_renderer_settles_under_cache_pressure() {
         )
         .unwrap(),
     );
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let src =
         "| a | b | c |\n|---|---|---|\n| $\\rule{200em}{200em}$ | $\\rule{201em}{200em}$ | $\\rule{202em}{200em}$ |\n";
     let mut v = view(src, 600.0);
@@ -541,8 +529,7 @@ fn real_renderer_settles_under_cache_pressure() {
 /// stays in the text flow.
 #[test]
 fn inline_display_math_keeps_display_style_in_the_text_flow() {
-    let mut fonts = testing::fonts();
-    let mut f = fonts.with_pixels_per_point(1.0);
+    let mut f = testing::parley();
     let rec = Recording(std::sync::Mutex::new(Vec::new()));
     let mut v = view("before $$\\sum_i x_i$$ after and $y$\n", 600.0);
     let vis = v.frame(600.0, 0.0, &mut f, &rec);
@@ -566,4 +553,53 @@ fn inline_display_math_keeps_display_style_in_the_text_flow() {
         r.min.x + 2.0 >= pos.x + b.x1 - 0.5 && r.max.x - 2.0 <= pos.x + a.x0 + 0.5,
         "{r:?}"
     );
+}
+
+/// Codex P1 on #282: a formula that ends a wrapped row is still drawn. Its placeholder is two
+/// no-break spaces; the whitespace that hangs past a soft wrap must not swallow them.
+#[test]
+fn a_formula_ending_a_wrapped_row_is_drawn_t9_r1() {
+    for width in [160.0, 210.0] {
+        let mut f = testing::parley();
+        let mut v = view("before $x$ followingwords here\n", width);
+        let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
+        let m = math_prims(&vis[0].layout.prims);
+        assert_eq!(m.len(), 1, "at {width}: {:?}", vis[0].layout.prims);
+    }
+}
+
+/// Codex P1 on #282: the placeholder pair and the width it reserves wrap as one unit, so a
+/// formula wider than the column is drawn inside the column, after the text before it moved
+/// up a row, not centred on a split placeholder.
+#[test]
+fn a_wide_formula_stays_in_the_column_and_on_one_row_t9_r1() {
+    let width = 600.0;
+    let mut f = testing::parley();
+    let mut v = view("before $wide$ after\n", width);
+    let vis = v.frame(600.0, 0.0, &mut f, &FakeMath);
+    let l = &vis[0].layout;
+    let m = math_prims(&l.prims);
+    assert_eq!(m.len(), 1, "{:?}", l.prims);
+    let (rect, _, _) = m[0];
+    // the ink (inside the bitmap's 2 px padding) inside the column
+    let (ink_x0, ink_x1) = (rect.min.x + 2.0, rect.max.x - 2.0);
+    assert!(ink_x0 >= -0.5 && ink_x1 <= width + 0.5, "inside the column: {rect:?}");
+    let Some(Prim::Text { pos, text, .. }) = l.prims.iter().find(|p| matches!(p, Prim::Text { .. })) else {
+        panic!("no text")
+    };
+    // no row without text between "before" and the formula
+    for line in text.lines() {
+        assert!(line.size.y > 1.0, "an empty row: {:?}", text.lines());
+    }
+    // the formula sits on the row after "before", left-aligned in the column
+    let s = text.text();
+    let b = text.ink_spans(&(0..6)).pop().unwrap();
+    let a = text.ink_spans(&(s.find("after").unwrap()..s.len())).pop().unwrap();
+    let base = rect.min.y + 22.0 * rect.height() / 34.0;
+    assert!(base > pos.y + b.baseline + 1.0, "below the row of before: {rect:?}");
+    assert!(
+        pos.y + a.baseline >= base - 1.0,
+        "after on or below the formula: {rect:?}"
+    );
+    assert!(ink_x0 <= 2.5, "starts the row: {rect:?}");
 }

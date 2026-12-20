@@ -289,7 +289,7 @@ pub struct Frame<'a> {
     pub split: f32,
     pub images: &'a mut TextureStore,
     pub theme: &'a Theme,
-    pub parley: Option<&'a mut ParleyText>,
+    pub parley: &'a mut ParleyText,
     pub prefs: &'a SourceSettings,
     /// Edits are accepted in the source pane.
     pub editable: bool,
@@ -417,10 +417,10 @@ impl SideBySide {
 
         // ---- left: the source editor
         let programmatic = src.scroll_pending();
-        let mut parley = f.parley;
+        let parley = f.parley;
         let so = {
             let mut lui = ui.new_child(UiBuilder::new().max_rect(left).id_salt("markise-sbs-left"));
-            src.show(&mut lui, viewer, f.theme, parley.as_deref_mut(), f.prefs, f.editable)
+            src.show(&mut lui, viewer, f.theme, parley, f.prefs, f.editable)
         };
         out.typed = so.edited;
         out.input_ms = so.input_ms;

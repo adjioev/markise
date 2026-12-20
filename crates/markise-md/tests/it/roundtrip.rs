@@ -71,6 +71,9 @@ fn all_option_sets() -> Vec<ParseOptions> {
         emoji: false,
         wikilinks: false,
         critic_markup: false,
+        subscript: false,
+        superscript: false,
+        highlight: false,
         ..Default::default()
     };
     vec![ParseOptions::default(), all_on, all_off]

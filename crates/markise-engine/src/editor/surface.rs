@@ -439,6 +439,7 @@ impl EditorView {
     /// Updates the view's focus (reveal set, virtual paragraph) for the current selection.
     /// Returns `true` when the focused item's layout input changed.
     pub fn refresh_focus(&mut self) -> bool {
+        let composed = self.sync_composition();
         if !self.reveal {
             // frozen (pointer drag): the markers shown stay as they are, so the geometry under
             // the pointer does not shift mid-selection (ADR 0006 §2.4, M2b-6)
@@ -448,7 +449,24 @@ impl EditorView {
         let focus = self.session.selection().primary().focus;
         let f = markise_layout::caret::focus_for(&self.view, focus, self.reveal);
         self.view.set_caret_source(focus.offset);
-        self.view.set_focus(f)
+        self.view.set_focus(f) | composed
+    }
+
+    /// Shows the session's IME composition in the view (ADR 0005 §4.4). Returns `true` when
+    /// the display changed.
+    pub fn sync_composition(&mut self) -> bool {
+        let look = self.session.composition().map(|c| c.look());
+        self.view.set_composition(look)
+    }
+
+    /// The caret inside the shown preedit, in absolute document coordinates; `None` when no
+    /// fragment shows the preedit (the UI then draws it at the caret itself).
+    pub fn preedit_caret_rect(&mut self, shaper: &mut dyn TextShaper, images: &dyn Images) -> Option<Rect> {
+        let cursor = self.session.composition()?.caret();
+        let mut g = self.geometry(shaper, images);
+        let (i, r) = g.preedit_caret(cursor)?;
+        let y = self.view.item_y(i) as f32;
+        Some(r.translate(epaint::vec2(0.0, y)))
     }
 
     /// Toggles the collapsible block at item `idx`. Closing a callout around the caret moves the
@@ -471,9 +489,23 @@ impl EditorView {
         }
     }
 
-    /// Caret rectangle in absolute document coordinates (y from the document top).
+    /// Caret rectangle in absolute document coordinates (y from the document top). While an
+    /// IME composition is shown, the caret is in it (the preedit caret, else the anchor), not at
+    /// the end of the selection it replaces: scrolling follows the composition (ADR 0005 §4.4).
     pub fn caret_rect(&mut self, shaper: &mut dyn TextShaper, images: &dyn Images) -> Option<Rect> {
+        if let Some(anchor) = self.session.composition().map(|c| c.anchor) {
+            self.sync_composition();
+            if let Some(r) = self.preedit_caret_rect(shaper, images) {
+                return Some(r);
+            }
+            return self.caret_rect_at(anchor, shaper, images);
+        }
         let focus = self.session.selection().primary().focus;
+        self.caret_rect_at(focus, shaper, images)
+    }
+
+    /// Caret rectangle of `focus` in absolute document coordinates.
+    fn caret_rect_at(&mut self, focus: DocPos, shaper: &mut dyn TextShaper, images: &dyn Images) -> Option<Rect> {
         if self.view.model().items.is_empty() {
             // an empty document: the caret at the top of the column
             let t = self.view.theme();

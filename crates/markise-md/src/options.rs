@@ -15,9 +15,9 @@ pub struct ParseOptions {
     pub latex_delimiters: bool,
     /// ```` ```math ```` fences render as display math (R3.7.4). Default on.
     pub code_math: bool,
-    /// `~x~` subscript. Default off.
+    /// `~x~` subscript. Default on (issue #283; Preferences → Markdown turns it off).
     pub subscript: bool,
-    /// `^x^` superscript. Default off.
+    /// `^x^` superscript. Default on (issue #283; Preferences → Markdown turns it off).
     pub superscript: bool,
     /// `==x==` highlight. Default on (issue #246; Preferences → Markdown turns it off).
     pub highlight: bool,
@@ -64,8 +64,8 @@ impl Default for ParseOptions {
             legacy_inline_math: false,
             latex_delimiters: true,
             code_math: true,
-            subscript: false,
-            superscript: false,
+            subscript: true,
+            superscript: true,
             highlight: true,
             alerts: true,
             callouts: true,

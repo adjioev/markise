@@ -4,15 +4,46 @@ Changes on `main` since 0.1.0-beta.2, collected for the next release notes. When
 release, copy this into `docs/release/<version>.md` (keep the structure of
 `docs/release/0.1.0-beta.2.md`) and empty this file.
 
-## What's new
+## Text
 
-### Tags
+- Document text is now shaped and drawn by a new text engine (parley), for every document and
+  every theme:
+  - real bold and italic faces of a theme's fonts, matched by weight and style, and the
+    theme's own `@font-face` font files (including WOFF/WOFF2 and `unicode-range` splits);
+  - ligatures and kerning where the font has them;
+  - complex scripts (for example Arabic, Devanagari, Thai) and right-to-left text, with
+    correct mixed-direction lines, caret movement and selection;
+  - colour emoji (including COLRv1 fonts), or monochrome emoji with the `monocolorEmoji`
+    setting;
+  - the caret steps over whole characters (combining marks, emoji sequences);
+  - full input method support in the document: the text being composed is shown in place,
+    underlined, with the candidate window at the caret;
+  - VoiceOver (and other screen readers) can read the document's text, follow the caret and
+    the selection, and set the selection.
+
+## Markdown
+
+- Subscript `H~2~O` and superscript `x^2^` are on by default: the text is drawn lowered or
+  raised and smaller, as a browser draws `<sub>` and `<sup>`. Preferences → Markdown →
+  **Subscript ~text~** and **Superscript ^text^** (settings `markdown.subscript`,
+  `markdown.superscript`) turn each off; switching re-parses the open document and never
+  changes the file. Exports (HTML `<sub>`/`<sup>`, PDF, PNG, Pandoc) follow the settings.
+- Subscript and superscript yield to everything else: code, math, links, web addresses,
+  HTML elements, comments and suggestions, strikethrough and emphasis read exactly as without them. Two marks
+  in one word do pair up (`x^2+y^2` raises `2+y`); `\^` and `\~` show the character itself.
+  In Source Code Mode the marks are dimmed.
+- Footnote references have the same size as superscripts (five sixths of the text, as in a
+  browser), in the editor and in PDF and PNG exports.
+
+## Tags
 
 - `#tags` in the text and `tags:` (or `tag:`) in the front matter — lists, one item per line, or
   names separated by commas — are found in every note of the opened folder, in the background.
   Nested tags (`#area/health`) count for their parents; letter case does not matter.
 - A tag is shown as a pill in the rendered view; the file keeps exactly what you typed.
-  Cmd/Ctrl-click a tag to list the notes with it.
+  Cmd/Ctrl-click a tag to list the notes with it. Screen readers read a tag as its text.
+- Subscript and superscript never cut a tag: `^(#tag)^` raises the whole tag, and `#tag` keeps
+  its `~` and `^` neighbours outside it.
 - A new **Tags** view in the sidebar lists every tag with its number of notes. Click a tag for
   its notes; type `tag:name` or `#name` in its Find field to search by tag.
 - Exports keep tags as text (HTML marks them for styling).

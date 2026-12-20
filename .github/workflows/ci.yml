@@ -1,7 +1,8 @@
 # Continuous integration. Policy (what runs when, how to request the full matrix): docs/ci.md.
 #
 # Default (every PR push, cheap): Linux only -- fmt + clippy + layering/asset checks (`lint`),
-# fast workspace tests (`test`, linux-x86_64), and the `CI result` gate. Full matrix (adds macOS Apple Silicon + Windows test + build and release
+# fast workspace tests (`test`, linux-x86_64), the browser smoke of the parley text path (`wasm`),
+# and the `CI result` gate. Full matrix (adds macOS Apple Silicon + Windows test + build and release
 # binaries on every OS): pushes to main, workflow_dispatch (manual; not reported into PR
 # checks), and PR runs while the PR carries the `full-ci` label. The binaries are uploaded as
 # artifacts (3 days) only from pushes to main, to keep Actions storage small.
@@ -151,6 +152,26 @@ jobs:
         run: cargo test --workspace --locked --no-run
       - name: Test (warm)
         run: cargo test --workspace --locked
+      # ADR 0005 T5 platform gate for the parley text path: colour emoji and CJK fallback with
+      # the platform's own fonts (macOS: Apple Color Emoji + Hiragino; Windows: Segoe UI Emoji +
+      # Microsoft YaHei; Linux: Noto Color Emoji + Noto Sans CJK, installed here only, after the
+      # workspace tests, so they keep the runner's stock fonts). Screenshots are uploaded.
+      - name: Text platform gate (parley)
+        env:
+          MARKISE_GATE_OUT: ${{ github.workspace }}/gate-shots
+          MARKISE_GATE_REQUIRE: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y --no-install-recommends fonts-noto-color-emoji fonts-noto-cjk
+          fi
+          cargo test --locked -p markise-ui-egui --test it platform_gate:: -- --nocapture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: text-gate-${{ matrix.name }}
+          path: gate-shots/*.png
+          retention-days: 7
+          if-no-files-found: warn
       # Release binaries, packages and artifacts: full matrix only. Release-profile stress
       # property coverage runs on the separate heavy path.
       - name: Build release binaries
@@ -196,6 +217,51 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # ADR 0005 T6: the parley text path in headless Chrome (apps/markise-wasm-smoke: fonts from
+  # bytes, shaping, the glyph atlas, egui's IME text agent), on every PR push, Linux only. The
+  # runner image ships Chrome and a matching chromedriver; the wasm-bindgen test runner is built
+  # once per wasm-bindgen version (Cargo.lock) and cached. Chrome draws WebGL with SwiftShader
+  # (apps/markise-wasm-smoke/webdriver.json).
+  wasm:
+    name: wasm smoke (Linux, headless Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+          cache-key: wasm
+      - name: wasm-bindgen version
+        id: wasm_bindgen
+        run: |
+          version="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache the wasm-bindgen test runner
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.wasm-bindgen-cli
+          key: wasm-bindgen-cli-${{ steps.wasm_bindgen.outputs.version }}-${{ runner.os }}
+      - name: Install the wasm-bindgen test runner
+        env:
+          VERSION: ${{ steps.wasm_bindgen.outputs.version }}
+        run: |
+          if [ ! -x ~/.wasm-bindgen-cli/bin/wasm-bindgen-test-runner ]; then
+            cargo install wasm-bindgen-cli --version "$VERSION" --locked --root ~/.wasm-bindgen-cli
+          fi
+          echo "$HOME/.wasm-bindgen-cli/bin" >> "$GITHUB_PATH"
+      # the smoke's own code exists for wasm32 only, so the lint job (Linux) never sees it
+      - name: Clippy (wasm32)
+        run: >-
+          cargo clippy --locked --no-deps --target wasm32-unknown-unknown -p markise-wasm-smoke
+          --all-targets -- -D warnings
+      # Separate step durations distinguish compilation from running in the browser.
+      - name: Build
+        run: cargo test --locked --target wasm32-unknown-unknown -p markise-wasm-smoke --no-run
+      - name: Browser smoke
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" ./scripts/wasm-smoke.sh
+
   # Heavy suite: nightly, manual, or PRs labeled `heavy` (not `full-ci`, not pushes to main).
   # The condition is repeated as EXPECT_HEAVY in `CI result`; keep both in sync. On schedule,
   # github.sha is the latest commit on the default branch (main).
@@ -214,7 +280,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [lint, test, heavy]
+    needs: [lint, test, wasm, heavy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -222,12 +288,13 @@ jobs:
         env:
           LINT: ${{ needs.lint.result }}
           TEST: ${{ needs.test.result }}
+          WASM: ${{ needs.wasm.result }}
           HEAVY: ${{ needs.heavy.result }}
           EXPECT_HEAVY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'heavy')) }}
           FULL: ${{ env.FULL_CI }}
         run: |
-          echo "lint=$LINT test=$TEST heavy=$HEAVY full-matrix=$FULL"
-          if [ "$LINT" != success ] || [ "$TEST" != success ]; then
+          echo "lint=$LINT test=$TEST wasm=$WASM heavy=$HEAVY full-matrix=$FULL"
+          if [ "$LINT" != success ] || [ "$TEST" != success ] || [ "$WASM" != success ]; then
             exit 1
           fi
           if [ "$EXPECT_HEAVY" = true ]; then
@@ -268,12 +335,12 @@ jobs:
   # toolchain change on main saves a new ~1 GB entry per job/OS while the old one lingers until
   # GitHub evicts it after 7 days unused; 2-4 generations per OS overflowed the 10 GB repository
   # limit. After the jobs above have saved, keep only the newest entry per job/OS (the key minus
-  # its two trailing hashes) of this workflow's own caches (lint, test) on main; other workflows'
+  # its two trailing hashes) of this workflow's own caches (lint, test, wasm) on main; other workflows'
   # caches (e.g. release.yml's v0-rust-release-*) are left alone. Reads every page of the cache
   # list. Not part of `CI result`; a failure here never fails the run.
   cache-cleanup:
     name: prune superseded Cargo caches
-    needs: [lint, test]
+    needs: [lint, test, wasm]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -281,7 +348,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Keep the newest lint/test rust-cache entry per job/OS
+      - name: Keep the newest lint/test/wasm rust-cache entry per job/OS
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -289,7 +356,7 @@ jobs:
           set -o pipefail
           gh api --paginate "repos/$GH_REPO/actions/caches?ref=refs/heads/main&per_page=100" \
             --jq '.actions_caches[] | {id, key, created_at}' |
-          jq -rs 'map(select(.key | test("^v0-rust-(lint|test)-")))
+          jq -rs 'map(select(.key | test("^v0-rust-(lint|test|wasm)-")))
                   | map(. + {group: (.key | sub("-[0-9a-f]+-[0-9a-f]+$"; ""))})
                   | group_by(.group) | map(sort_by(.created_at) | reverse | .[1:]) | flatten
                   | .[] | "\(.id) \(.key)"' |

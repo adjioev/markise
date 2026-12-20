@@ -93,6 +93,20 @@ pub fn covers(data: &[u8], index: u32, chars: &[char]) -> bool {
     chars.iter().all(|&c| map.map(c).is_some_and(|g| g.to_u32() != 0))
 }
 
+/// The characters of `chars` that face `index` of `data` has no glyph for (all of them when the
+/// face cannot be read).
+pub fn uncovered(data: &[u8], index: u32, chars: &[char]) -> Vec<char> {
+    let Ok(f) = FontRef::from_index(data, index) else {
+        return chars.to_vec();
+    };
+    let map = f.charmap();
+    chars
+        .iter()
+        .copied()
+        .filter(|&c| map.map(c).is_none_or(|g| g.to_u32() == 0))
+        .collect()
+}
+
 /// Script-specific user choices supported by Appearance. Shared punctuation has no script.
 pub fn script(c: char) -> Option<&'static str> {
     match c as u32 {

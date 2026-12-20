@@ -12,6 +12,10 @@ default = ["complex-scripts"]
 # Dictionary-based word/line segmentation for Thai, Lao, Khmer and Myanmar (ICU4X data; ADR 0005
 # §2.2). Binary-size cost is reported in spikes/adr-0005/README.md (T1).
 complex-scripts = ["parley/complex-scripts"]
+# Linux/FreeBSD opt-in: system fonts through fontconfig (loaded with dlopen at run time) instead of
+# Markise's own font-folder index with explicit generic-family and per-script fallback tables
+# (ADR 0005 §4.6, T6). For users who need their fontconfig rules; fontconfig is a C library.
+fontconfig = ["parley/system", "dep:fontique", "fontique?/fontconfig-dlopen"]
 
 [dependencies]
 # resource::open_regular / read_regular (hardened file reads)
@@ -22,22 +26,25 @@ skrifa.workspace = true
 unicode-segmentation.workspace = true
 ahash.workspace = true
 unicode-normalization.workspace = true
+# the Script property for per-script fallback on the font-folder path (folder_fonts.rs)
+icu_properties.workspace = true
 # WOFF/WOFF2 → sfnt (pure Rust, MIT; brotli/zlib backends)
 wuff.workspace = true
 # bounded decompressors for WOFF/WOFF2 (the same crates wuff uses)
 flate2.workspace = true
 brotli-decompressor.workspace = true
 
-# System fonts through the platform APIs (CoreText / DirectWrite). On Linux fontconfig is loaded
-# with dlopen at run time, so no -dev package is needed to build (interim policy until ADR 0005
-# §4.6 / T6 replaces it with our own folder index).
+# System fonts through the platform APIs (CoreText / DirectWrite).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 parley = { workspace = true, features = ["system"] }
 memmap2.workspace = true
 
+# Linux/FreeBSD (ADR 0005 §4.6, T6): no fontique system backend; `folder_fonts.rs` indexes the
+# font folders itself (regular font files only, read through `face::open_file`) and loads a family
+# when a layout needs it; generic families and per-script fallbacks come from its tables and cmap
+# coverage. The `fontconfig` feature restores fontique's fontconfig backend.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-parley = { workspace = true, features = ["system"] }
-fontique = { workspace = true, features = ["fontconfig-dlopen"] }
+fontique = { workspace = true, optional = true }
 memmap2.workspace = true
 
 [dev-dependencies]
@@ -49,6 +56,8 @@ brotli.workspace = true
 epaint.workspace = true
 tempfile.workspace = true
 markise-corpus.workspace = true
+# mkfifo for the font-folder walk test
+libc.workspace = true
 
 [[bench]]
 name = "shaping"

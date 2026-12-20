@@ -6,16 +6,13 @@
 //! layout and (later) the editor need — size, lines, clusters, decoration spans, hit testing,
 //! caret rectangles, selection rectangles — without exposing the backend's own types.
 //!
-//! Implementations:
-//! - [`EpaintShaper`] (egui's `FontsView`): wraps epaint galleys. The conversion
-//!   [`StyledText`] → `LayoutJob` retains formatting and resolves mixed-script fallback
-//!   per ADR 0015. This is the default and the runtime rollback.
-//! - [`ParleyShaper`]: parley + fontique through `markise-text` (behind the `MARKISE_TEXT=parley`
-//!   developer switch in the UI; ADR 0005 T3 makes it a real backend).
+//! The implementation is [`ParleyShaper`]: parley + fontique through `markise-text`, the only
+//! document text path since ADR 0005 T9 (the epaint galley backend of T2–T8 is gone). Tests may
+//! wrap it (counting or recording shapers); the trait stays the seam.
 //!
 //! Geometry is in points, relative to the text block's anchor (the `pos` of
-//! [`Prim::Text`](crate::Prim::Text)); as with epaint galleys, rows of centred/right-aligned
-//! text extend to the left of the anchor (see [`TextBlock::rect`]).
+//! [`Prim::Text`](crate::Prim::Text)); rows of centred/right-aligned text extend to the left of
+//! the anchor (see [`TextBlock::rect`]).
 //!
 //! Caret positions are [`LocalPos`] (byte offset on a caret stop + affinity), the type
 //! `markise-text` uses; document positions (`DocPos`) map to them through the fragment source
@@ -30,18 +27,18 @@ use std::sync::Arc;
 use epaint::emath::Align;
 use epaint::{Color32, Pos2, Rect, Vec2};
 pub use markise_doc::{MapPiece, PieceKind, SourceMap};
-pub use markise_text::{Affinity, LocalPos};
+pub use markise_text::{Affinity, BaseDir, LocalPos};
 
-pub mod epaint_backend;
 pub mod fallback;
 pub mod parley_backend;
+pub mod theme_fonts;
 
-pub use epaint_backend::{EpaintBlock, EpaintShaper};
-pub use parley_backend::{ParleyBlock, ParleyShaper, RoleFamilies};
+pub use parley_backend::{Decoration, EMOJI_FACE, MONO_EMOJI_FACES, ParleyBlock, ParleyShaper, RoleFamilies};
+pub use theme_fonts::{InstalledFamily, ParleyFontPlan, PlanEntry};
 
 /// The font role of a run: which of the Markise font families it uses (body/heading/mono,
-/// regular/bold). Backends map roles to concrete faces (epaint: the `markise-*` families of
-/// [`crate::block::register_families`]; parley: [`RoleFamilies`]).
+/// regular/bold). The shaper maps roles to concrete faces ([`RoleFamilies`], built from the
+/// `markise-*` families of [`crate::block::register_families`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontRole {
     Body,
@@ -88,7 +85,7 @@ impl FontRole {
         self as usize
     }
 
-    /// The epaint family name of the role.
+    /// The name of the role's family in the font definitions.
     pub fn family_name(self) -> &'static str {
         match self {
             FontRole::Body => crate::FAMILY_BODY,
@@ -112,15 +109,21 @@ pub struct TextStyle {
     pub role: FontRole,
     pub italic: bool,
     pub color: Color32,
-    /// Background fill behind the glyphs (transparent = none).
+    /// Background fill behind the glyphs (transparent = none); painted with the block
+    /// ([`ParleyBlock::decorations`]).
     pub background: Color32,
     /// The background grows by this much around the glyphs.
     pub expand_bg: f32,
-    /// Backend-drawn underline / strikethrough (1 pt, in the text colour).
+    /// Underline / strikethrough painted with the block (1 pt, in the text colour; Source mode
+    /// tokens, IME preedits). Rendered-view decorations are layout primitives instead.
     pub underline: bool,
     pub strike: bool,
-    /// Vertical alignment of a smaller run in its row (superscript = `TOP`).
-    pub valign: Align,
+    /// CSS `vertical-align` baseline shift in points, positive up (superscript, subscript,
+    /// footnote references), applied when painting; row heights do not change.
+    pub baseline_shift: f32,
+    /// The run's clusters never break inside a word wider than the line (the placeholder of an
+    /// inline formula wraps as one unit); other text may (`overflow-wrap: break-word`).
+    pub keep_together: bool,
     /// `letter-spacing` in points.
     pub letter_spacing: f32,
 }
@@ -137,7 +140,8 @@ impl TextStyle {
             expand_bg: 0.0,
             underline: false,
             strike: false,
-            valign: Align::BOTTOM,
+            baseline_shift: 0.0,
+            keep_together: false,
             letter_spacing: 0.0,
         }
     }
@@ -165,6 +169,9 @@ pub struct StyledText {
     pub halign: Align,
     /// `\n` starts a new row (true everywhere except rebuilt justified rows).
     pub break_on_newline: bool,
+    /// Base direction (UAX #9): `Auto` takes the text's first strong character; the pieces of
+    /// a chunked block pass the whole block's (ADR 0005 §4.2).
+    pub base_dir: BaseDir,
     /// Item-relative source map of `text` (ADR 0006 §2.3); shapers hand it to the
     /// [`TextBlock`] they build ([`TextBlock::source_map`]). Not a shaping input.
     pub source_map: Option<Arc<SourceMap>>,
@@ -177,6 +184,7 @@ impl Default for StyledText {
             runs: Vec::new(),
             halign: Align::Min,
             break_on_newline: true,
+            base_dir: BaseDir::Auto,
             source_map: None,
         }
     }
@@ -197,8 +205,8 @@ impl StyledText {
         }
     }
 
-    /// Appends `s` with `lead` points of space before it. Like epaint's `LayoutJob::append`, a
-    /// run with the same style and no lead extends the previous run.
+    /// Appends `s` with `lead` points of space before it. A run with the same style and no lead
+    /// extends the previous run.
     pub fn append(&mut self, s: &str, lead: f32, style: TextStyle) {
         let start = self.text.len();
         self.text.push_str(s);
@@ -246,7 +254,7 @@ pub struct LineInfo {
     pub ends_with_newline: bool,
 }
 
-/// One cluster (epaint: one character) in visual order.
+/// One cluster (a grapheme or a ligature's characters) in visual order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cluster {
     /// Index into [`TextBlock::lines`].
@@ -359,13 +367,6 @@ pub trait TextBlock: Send + Sync + std::fmt::Debug {
     fn as_any(&self) -> &dyn Any;
 }
 
-impl<'a> dyn TextBlock + 'a {
-    /// The epaint galley behind an [`EpaintBlock`] (tests, the egui painter).
-    pub fn galley(&self) -> Option<&Arc<epaint::Galley>> {
-        self.as_any().downcast_ref::<EpaintBlock>().map(EpaintBlock::galley)
-    }
-}
-
 /// Text shaping backend (ADR 0005 §4.1).
 pub trait TextShaper {
     /// Shapes `text`, wrapping rows at `width` points (`None` = no wrapping).
@@ -385,9 +386,28 @@ pub trait TextShaper {
         false
     }
 
-    /// Changes whenever shaping results may change (fonts installed, backend switched); part of
+    /// Changes whenever shaping results may change (fonts installed or replaced); part of
     /// layout cache keys.
     fn generation(&self) -> u64 {
         0
+    }
+}
+
+/// A borrowed shaper shapes like the shaper itself (tests and tools hold one by `&mut`).
+impl<T: TextShaper + ?Sized> TextShaper for &mut T {
+    fn shape(&mut self, text: &StyledText, width: Option<f32>) -> Arc<dyn TextBlock> {
+        (**self).shape(text, width)
+    }
+
+    fn has_glyphs(&mut self, style: &TextStyle, s: &str) -> bool {
+        (**self).has_glyphs(style, s)
+    }
+
+    fn lacks_glyphs(&mut self, block: &dyn TextBlock) -> bool {
+        (**self).lacks_glyphs(block)
+    }
+
+    fn generation(&self) -> u64 {
+        (**self).generation()
     }
 }

@@ -122,6 +122,9 @@ fn conformance_options(ext: Option<&str>) -> ParseOptions {
         highlight: false,
         // `#tags` (ADR 0027) are an extension too: `#foo` is an ATX heading test case there
         tags: false,
+        // `~sub~` / `^sup^` likewise (on by default since #283)
+        subscript: false,
+        superscript: false,
         ..ParseOptions::default()
     }
 }

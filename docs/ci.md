@@ -25,6 +25,29 @@ glow after a fallback — and quit by itself; Linux under Xvfb). The packaged bi
 uploaded as artifacts (`markise-<os>`, kept 3 days) **only from pushes to `main`**; `full-ci` PR
 runs and manual runs build and package but upload nothing.
 
+Every test job also runs the **text platform gate** of the parley path (ADR 0005 T5,
+`markise-ui-egui` `platform_gate`): colour emoji and CJK fallback with the OS's own fonts
+(Linux installs `fonts-noto-color-emoji` and `fonts-noto-cjk` for this step only, after the
+workspace tests). Its screenshots, a few hundred KB, are uploaded on every run as
+`text-gate-<os>` (kept 7 days), so the macOS and Windows evidence of a `full-ci` run can be
+looked at without those machines.
+
+Every run (PR pushes included) also runs the **wasm smoke** of the parley path (ADR 0005 T6,
+job `wasm smoke (Linux, headless Chrome)`, part of `CI result`): `apps/markise-wasm-smoke`
+is built for `wasm32-unknown-unknown` and its `tests/browser.rs` run in the runner image's
+headless Chrome through `wasm-bindgen-test` (`scripts/wasm-smoke.sh`): fonts from bytes,
+parley shaping, the glyph atlas and egui's IME text agent. Chrome draws WebGL with SwiftShader
+(`apps/markise-wasm-smoke/webdriver.json`). The job lints the smoke for wasm32 (`clippy
+--no-deps`; the `lint` job builds for Linux only, where the crate is empty). The wasm-bindgen
+test runner (`wasm-bindgen-cli` at the `wasm-bindgen` version of `Cargo.lock`) is built with
+`cargo install` once per version and cached (`wasm-bindgen-cli-<version>-<os>`). First run
+(PR #279, no Cargo cache): about 3.5 min — install of the runner 67 s, clippy 34 s, build 64 s,
+browser 14 s; the next PR run, with the runner from its cache but still no Cargo cache (only
+`main` saves one), took 2 min 17 s (clippy 39 s, build 72 s, browser 7 s).
+Locally: `rustup target add wasm32-unknown-unknown`, install the runner as above, then
+`scripts/wasm-smoke.sh` with Chrome and chromedriver, or `NO_HEADLESS=1 scripts/wasm-smoke.sh`
+and open http://127.0.0.1:8000 in any browser.
+
 The docs-only filter is deliberately narrow: only prose is ignored. Everything else triggers CI,
 including the website (`site/`) and the user guide (`docs/user/`, rendered and link-checked by
 `cargo xtask site`), `AGENTS.md` (its crate table is checked by
@@ -77,7 +100,7 @@ to a PR and does not report into PR checks; look at it under Actions.
   toolchain/env and `Cargo.lock`/`Cargo.toml` hashes, each dependency or toolchain change on
   `main` saves a new entry; the `prune superseded Cargo caches` job (pushes to `main` only, not
   part of `CI result`) then reads every page of the cache list and deletes the older
-  `v0-rust-lint-*`/`v0-rust-test-*` entries on `main`, keeping the newest one per job/OS (other
+  `v0-rust-lint-*`/`v0-rust-test-*`/`v0-rust-wasm-*` entries on `main`, keeping the newest one per job/OS (other
   workflows' caches, e.g. `release.yml`'s, are left alone).
 - **Artifacts**: only pushes to `main` upload the CI binaries (3-day retention); release
   workflow artifacts are kept 7 days.

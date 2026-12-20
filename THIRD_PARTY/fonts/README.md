@@ -2,7 +2,8 @@
 
 The desktop app links egui with its `default_fonts` feature, which compiles the fonts of the
 crate `epaint_default_fonts` **0.37.0** (crates.io; licence
-`(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`) into the binary as fallback fonts. The
+`(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`) into the binary as fallback fonts (for
+egui's window chrome and, through `markise-text`, for document text). The
 licence texts below are copied unchanged from that crate's `fonts/` folder:
 
 | Font file (in the crate) | Licence | Text in this folder (crate file) |

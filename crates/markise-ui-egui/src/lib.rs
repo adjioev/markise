@@ -39,5 +39,4 @@ pub mod word_count;
 pub use app::{AppOptions, MarkiseApp, MenuHost, ThemeChoice, ViewMode, rss_mb};
 pub use markise_engine::settings::Appearance;
 pub use text_look::TextTuning;
-pub use text_paint::TextBackend;
 pub use themes::ConfigDir;

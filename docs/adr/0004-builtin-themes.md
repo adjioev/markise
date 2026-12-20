@@ -151,6 +151,22 @@ body font). `local("…")` names of `@font-face` rules are tried; the font **fil
 synthesize bold, families with a real bold face come first in the bold role (a variable font
 without static bold instances keeps regular text, bold text uses the next family's bold).
 
+*[ADR 0005 T4, 2026-12-12]* On the parley text path the font files of
+`@font-face` are loaded — on the theme worker, confined to the theme folder (TI-9; the importer
+records the folder on each `FontFace` as `root`), WOFF/WOFF2 unwrapped — and matched per CSS
+Fonts 4 (ADR 0005 §4.1). The index above is reused, not duplicated: the same scan also fills
+the parley path's `local()` name index (`SystemFonts::face_names`: full, PostScript and
+"family subfamily" names), so the platform folders are still read once. For the parley path the
+worker also loads up to four faces per installed stack family (nearest regular, bold, italic,
+bold italic), so weight and style are matched instead of synthesized. The epaint path is
+unchanged: it still ignores `@font-face` files.
+
+*[ADR 0005 T9, 2026-12-13]* The parley path is the only document text path: the theme worker
+always builds the parley font plan (`ResolvedFonts::parley`; the `FontRequest::parley` flag is
+gone), so themes render with their `@font-face` files and real faces by default. The egui font
+definitions built from this index still feed both the parley shaper (as the fallback tail of
+every role) and window chrome (egui's own text: menus, dialogs, sidebar).
+
 ## What the viewer honors from the model
 
 Honored: page/text colors, body size, line height, column width and padding, block spacing;
@@ -169,9 +185,8 @@ color; table border, header and zebra fills, cell padding; code/math/meta box co
 padding, radius; alert colors; chrome: sidebar, control text, active/hover fill, selection,
 accent/link in egui visuals.
 
-Not yet: syntax token colors (no highlighter until `markise-blocks` gets one), real italic
-faces (faux italics), `@font-face` files (C3), heading/quote vertical box padding across items,
-quote `::before` bars drawn as pseudo-elements, `box-shadow`, gradients beyond an average
+Not yet: syntax token colors (no highlighter until `markise-blocks` gets one), heading/quote
+vertical box padding across items, quote `::before` bars drawn as pseudo-elements, `box-shadow`, gradients beyond an average
 color, focus-mode dimming (TI-4), markers (`.md-meta`, no visible Markdown markers in the
 read-only viewer). See TH-1…TH-8 in `docs/spec/99-open-questions.md`.
 

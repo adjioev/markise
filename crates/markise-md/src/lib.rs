@@ -27,6 +27,7 @@ mod owner;
 mod parser;
 mod prefix;
 mod scan;
+mod scripts;
 mod section;
 pub mod slug;
 mod source_tokens;

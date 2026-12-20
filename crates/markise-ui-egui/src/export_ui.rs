@@ -266,6 +266,8 @@ impl MarkiseApp {
         req.critic_markup = self.critic_markup();
         req.highlight = self.highlight();
         req.tags = self.tags();
+        req.subscript = self.subscript();
+        req.superscript = self.superscript();
         req.comments = if self.export_comments() {
             markise_engine::export::CommentExport::Keep
         } else {

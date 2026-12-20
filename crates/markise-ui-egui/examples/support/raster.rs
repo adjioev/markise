@@ -13,6 +13,20 @@ pub struct Raster {
     px: Vec<[f32; 4]>, // premultiplied, gamma space, 0..1
 }
 
+impl Raster {
+    /// Width and height in pixels.
+    #[allow(dead_code, reason = "used by the per-shaper screenshot test, not by every example")]
+    pub fn size(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
+    /// The premultiplied colour of pixel (`x`, `y`), channels 0..1.
+    #[allow(dead_code, reason = "used by the per-shaper screenshot test, not by every example")]
+    pub fn pixel(&self, x: usize, y: usize) -> [f32; 4] {
+        self.px[y * self.w + x]
+    }
+}
+
 pub struct Tex {
     w: usize,
     h: usize,

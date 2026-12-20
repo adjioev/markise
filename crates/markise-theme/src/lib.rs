@@ -188,7 +188,7 @@ pub struct HeadingDecor {
 }
 
 /// Where a `@font-face` source lives.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum FontSource {
     /// A local file relative to the theme (`exists` checked at import time).
     File {
@@ -205,9 +205,9 @@ pub enum FontSource {
 }
 
 /// One `@font-face` rule (spec 03 §1.5). Loading the faces into the UI's font system is the UI
-/// layer's job (open question C3: register each face as a separate fallback in declaration
-/// order).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// layer's job: the document text (parley) matches them per CSS Fonts 4 (ADR 0005 §4.1, C3);
+/// window chrome (egui) uses only their `local()` names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontFace {
     pub family: String,
     pub sources: Vec<FontSource>,
@@ -217,6 +217,9 @@ pub struct FontFace {
     /// Inclusive code point ranges; empty means all.
     pub unicode_range: Vec<(u32, u32)>,
     pub display: Option<String>,
+    /// The theme folder (TI-9): `File` sources must resolve inside it to be loaded. `None` (a
+    /// theme imported from a string) loads no files.
+    pub root: Option<PathBuf>,
 }
 
 /// Font stacks (CSS `font-family` lists, generic families kept as `serif`, `monospace`, …).

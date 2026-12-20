@@ -216,3 +216,38 @@ fn replace_next_reopens_closed_bar_and_repeated_find_selects_query() {
             .is_some_and(|r| r.matches.len() == 1 && r.matches[0] == (13..17))
     });
 }
+
+/// Codex P2 on PR #282: in Source mode an inline-code token's background is painted before the
+/// find highlights and the selection inside it, so they stay visible (token backgrounds →
+/// highlights → glyphs).
+#[test]
+fn highlights_inside_an_inline_code_token_stay_visible_in_source_mode_t9_r1() {
+    let mut h = harness();
+    h.state_mut().set_view_mode(ViewMode::Source);
+    h.state_mut()
+        .edit_source_text(|s| *s = "before `inline code here` after\n".into());
+    common::run(&mut h);
+    search(&mut h, "code");
+    h.state_mut().find_next(false);
+    common::run(&mut h);
+    let theme = h.state().theme().clone();
+    let code_bg = markise_layout::block::color(theme.inline_code.background);
+    let active = egui::Color32::from_rgba_unmultiplied(255, 145, 40, 90);
+    let selection = markise_layout::block::color(theme.chrome.selection_bg).gamma_multiply(0.55);
+    let fills: Vec<egui::Color32> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) => Some(r.fill),
+            _ => None,
+        })
+        .collect();
+    let first = |c: egui::Color32| fills.iter().position(|f| *f == c);
+    let bg = first(code_bg).expect("the token's background is painted");
+    let hit = first(active).expect("the active match is highlighted");
+    assert!(bg < hit, "background {bg} under the active match {hit}: {fills:?}");
+    if let Some(sel) = first(selection) {
+        assert!(bg < sel, "background {bg} under the selection {sel}");
+    }
+}

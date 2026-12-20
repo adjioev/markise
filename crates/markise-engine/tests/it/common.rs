@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use epaint::text::Fonts;
 use markise_doc::{DocPos, DocumentFormat, Params};
 use markise_engine::editor::{EditorSession, EditorView, HistoryLimits, ManualClock};
 use markise_layout::block::NoImages;
@@ -13,7 +12,7 @@ use markise_theme::Theme;
 
 pub struct T {
     pub ed: EditorView,
-    pub fonts: Fonts,
+    pub fonts: markise_layout::ParleyShaper,
     pub clock: ManualClock,
     /// Frames run the viewer's selection fix too ([`T::frame`]).
     pub fix_selection: bool,
@@ -37,7 +36,7 @@ impl T {
         let view = View::new(session.doc_arc().clone(), model, Theme::light(), 600.0, 1.0);
         let mut t = T {
             ed: EditorView::new(session, view, None),
-            fonts: testing::fonts(),
+            fonts: testing::parley(),
             clock,
             fix_selection: false,
         };
@@ -49,7 +48,7 @@ impl T {
     /// [`T::fix_selection`], then the selection fixed onto caret stops, as the viewer does.
     pub fn frame(&mut self) {
         self.ed.refresh_focus();
-        let mut f = self.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut self.fonts;
         self.ed.view.frame(800.0, 400.0, &mut f, &NoImages);
         if self.fix_selection && self.ed.fix_selection(&mut f, &NoImages) {
             self.ed.refresh_focus();
@@ -59,7 +58,7 @@ impl T {
     /// Scrolls the caret into view (as the UI does after a command) and draws a frame.
     pub fn reveal(&mut self) {
         {
-            let mut f = self.fonts.with_pixels_per_point(1.0);
+            let mut f = &mut self.fonts;
             self.ed.scroll_to_caret(400.0, &mut f, &NoImages);
         }
         self.frame();
@@ -71,7 +70,7 @@ impl T {
 
     pub fn run_p(&mut self, id: &str, p: Params) {
         {
-            let mut f = self.fonts.with_pixels_per_point(1.0);
+            let mut f = &mut self.fonts;
             let r = self.ed.execute(id, &p, &mut f, &NoImages, 800.0);
             if let Err(e) = r {
                 assert!(
@@ -149,11 +148,11 @@ impl T {
     /// The caret can be drawn (it lies on a caret stop of the layout).
     /// `true` when the selection is on caret stops (the UI's per-frame fix leaves it).
     pub fn selection_on_stops(&mut self) -> bool {
-        let mut f = self.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut self.fonts;
         !self.ed.fix_selection(&mut f, &NoImages)
     }
     pub fn caret_visible(&mut self) -> bool {
-        let mut f = self.fonts.with_pixels_per_point(1.0);
+        let mut f = &mut self.fonts;
         self.ed.caret_rect(&mut f, &NoImages).is_some()
     }
     pub fn key(&mut self, id: &str) {

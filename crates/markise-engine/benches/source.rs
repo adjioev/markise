@@ -54,7 +54,7 @@ fn report(name: &str, mut v: Vec<Duration>) -> Duration {
 }
 
 fn run(label: &str, text: String) -> Duration {
-    let mut fonts = testing::fonts();
+    let mut fonts = testing::parley_at(2.0);
     let format: Arc<dyn DocumentFormat> = Arc::new(MarkdownFormat::default());
     let t = Instant::now();
     let mut ed = EditorView::open(format, text, Theme::light(), 700.0);
@@ -63,7 +63,7 @@ fn run(label: &str, text: String) -> Duration {
     ed.open_source(SourceParams::default(), 700.0, 2.0);
     let opened = t.elapsed();
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let t = Instant::now();
         ed.source_frame(VH, VH * 0.5, &mut f);
         println!(
@@ -75,7 +75,7 @@ fn run(label: &str, text: String) -> Duration {
     }
     // scroll to the end with wrap (no O(lines) walk)
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let t = Instant::now();
         if let Some(p) = ed.source.as_mut() {
             p.view.scroll_to_y(f64::MAX);
@@ -97,7 +97,7 @@ fn run(label: &str, text: String) -> Duration {
     }
     ed.source_set_selection(Selection::caret(at));
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         ed.source_scroll_to_caret(VH, &mut f);
         ed.source_frame(VH, VH * 0.5, &mut f);
     }
@@ -132,7 +132,7 @@ fn run(label: &str, text: String) -> Duration {
     let mut all = Vec::new();
     let mut cpu = Vec::new();
     for (kind, id, p) in &script {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let c0 = thread_cpu();
         let t0 = Instant::now();
         let _ = ed.source_execute(id, p, &mut f, VH);

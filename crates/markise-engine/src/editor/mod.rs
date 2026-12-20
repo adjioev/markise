@@ -12,6 +12,7 @@ mod block_place;
 pub mod command;
 pub mod history;
 mod image_edit;
+mod ime;
 mod inplace;
 pub mod keymap;
 mod practice;
@@ -35,6 +36,7 @@ pub use block_move::MoveRefused;
 pub use block_place::InsertRefused;
 pub use history::{History, HistoryLimits, StateId, Step, Transaction, TxKind, TypingDir};
 pub use image_edit::{ImageParts, ImageRefused, image_dest_for};
+pub use ime::{Composition, ImePhase};
 pub use section_edit::{NewSection, one_line};
 pub use source::{SourceCaret, SourcePane};
 pub use surface::{CaretGeometry, Continued, EditorView, ViewCaret};
@@ -286,6 +288,8 @@ pub struct EditorSession {
     leases: Vec<Arc<crate::lease::DocLease>>,
     /// Read-only, and why ([`EditorSession::set_read_only`]).
     read_only: Option<&'static str>,
+    /// The IME composition in progress ([`ime`]).
+    composition: Option<ime::Composition>,
 }
 
 /// Counters for consumers that track review comments incrementally (the comment gutter,
@@ -405,6 +409,7 @@ impl EditorSession {
             plan_queries: Mutex::new(PlanQueries::default()),
             leases: Vec::new(),
             read_only: None,
+            composition: None,
         }
     }
 

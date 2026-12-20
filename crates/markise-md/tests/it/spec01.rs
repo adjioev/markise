@@ -339,18 +339,85 @@ fn t32_write_anchor() {
     assert_eq!(heading_anchors("# Write\n"), ["write-1"]);
 }
 
-#[test]
-fn t33_subscript_disabled() {
-    assert_eq!(inline_kinds("H~2~O\n", opts()), ["text:H~2~O"]);
+fn scripts_off() -> ParseOptions {
+    ParseOptions {
+        subscript: false,
+        superscript: false,
+        ..opts()
+    }
 }
 
 #[test]
+fn t33_subscript_disabled() {
+    assert_eq!(inline_kinds("H~2~O\n", scripts_off()), ["text:H~2~O"]);
+    assert_eq!(inline_kinds("x^2^\n", scripts_off()), ["text:x^2^"]);
+    // without the extension `\^` is not an escape
+    assert_eq!(inline_kinds("\\^2\n", scripts_off()), ["text:\\^2"]);
+}
+
+/// On by default since #283.
+#[test]
 fn t34_subscript_enabled() {
-    let o = ParseOptions {
-        subscript: true,
+    assert_eq!(inline_kinds("H~2~O\n", opts()), ["text:H", "sub", "text:2", "text:O"]);
+    assert_eq!(inline_kinds("x^2^\n", opts()), ["text:x", "sup", "text:2"]);
+    assert_eq!(inline_kinds("\\^2\n", opts()), ["escape:\\^", "text:2"]);
+    // whitespace inside: not a script, unless escaped
+    assert_eq!(
+        inline_kinds("a~b\\ c~\n", opts()),
+        ["text:a", "sub", "text:b", "escape:\\ ", "text:c"]
+    );
+    assert_eq!(inline_kinds("a ~b c~ d\n", opts()), ["text:a ~b c~ d"]);
+}
+
+/// Issue #283: `~~` stays strikethrough, a `~` pair never closes on a `~~` run.
+#[test]
+fn t34_scripts_and_strikethrough() {
+    let k = inline_kinds("~~a~b~~\n", opts());
+    assert_eq!(k.iter().filter(|k| *k == "strike").count(), 1, "{k:?}");
+    assert!(!k.iter().any(|k| k == "sub"), "{k:?}");
+    let k = inline_kinds("~~H~2~O~~\n", opts());
+    assert_eq!(k, ["strike", "text:H", "sub", "text:2", "text:O"]);
+    // CriticMarkup off: a substitution's `~>` is not a subscript, the strike stays
+    let no_critic = ParseOptions {
+        critic_markup: false,
         ..opts()
     };
-    assert_eq!(inline_kinds("H~2~O\n", o), ["text:H", "sub", "text:2", "text:O"]);
+    let k = inline_kinds("{~~old~>new~~}\n", no_critic);
+    assert!(
+        k.contains(&"strike".to_string()) && !k.contains(&"sub".to_string()),
+        "{k:?}"
+    );
+    // CriticMarkup on: a substitution
+    let k = inline_kinds("{~~old~>new~~} H~2~O\n", opts());
+    assert!(k[0].starts_with("critic") && k.contains(&"sub".to_string()), "{k:?}");
+}
+
+/// Issue #283: code spans, math, links and wikilinks bind tighter than a script.
+#[test]
+fn t34_scripts_yield_to_code_math_and_links() {
+    assert_eq!(inline_kinds("`x^2^`\n", opts()), ["code"]);
+    assert_eq!(inline_kinds("$x^2^$\n", opts()), ["math:x^2^"]);
+    assert_eq!(inline_kinds("a^b`c^`\n", opts()), ["text:a^b", "code"]);
+    assert_eq!(inline_kinds("a^b$c^$\n", opts()), ["text:a^b", "math:c^"]);
+    let k = inline_kinds("[a~b](c~d)\n", opts());
+    assert_eq!(k[0], "link", "{k:?}");
+    assert!(!k.contains(&"sub".to_string()), "{k:?}");
+    let k = inline_kinds("[[a~b]]~\n", opts());
+    assert_eq!(k[0], "wikilink", "{k:?}");
+    // a footnote reference is not a superscript; a link inside a script is fine
+    let k = inline_kinds("x[^1] and y^[a](b)^\n", opts());
+    assert_eq!(k, ["text:x[^1] and y", "sup", "link", "text:a"]);
+}
+
+/// Issue #283: byte-exact round trip with the scripts on and off.
+#[test]
+fn t34_scripts_round_trip() {
+    let text = "H~2~O, x^2^, ~~gone~~, {~~a~>b~~}, `c^d^`, $e^f$, [[g~h]] \\^i ~/path\n";
+    for o in [opts(), scripts_off()] {
+        let d = Document::parse(text, o);
+        assert_eq!(d.serialize(), text);
+        d.validate().unwrap();
+    }
 }
 
 #[test]

@@ -1757,8 +1757,7 @@ mod tests {
     fn layout_and_geometry_round_trip() {
         let src = "# Title\n\nsome *text* here\n\tindented\nlast";
         let d = doc(src);
-        let mut fonts = crate::testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = crate::testing::parley();
         let ctx = SourceCtx {
             doc: &d,
             model: None,
@@ -1793,8 +1792,7 @@ mod tests {
     fn soft_wrap_rows_have_affinity() {
         let src = format!("{}\nend\n", "word ".repeat(60));
         let d = doc(&src);
-        let mut fonts = crate::testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = crate::testing::parley();
         let ctx = SourceCtx {
             doc: &d,
             model: None,
@@ -1898,8 +1896,7 @@ mod tests {
             model: None,
             highlights: &NoHighlights,
         };
-        let mut fonts = crate::testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = crate::testing::parley();
         let mut v = SourceView::new(src, auto, &t, 600.0, 1.0);
         v.frame(400.0, 0.0, &ctx, &mut f);
         let h = |v: &SourceView| v.items[0].layout.clone().unwrap().lines[0].height;
@@ -1916,8 +1913,7 @@ mod tests {
         let src = src.as_str();
         let mut d = markise_md::parse(src);
         let mut v = SourceView::new(src, SourceParams::default(), &Theme::light(), 600.0, 1.0);
-        let mut fonts = crate::testing::fonts();
-        let mut f = fonts.with_pixels_per_point(1.0);
+        let mut f = crate::testing::parley();
         {
             let a: Arc<dyn FormatDoc> = Arc::new(d.clone());
             let ctx = SourceCtx {

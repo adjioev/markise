@@ -364,7 +364,7 @@ markise-ui-egui::DocEditor                     (L6) egui events → EditorInput;
 thread. Workers receive `Arc<str>` snapshots taken **at job start** (save, autosave, search
 restart), never as a side effect of a keystroke (§6.2, §7.5). Vertical movement and visual line
 start/end use `CaretGeometry` from `View`; headless sessions implement it with the CPU test font
-system (`markise_layout::testing::fonts`).
+system (`markise_layout::testing::parley`; `testing::fonts`, the epaint one, until ADR 0005 T9).
 
 ### 2.6 Literal-line hints: input-rule undo and "paragraph until Enter"
 

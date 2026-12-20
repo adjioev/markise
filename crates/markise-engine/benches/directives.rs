@@ -68,14 +68,14 @@ fn run(label: &str, text: String) {
         "{label}: {:.1} MiB, {markers} marker-like lines",
         text.len() as f64 / (1 << 20) as f64
     );
-    let mut fonts = testing::fonts();
+    let mut fonts = testing::parley_at(2.0);
     let format: Arc<dyn DocumentFormat> = Arc::new(MarkdownFormat::default());
     let t = Instant::now();
     let mut ed = EditorView::open(format, text, Theme::light(), 700.0);
     let open = t.elapsed();
     let t = Instant::now();
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         ed.view.frame(VH, VH * 0.5, &mut f, &NoImages);
     }
     println!(
@@ -97,7 +97,7 @@ fn run(label: &str, text: String) {
         p + 1
     };
     {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         ed.set_caret(DocPos::new(at), false);
         ed.refresh_focus();
         ed.scroll_to_caret(VH, &mut f, &NoImages);
@@ -105,7 +105,7 @@ fn run(label: &str, text: String) {
     }
     macro_rules! key {
         ($id:expr, $p:expr) => {{
-            let mut f = fonts.with_pixels_per_point(2.0);
+            let mut f = &mut fonts;
             let t0 = Instant::now();
             let _ = ed.execute($id, $p, &mut f, &NoImages, VH);
             ed.refresh_focus();
@@ -135,7 +135,7 @@ fn run(label: &str, text: String) {
     // a closer added or removed far from its opener: the whole range between changes meaning
     let (mut far, mut undo) = (Vec::new(), Vec::new());
     for _ in 0..3 {
-        let mut f = fonts.with_pixels_per_point(2.0);
+        let mut f = &mut fonts;
         let end = ed.session.text().len();
         let patch = if ed.session.text().ends_with("\n:::\n") {
             PatchSet::single_verbatim(end - 4..end, "")
