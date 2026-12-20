@@ -212,10 +212,15 @@ impl Worker {
         if let Some(r) = self.langs.get(tag) {
             return r.clone();
         }
-        let asked = (!tag.is_empty()).then(|| self.backend.resolve(tag)).flatten();
-        let r = asked
-            .or_else(|| system_language().and_then(|s| self.backend.resolve(&s)))
-            .or_else(|| self.backend.resolve("en"));
+        // a document's own language without a dictionary is not checked (in another
+        // language every word would be flagged); no language: the system's, else English
+        let r = if tag.is_empty() {
+            system_language()
+                .and_then(|s| self.backend.resolve(&s))
+                .or_else(|| self.backend.resolve("en"))
+        } else {
+            self.backend.resolve(tag)
+        };
         self.langs.insert(tag.to_string(), r.clone());
         r
     }
@@ -434,10 +439,16 @@ mod tests {
     }
 
     #[test]
-    fn a_language_without_dictionary_falls_back_to_the_system_or_english() {
+    fn a_language_without_dictionary_is_not_checked() {
         let s = speller(None);
-        s.request(7, "xx", "wrld".into(), vec![0..4]);
-        assert_eq!(ready(&s, 7).len(), 1, "English (the list) checks it");
+        s.request(7, "de", "wrld".into(), vec![0..4]);
+        assert!(ready(&s, 7).is_empty());
+        s.request(8, "", "wrld".into(), vec![0..4]);
+        assert_eq!(
+            ready(&s, 8).len(),
+            1,
+            "no language: the system's, else English (the list)"
+        );
     }
 
     #[test]

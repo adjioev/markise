@@ -35,6 +35,9 @@ struct Painter<'a> {
     /// The requested (absolute) range; `cls[0]` is `range.start`.
     range: Range<usize>,
     cls: Vec<u8>,
+    /// Spelling mode ([`prose_ranges`]): names (tags, wikilinks, footnote and reference labels),
+    /// entities and emoji shortcodes are painted as metadata, not as link text or plain text.
+    spell: bool,
 }
 
 /// Indices of the spans in `spans` (sorted, relative to `origin`) overlapping `r` (absolute).
@@ -66,6 +69,11 @@ impl Painter<'_> {
                 *c = tok as u8;
             }
         }
+    }
+
+    /// The class of a label: link text, or metadata in spelling mode.
+    fn label(&self) -> SourceTok {
+        if self.spell { SourceTok::Meta } else { SourceTok::Link }
     }
 
     fn touches(&self, start: usize, end: usize) -> bool {
@@ -173,7 +181,7 @@ impl Painter<'_> {
             }
             BlockKind::FootnoteDef { label } => {
                 self.children(b, origin);
-                self.paint(at(label.start), at(label.end), SourceTok::Link);
+                self.paint(at(label.start), at(label.end), self.label());
             }
             BlockKind::DirectiveOpen { name, args, .. } => {
                 self.paint(bs, be, SourceTok::Marker);
@@ -184,7 +192,7 @@ impl Painter<'_> {
             BlockKind::Directive { .. } => self.children(b, origin),
             BlockKind::LinkRefDef { label, dest, title } => {
                 self.paint(bs, be, SourceTok::Marker);
-                self.paint(at(label.start), at(label.end), SourceTok::Link);
+                self.paint(at(label.start), at(label.end), self.label());
                 self.paint(at(dest.start), at(dest.end), SourceTok::Url);
                 if let Some(t) = title {
                     self.paint(at(t.start), at(t.end), SourceTok::Meta);
@@ -273,6 +281,10 @@ impl Painter<'_> {
             let b = n.children.last().map_or(n.span.end, |c| c.span.end);
             (at + a, at + b)
         };
+        if self.spell && is_name(&n.kind) {
+            self.paint(s, e, SourceTok::Meta);
+            return;
+        }
         match &n.kind {
             InlineKind::Emph | InlineKind::Strong | InlineKind::Strike | InlineKind::Highlight => {
                 let tok = match (&n.kind, outer) {
@@ -390,18 +402,26 @@ impl Painter<'_> {
     }
 }
 
-/// See the module docs and `FormatDoc::source_tokens`.
-pub(crate) fn source_tokens(doc: &Document, range: Range<usize>, out: &mut Vec<SourceToken>) {
-    let text = doc.text();
-    let range = range.start.min(text.len())..range.end.min(text.len());
-    if range.is_empty() {
-        return;
-    }
+/// Inline nodes that are names or codes rather than prose (spelling mode).
+fn is_name(k: &InlineKind) -> bool {
+    matches!(
+        k,
+        InlineKind::Tag
+            | InlineKind::WikiLink { .. }
+            | InlineKind::FootnoteRef { .. }
+            | InlineKind::Entity
+            | InlineKind::Emoji { .. }
+    )
+}
+
+/// The painter of `range` with the blocks overlapping it painted.
+fn painted<'a>(doc: &'a Document, range: &Range<usize>, spell: bool) -> Painter<'a> {
     let mut p = Painter {
-        text,
+        text: doc.text(),
         doc,
         range: range.clone(),
         cls: vec![0; range.len()],
+        spell,
     };
     let first = doc.top_partition_point(|t| t.end() < range.start);
     let mut i = first;
@@ -412,7 +432,47 @@ pub(crate) fn source_tokens(doc: &Document, range: Range<usize>, out: &mut Vec<S
         p.block(t.block, t.origin);
         i += 1;
     }
-    p.runs(out);
+    p
+}
+
+/// `range` clipped to the document (`None` when empty).
+fn clipped(doc: &Document, range: Range<usize>) -> Option<Range<usize>> {
+    let n = doc.text().len();
+    let r = range.start.min(n)..range.end.min(n);
+    (!r.is_empty()).then_some(r)
+}
+
+/// See the module docs and `FormatDoc::source_tokens`.
+pub(crate) fn source_tokens(doc: &Document, range: Range<usize>, out: &mut Vec<SourceToken>) {
+    if let Some(range) = clipped(doc, range) {
+        painted(doc, &range, false).runs(out);
+    }
+}
+
+/// Whether a class is prose a spell checker reads (headings, quotes, emphasis, link text…).
+fn is_prose(c: u8) -> bool {
+    c <= SourceTok::Link as u8
+}
+
+/// `FormatDoc::prose_ranges` (ADR 0028 §2): the bytes painted with a prose class in spelling
+/// mode, as ascending runs.
+pub(crate) fn prose_ranges(doc: &Document, range: Range<usize>, out: &mut Vec<Range<usize>>) {
+    let Some(range) = clipped(doc, range) else { return };
+    let p = painted(doc, &range, true);
+    let mut start = None;
+    for (i, &c) in p.cls.iter().enumerate() {
+        match (is_prose(c), start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                out.push(range.start + s..range.start + i);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push(range.start + s..range.end);
+    }
 }
 
 #[cfg(test)]
@@ -515,5 +575,40 @@ mod tests {
         assert!(!has(&undefined, "x", SourceTok::Link), "{undefined:?}");
         let defined = toks("see [x] here\n\n[x]: http://e.com\n");
         assert!(has(&defined, "x", SourceTok::Link), "{defined:?}");
+    }
+
+    fn prose(src: &str) -> Vec<String> {
+        let d = crate::parse(src);
+        let mut out = Vec::new();
+        prose_ranges(&d, 0..src.len(), &mut out);
+        out.into_iter().map(|r| src[r].to_string()).collect()
+    }
+
+    /// ADR 0028 §2: prose is text, headings, emphasis and link text; code, math, addresses,
+    /// HTML, tags, wikilinks, front matter and markers are not.
+    #[test]
+    fn prose_ranges_leave_out_code_names_and_markup() {
+        let src = "---\ntitle: Teh\n---\n# Hedding\n\nSome *txt* `cde` $mth$ <b>x</b> #tagg [[Wikk]] \
+                   [lnk](http://ex.com) https://u.rl &amp; done\n\n```\ncodde\n```\n";
+        let p = prose(src).concat();
+        for w in ["Hedding", "Some ", "txt", "lnk", " done"] {
+            assert!(p.contains(w), "{w} missing from {p:?}");
+        }
+        for w in [
+            "Teh", "title", "cde", "mth", "<b>", "tagg", "Wikk", "ex.com", "u.rl", "amp", "codde", "#", "*",
+        ] {
+            assert!(!p.contains(w), "{w} in {p:?}");
+        }
+    }
+
+    /// The labels of footnotes and reference definitions are names, not prose.
+    #[test]
+    fn prose_ranges_leave_out_labels() {
+        let src = "See [refx][] and a note[^nte].\n\n[refx]: http://e.com\n\n[^nte]: Footy text\n";
+        let p = prose(src).concat();
+        assert!(p.contains("Footy text"), "{p:?}");
+        assert!(p.contains("refx"), "link text of a reference link is prose: {p:?}");
+        assert!(!p.contains("nte"), "{p:?}");
+        assert_eq!(p.matches("refx").count(), 1, "the definition's label is not: {p:?}");
     }
 }

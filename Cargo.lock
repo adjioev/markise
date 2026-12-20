@@ -3043,6 +3043,7 @@ dependencies = [
  "markise-layout",
  "markise-md",
  "markise-package",
+ "markise-spell",
  "markise-text",
  "markise-theme",
  "markise-web-render",

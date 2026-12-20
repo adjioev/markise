@@ -168,6 +168,7 @@ fn main() -> eframe::Result {
         updates: update_client::source(),
         // blocks with no view, drawn by their site's code in a helper (ADR 0023)
         web_helpers: markise_ui_egui::viewer::system_web_helpers(),
+        spelling: Some(markise_ui_egui::spelling::system_backend()),
         ..Default::default()
     };
     let mut viewport = eframe::egui::ViewportBuilder::default()

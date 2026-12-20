@@ -36,8 +36,7 @@ fallback where the platform checker is unavailable (a Windows without the spell 
 and it is the backend the shared logic is tested with on every OS, with a tiny hand-written test
 dictionary.
 
-No dictionary is bundled. A language without a dictionary flags nothing (and says so in the
-Preferences row).
+No dictionary is bundled. A document whose language has no dictionary is not checked.
 
 **Threads.** Every backend call happens on one spell thread (`markise-spell`), created lazily;
 the COM apartment of the Windows backend is initialised on that thread. `NSSpellChecker` is used
@@ -71,8 +70,9 @@ ranges to its text through the source maps of the shaped fragments (§4).
   Greek for `el`, Latin otherwise for the languages the backends ship).
 
 **Language.** The document's front matter `lang` (`FormatDoc::language`, already read for block
-packages) when it is set and a dictionary for it exists, else the system language (`sys-locale`;
-MIT OR Apache-2.0), else English. Tags are matched loosely: `en`, `en-US`, `en_US` all find an
+packages); a document without it is checked in the system language (`sys-locale`; MIT OR
+Apache-2.0), else English. A `lang` with no dictionary means no checking (in a dictionary of
+another language every word would be flagged). Tags are matched loosely: `en`, `en-US`, `en_US` all find an
 English dictionary; a region the system lacks falls back to the language's first dictionary.
 
 **User words.** "Add to Dictionary" stores the word in the app's own user dictionary:

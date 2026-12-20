@@ -9,8 +9,9 @@ The beta covers everyday writing, but some things are not there yet:
 - **Documents and files:** one document per window, no tabs; no search across a folder; links are
   not updated when a file is renamed.
 - **Editing:** paste inserts plain text (rich text is not converted to Markdown); the text being
-  composed with an input method (IME) is not shown inline until it is committed; there is no
-  spell checker.
+  composed with an input method (IME) is not shown inline until it is committed; the spell
+  checker has no grammar checking and checks a whole document in one language
+  ([Editing → Spelling](editing.md#spelling)).
 - **Wikilinks:** note embeds (`![[note]]`, shown as a link) and block references (`#^id`) are
   not supported; image embeds (`![[photo.png]]`) are.
 - **Diagrams:** of the Mermaid diagram types, only flowcharts and sequence diagrams are drawn.

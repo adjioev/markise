@@ -22,6 +22,7 @@ markise-web-render.workspace = true
 schema-form-core.workspace = true
 egui-schema-form.workspace = true
 markise-engine.workspace = true
+markise-spell.workspace = true
 markise-export.workspace = true
 egui.workspace = true
 rfd.workspace = true

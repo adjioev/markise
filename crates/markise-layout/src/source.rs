@@ -1404,6 +1404,26 @@ impl SourceView {
         out
     }
 
+    /// Ink spans (ADR 0028 §4) of the source `range` within the visible items, placed like
+    /// [`SourceView::selection_rects`] (viewport-relative baseline, x from the text's left edge).
+    pub fn ink_spans(&self, visible: &[SourceVisible], range: Range<usize>) -> Vec<crate::text::InkSpan> {
+        let mut out = Vec::new();
+        for v in visible {
+            for ln in &v.layout.lines {
+                let s = v.start + ln.start as usize;
+                let e = s + ln.len as usize;
+                if e <= range.start || s >= range.end {
+                    continue;
+                }
+                let a = ln.to_text((range.start.max(s) - s) as u32);
+                let b = ln.to_text((range.end.min(e) - s) as u32);
+                let d = epaint::vec2(0.0, v.y + ln.y);
+                out.extend(ln.text.ink_spans(&(a..b)).into_iter().map(|sp| sp.translate(d)));
+            }
+        }
+        out
+    }
+
     /// One visual row up or down from `pos` at `goal_x` (the caret's x when `None`); returns the
     /// new position and the goal x to keep. At the first / last row: the document start / end.
     pub fn vertical(

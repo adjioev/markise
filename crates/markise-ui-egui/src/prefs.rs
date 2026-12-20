@@ -104,6 +104,7 @@ pub enum RowId {
     AutoPairMarkdown,
     SmartPunctuation,
     SmartDashesEm,
+    Spelling,
     Diagrams,
     Wikilinks,
     Highlight,
@@ -256,6 +257,13 @@ pub const ROWS: &[Row] = &[
         "Typography",
         "Smart dashes: -- as em dash",
         "hyphen en dash typography",
+    ),
+    row(
+        R::Spelling,
+        S::Editor,
+        "Spelling",
+        "Check spelling as you type",
+        "spellcheck spell checker dictionary misspelled typo language",
     ),
     row(
         R::Diagrams,
@@ -1321,6 +1329,11 @@ fn row_ui(ui: &mut Ui, p: &Palette, r: &Row, v: &Values, out: &mut Vec<Change>) 
                     smart_dashes_em: on,
                     ..e
                 }));
+            }
+        }
+        R::Spelling => {
+            if let Some(on) = switch(ui, e.spellcheck) {
+                out.push(Change::Editing(EditingSettings { spellcheck: on, ..e }));
             }
         }
         R::Diagrams => {

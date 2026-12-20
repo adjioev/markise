@@ -693,6 +693,9 @@ impl FormatDoc for Document {
     fn source_tokens(&self, range: std::ops::Range<usize>, out: &mut Vec<markise_doc::SourceToken>) {
         crate::source_tokens::source_tokens(self, range, out);
     }
+    fn prose_ranges(&self, range: std::ops::Range<usize>, out: &mut Vec<std::ops::Range<usize>>) {
+        crate::source_tokens::prose_ranges(self, range, out);
+    }
 
     fn reference_candidates(&self, lines: &[crate::Span], out: &mut Vec<u64>) {
         reference_labels(self.text(), lines, out)

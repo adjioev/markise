@@ -21,6 +21,19 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   - VoiceOver (and other screen readers) can read the document's text, follow the caret and
     the selection, and set the selection.
 
+## Spelling
+
+- Misspelled words are underlined, in the rendered view and in Source Code Mode, with the
+  system's spell checker and dictionaries (macOS, Windows; Hunspell dictionaries on Linux).
+  Right-click a word for suggestions, **Add to Dictionary** or **Ignore**.
+- Only prose is checked — not code, math, web addresses, wikilinks, tags, HTML or front matter.
+  The front matter `lang` chooses the language, else the system's; words in other scripts are
+  never flagged.
+- **Preferences → Editor → Check spelling as you type** (setting `editing.spellcheck`, on by
+  default) turns it off.
+
+See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/user/editing.md#spelling).
+
 ## Markdown
 
 - Subscript `H~2~O` and superscript `x^2^` are on by default: the text is drawn lowered or
