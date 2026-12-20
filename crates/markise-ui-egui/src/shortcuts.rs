@@ -96,7 +96,7 @@ fn menu_rank(id: &str) -> usize {
 }
 
 /// Extra words a search matches for a command (its label uses the menu's term).
-fn aliases(id: &str) -> &'static str {
+pub(crate) fn aliases(id: &str) -> &'static str {
     match id {
         "format.strong" => "bold",
         "format.emph" => "italic",

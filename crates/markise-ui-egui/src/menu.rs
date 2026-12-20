@@ -289,6 +289,12 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("file.clearRecent", "Clear Items", &[]),
     app("file.recover", "Recover Unsaved Drafts…", &[]),
     app("file.quickOpen", "Quick Open…", &[both("Cmd+P", "Ctrl+P")]),
+    // every menu command, searchable (issue #289; `crate::palette`)
+    app(
+        "view.commandPalette",
+        "Command Palette…",
+        &[both("Shift+Cmd+P", "Ctrl+Shift+P")],
+    ),
     app(
         "file.openFolder",
         "Open Folder…",

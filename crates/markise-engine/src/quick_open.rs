@@ -1,7 +1,8 @@
 //! Bounded, cancellable filename indexing and fuzzy matching; never runs on the UI thread.
+use crate::fuzzy::Matcher;
 use crate::{Wake, tree::is_markdown};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -94,16 +95,14 @@ impl Search {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
+                    let matcher = Matcher::new(&q.text);
                     let recent: Vec<_> = recent
                         .iter()
-                        .filter(|p| {
-                            p.file_name()
-                                .is_some_and(|n| score(&n.to_string_lossy(), &q.text).is_some())
-                        })
+                        .filter(|p| file_score(&matcher, p).is_some())
                         .take(10)
                         .cloned()
                         .collect();
-                    let mut found = rank(&files, &q.text, 60);
+                    let mut found = rank(&files, &matcher, 60);
                     found.retain(|p| !recent.contains(p));
                     let _ = results.send(Results {
                         generation: q.generation,
@@ -118,30 +117,14 @@ impl Search {
         Ok(Self { tx, rx, cancel })
     }
 }
-/// Subsequence score: contiguous runs and early matches win; exact names sort first.
-fn score(name: &str, query: &str) -> Option<usize> {
-    let name = name.to_lowercase();
-    let query = query.to_lowercase();
-    if name == query {
-        return Some(0);
-    }
-    let mut chars = name.chars().enumerate();
-    let mut cost = 1;
-    let mut previous = None;
-    for wanted in query.chars().filter(|c| !c.is_whitespace()) {
-        let (at, _) = chars.find(|(_, c)| *c == wanted)?;
-        cost += match previous {
-            Some(p) => at - p - 1,
-            None => at * 2,
-        };
-        previous = Some(at);
-    }
-    Some(cost * 1000 + name.chars().count())
+/// Score of a file's name (lower is better; see [`Matcher::score`]).
+fn file_score(matcher: &Matcher, path: &Path) -> Option<usize> {
+    matcher.score(&path.file_name()?.to_string_lossy())
 }
-fn rank(paths: &[PathBuf], q: &str, limit: usize) -> Vec<PathBuf> {
+fn rank(paths: &[PathBuf], matcher: &Matcher, limit: usize) -> Vec<PathBuf> {
     let mut matched: Vec<_> = paths
         .iter()
-        .filter_map(|p| score(&p.file_name()?.to_string_lossy(), q).map(|s| (s, p)))
+        .filter_map(|p| file_score(matcher, p).map(|s| (s, p)))
         .collect();
     matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     matched.truncate(limit);
@@ -151,17 +134,17 @@ fn rank(paths: &[PathBuf], q: &str, limit: usize) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     #[test]
-    fn filename_subsequence_unicode_and_order() {
-        assert!(score("ქართული.md", "ქრთ").is_some());
-        assert!(score("note.md", "xyz").is_none());
+    fn filename_order_and_transliteration() {
         let paths = vec![
             PathBuf::from("z/note.md"),
             PathBuf::from("a/notebook.md"),
             PathBuf::from("note.md/unrelated.md"),
         ];
-        assert_eq!(rank(&paths, "note.md", 10)[0], PathBuf::from("z/note.md"));
-        assert!(!rank(&paths, "note.md", 10).contains(&paths[2]));
-        assert!(score("notes.md", "note").unwrap() < score("north-east.md", "note").unwrap());
+        let m = Matcher::new("note.md");
+        assert_eq!(rank(&paths, &m, 10)[0], PathBuf::from("z/note.md"));
+        assert!(!rank(&paths, &m, 10).contains(&paths[2]));
+        let russian = vec![PathBuf::from("заметки.md"), PathBuf::from("notes.md")];
+        assert_eq!(rank(&russian, &Matcher::new("zametki"), 10), vec![russian[0].clone()]);
     }
 }
 
