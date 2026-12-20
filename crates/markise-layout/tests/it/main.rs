@@ -8,6 +8,7 @@ mod callouts;
 mod chunk_boundaries;
 mod common_html;
 mod diagram;
+mod folding;
 mod font_fallback;
 mod glyph_runs;
 mod highlight;

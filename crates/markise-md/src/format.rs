@@ -565,6 +565,12 @@ impl FormatDoc for Document {
     fn top_at(&self, offset: usize) -> Option<usize> {
         Some(self.top_partition_point(|t| t.start() <= offset).saturating_sub(1))
     }
+    fn top_heading_level(&self, t: usize) -> Option<u8> {
+        match self.top(t)?.block.kind {
+            BlockKind::Heading { level, .. } => Some(level),
+            _ => None,
+        }
+    }
     fn flatten(&self, tops: Range<usize>, sink: &mut dyn FnMut(FlatEvent<'_>)) {
         let text = self.text();
         for (k, t) in self.tops_range(tops.clone()).enumerate() {

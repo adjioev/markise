@@ -16,7 +16,7 @@ use crate::pos::{Affinity, DocPos, VirtualSlot};
 use crate::source::SourceToken;
 use crate::text::{LineEnding, Span};
 use crate::view::{
-    CodeFenceView, FlatEvent, HeadingInfo, InlineSource, LeafView, NamedContainer, RichInline, SectionAt,
+    CodeFenceView, FlatEvent, HeadingInfo, InlineSource, LeafKind, LeafView, NamedContainer, RichInline, SectionAt,
     SectionMetadata, TableView,
 };
 
@@ -368,6 +368,18 @@ pub trait FormatDoc: EditBehavior + Send + Sync {
             }
         }
         Some(lo.saturating_sub(1))
+    }
+    /// The level of top-level block `t` when it is a heading of its own, outside any container:
+    /// where a section of the outline starts, for folding (issue #291). The default asks
+    /// [`FormatDoc::leaf`]; a format with a block tree answers without building the leaf.
+    fn top_heading_level(&self, t: usize) -> Option<u8> {
+        let span = self.top_span(t)?;
+        let leaf = self.leaf(span.start)?;
+        let own = leaf.containers.is_empty() && leaf.span.start >= span.start;
+        match leaf.kind {
+            LeafKind::Heading { level } if own => Some(level),
+            _ => None,
+        }
     }
     /// Emits the leaves of top-level blocks `tops` with their container chains, in order.
     fn flatten(&self, tops: Range<usize>, sink: &mut dyn FnMut(FlatEvent<'_>));

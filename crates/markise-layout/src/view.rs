@@ -21,6 +21,7 @@ use crate::links::{AllResolved, LinkTargets};
 use crate::model::{DocModel, Item, ItemKind, ModelChange, Segment};
 use crate::text::TextShaper;
 
+mod folding;
 mod native;
 mod paging;
 mod practice;
@@ -565,8 +566,9 @@ impl View {
             .map(|g| g.start)
             .chain(self.model.cross.closed_folds_around(o))
             .collect();
+        let folds = self.reveal_folds(Some(i), Some(o));
         if starts.is_empty() {
-            return false;
+            return folds;
         }
         let cross = &mut Arc::make_mut(&mut self.model).cross;
         for s in starts {
@@ -627,9 +629,14 @@ impl View {
         let i = self.model.item_at_offset(at);
         let closed_head = self.disclosures.groups.get(&i).is_some_and(|g| g.fold && !g.open);
         if !closed_head && self.disclosures.closed_end(i).is_none() {
-            return false;
+            // a folded code block's first item holds what it hides past its first line
+            let opened = self.reveal_folds(None, Some(at));
+            if opened {
+                self.reset_heights();
+            }
+            return opened;
         }
-        let opened = self.reveal_item(i);
+        let opened = self.reveal_item(i) | self.reveal_folds(None, Some(at));
         if opened {
             self.reset_heights();
         }
@@ -994,6 +1001,8 @@ impl View {
         let caret_item = focus.as_ref().map(|(i, _)| *i);
         let opened = caret_item != self.caret_item
             && caret_item.is_some_and(|i| !self.caret_rests_on_closed_head(i) && self.reveal_item(i));
+        // a caret moving on in a folded code block's first item, past its first line
+        let opened = opened | self.caret_source.is_some_and(|at| self.reveal_folds(None, Some(at)));
         self.caret_item = caret_item;
         let focus = focus.filter(|(i, f)| *i < self.len() && !f.is_empty());
         let same = match (&self.focus, &focus) {
@@ -1136,7 +1145,10 @@ impl View {
         }
         let t = &self.theme;
         let (pa, pb) = self.item_pad(i);
-        if let Some(h) = self.site_estimate(i, it).or_else(|| self.section_estimate(i, it)) {
+        if let Some(h) = (self.site_estimate(i, it))
+            .or_else(|| self.section_estimate(i, it))
+            .or_else(|| self.folded_code_estimate(i, it))
+        {
             return h + pa + pb;
         }
         let line = t.line_px();
@@ -1241,6 +1253,9 @@ impl View {
             extra ^= h.finish().rotate_left(13);
         }
         extra ^= (self.disclosures.depth(i) as u64).wrapping_mul(0x71d8_1e65_9a13_451d);
+        if let Some(f) = self.code_fold_of(i) {
+            extra ^= ((f.end - f.start) as u64 ^ (f.keep as u64) << 32).wrapping_mul(0x0f01_d5ec_7104_c0de) | 1 << 60;
+        }
         // code: highlighter generation and whether this item's range is highlighted yet
         let mut code_ident = 0;
         if let Some(ready) = ready {
@@ -1425,6 +1440,7 @@ impl View {
                             .filter(|g| !g.fold)
                             .map(|g| (g.title.as_str(), g.open)),
                         callout_open: self.disclosures.groups.get(&i).filter(|g| g.fold).map(|g| g.open),
+                        code_folded: self.code_fold_lines(i),
                         disclosure_depth: self.disclosures.depth(i),
                         expanded: self.expanded.contains(&i),
                         code_runs: runs.as_deref(),

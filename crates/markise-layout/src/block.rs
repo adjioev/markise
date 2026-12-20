@@ -344,6 +344,9 @@ pub struct LayoutParams<'a> {
     pub disclosure_depth: usize,
     /// A foldable callout's header (its first leaf): whether it is open now.
     pub callout_open: Option<bool>,
+    /// A code block the reader folded (issue #291), on its first item: the lines it hides. Only
+    /// the first line shows, with a note saying how many follow.
+    pub code_folded: Option<usize>,
     /// Collapsible block (front matter) expanded.
     pub expanded: bool,
     /// Highlight runs of a code item (content offsets, see [`crate::highlight`]); `None` =
@@ -2694,14 +2697,19 @@ pub fn layout_item(
                 (Some(runs), Some(c)) => Some(CodeHl { runs, offset: c.offset }),
                 _ => None,
             };
+            // folded: the first line alone, drawn as a whole block
+            let (shown, segment) = match p.code_folded {
+                Some(_) => (first_line(&lines), None),
+                None => (&lines[..], item.segment.as_ref()),
+            };
             y = code_box_hl(
                 &mut out,
                 shaper,
                 t,
                 &t.code_block,
-                &lines,
+                shown,
                 origin,
-                item.segment.as_ref(),
+                segment,
                 text,
                 lang,
                 x,
@@ -2710,6 +2718,9 @@ pub fn layout_item(
                 hl,
                 p.focus.and_then(|f| f.compose.as_ref()),
             );
+            if let Some(hidden) = p.code_folded {
+                y = code_fold_note(&mut out, shaper, t, hidden, x, y, width);
+            }
         }
         ItemKind::Math => {
             // a whole block (not one part of a huge one) is rendered; otherwise, while pending,
@@ -4148,6 +4159,43 @@ fn append_highlighted(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The first line of a code block: its first piece and the pieces continuing it.
+fn first_line(lines: &[Span]) -> &[Span] {
+    let n = lines.windows(2).take_while(|w| w[1].start == w[0].end).count();
+    &lines[..(n + 1).min(lines.len())]
+}
+
+/// Size of the note under a folded code block (points).
+fn code_fold_note_size(t: &Theme) -> f32 {
+    t.font_size * 0.8
+}
+
+/// Height of the note under a folded code block, its gap included.
+pub fn code_fold_note_height(t: &Theme) -> f32 {
+    4.0 + (code_fold_note_size(t) * 1.4).round()
+}
+
+/// The note under a folded code block: how many lines it hides. Returns the y below it.
+fn code_fold_note(
+    out: &mut Out,
+    shaper: &mut dyn TextShaper,
+    t: &Theme,
+    hidden: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> f32 {
+    let size = code_fold_note_size(t);
+    let st = Style::base(size, (size * 1.4).round(), color(t.meta_text));
+    let msg = match hidden {
+        1 => "\u{22ef} 1 more line".to_string(),
+        n => format!("\u{22ef} {n} more lines"),
+    };
+    let g = shaper.shape(&StyledText::single(msg, st.text_style()), wrapped(width));
+    out.text(pos2(x, y + 4.0), g, Vec::new(), FragmentId::label());
+    y + code_fold_note_height(t)
+}
+
 fn code_box_hl(
     out: &mut Out,
     shaper: &mut dyn TextShaper,

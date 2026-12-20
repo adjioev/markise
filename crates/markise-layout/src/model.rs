@@ -335,6 +335,8 @@ pub struct DocModel {
 
 mod cross;
 pub use cross::{CrossBlockIndex, DepGens, DisclosureGroup, DisclosureMarker};
+pub mod folds;
+pub use folds::{FoldKind, ViewFold, ViewFolds};
 mod paged;
 pub use paged::{PAGE_TOPS, PageStats, Paging, PagingCounters, paging_counters};
 pub mod pieces;
@@ -525,6 +527,16 @@ impl DocModel {
             }
         });
         fresh.cross.restore_toggles(doc, &toggles);
+        let keep = |at: usize| {
+            if at < lo {
+                Some(at)
+            } else if at >= hi {
+                Some((at as isize + delta) as usize)
+            } else {
+                None
+            }
+        };
+        fresh.cross.carry_view_folds(doc, &mut self.cross, keep);
         let g = self.cross.gens;
         fresh.cross.gens = DepGens {
             outline: g.outline + 1,
@@ -564,6 +576,14 @@ impl DocModel {
     /// bytes `reparsed.start .. reparsed.end - delta` before the edit, the new ones cover
     /// `reparsed` after it.
     pub fn apply(&mut self, doc: &dyn FormatDoc, e: &EditSummary) -> ModelChange {
+        // a rebuild carries the reader's folds over itself
+        let folds = !e.deps.all && self.cross.follow_view_folds(doc, e);
+        let mut change = self.apply_edit(doc, e);
+        change.disclosures |= folds;
+        change
+    }
+
+    fn apply_edit(&mut self, doc: &dyn FormatDoc, e: &EditSummary) -> ModelChange {
         if self.is_paged() {
             if e.deps.all {
                 return self.rebuild_paged(doc, e);
