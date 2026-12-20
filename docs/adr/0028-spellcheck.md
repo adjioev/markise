@@ -38,11 +38,23 @@ dictionary.
 
 No dictionary is bundled. A document whose language has no dictionary is not checked.
 
-**Threads.** Every backend call happens on one spell thread (`markise-spell`), created lazily;
-the COM apartment of the Windows backend is initialised on that thread. `NSSpellChecker` is used
-from that thread only, never concurrently: AppKit documents no thread affinity for the checking
-calls we use, which other non-UI programs make from background threads. The UI thread never
-waits for the spell thread.
+**Threads.** Every backend call happens on one spell thread (`markise-spell`), created lazily.
+The UI thread never waits for it.
+
+- *macOS.* AppKit's headers mark the spelling and substitutions panels and their accessory views
+  as main-thread only (in the Rust bindings those accessors take a `MainThreadMarker`) and leave
+  the calls we use unmarked: `sharedSpellChecker`, `uniqueSpellDocumentTag`,
+  `availableLanguages`, `checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:`
+  and `guessesForWordRange:inString:language:inSpellDocumentWithTag:`. We read that as: callable
+  off the main thread, not concurrently. They run on the spell thread only, one at a time, and
+  never touch a panel; the smoke test calls them from a background thread. The spell thread has
+  no run loop, so every call runs in its own autorelease pool. Should this ever prove wrong, the
+  backend can move to the main thread behind the same queue (results are asynchronous already).
+- *Windows.* The spell thread joins the multithreaded COM apartment for the backend's lifetime
+  (an apartment guard, dropped after the interfaces, pairs `CoInitializeEx` with
+  `CoUninitialize`); a thread already in a single-threaded apartment (`RPC_E_CHANGED_MODE`) stays
+  there, as the checker is free-threaded and in-process; any other failure falls back to the
+  Hunspell dictionaries.
 
 ### 2. What is checked
 
@@ -84,13 +96,18 @@ session. A word in the user dictionary in small letters also accepts its capital
 ### 3. When and how much is checked
 
 Only the items of the current frame's layout — the viewport plus half a screen above and below
-— are checked, never the whole document. The UI thread, per visible item, hashes the item's
-source text (with the language) into a key and looks the key up in a result cache; on a miss it
-asks the document for the item's prose ranges (one inline parse of that item), copies the item's
-text and posts a job. The spell thread segments the words, consults a word cache (a word is asked
-of the backend once per language), and publishes the item's misspelled ranges; it wakes the UI
-once per batch. Jobs are taken newest first and those beyond the 64 newest are dropped (a fast
-scroll does not queue the whole document). Until an edited item's new result arrives, its
+— are checked, never the whole document. An item is what the view shows: a segment of a huge
+paragraph, code block or table is its own lines or rows (`DocModel::item_shown_span`), so a
+keystroke in a 10 MB paragraph costs a segment, not the paragraph. Once per document revision
+the UI thread asks the document for each visible item's prose ranges (one inline parse of that
+item) and hashes the language, the item's text and its prose ranges into a key — the same text
+turned into code by a fence above (or back) is another key — and looks the key up in a result
+cache; on a miss it copies the item's text and posts a job. Frames without an edit parse and hash
+nothing. The spell thread segments the words, consults a word cache (a word is asked of the
+backend once per language), and publishes the item's misspelled ranges; it wakes the UI at most
+every 30 ms while busy. At most 64 jobs wait: posting one more drops the oldest (a fast scroll
+does not queue the whole document; a dropped item is asked for again while visible), and the
+thread takes the newest first. Until an edited item's new result arrives, its
 previous result is shown, filtered to the words still in place, so squiggles do not blink while
 typing. The word that ends at the caret is not flagged while it is being typed.
 
@@ -109,9 +126,11 @@ re-shape text.
 
 Right click on a flagged word: up to six suggestions (fetched from the spell thread on demand;
 "No suggestions" when there are none), **Add to Dictionary**, **Ignore**, then the usual menu.
-Choosing a suggestion replaces the word as one undo step (rendered view: the editor's text
-insertion over the word; Source Mode: the source pane's insertion). In Source Mode, which had no
-context menu, the menu exists only over a flagged word.
+Choosing a suggestion replaces the word as one undo step of its own (typing after it starts a new
+one; rendered view: the editor's text insertion over the word; Source Mode: the source pane's
+insertion), and only if the word is still at its place: the menu aims at the words of the last
+painted frame, and a right click in a frame that already edited the document aims at nothing.
+In Source Mode, which had no context menu, the menu exists only over a flagged word.
 
 **Setting.** Preferences → Editor → **Check spelling** (settings `editing.spellcheck`, default on).
 Off: nothing is requested, drawn or kept beyond the spell thread's caches.

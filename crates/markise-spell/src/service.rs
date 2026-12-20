@@ -1,16 +1,17 @@
 //! The spell thread and its caches (ADR 0028 §3).
 //!
 //! The UI thread looks results up by a key of its own (a hash of a block's text and language,
-//! [`Speller::lookup`]) and posts a job on a miss ([`Speller::request`]); it never waits. The
-//! thread takes jobs newest first, drops all but the newest [`MAX_JOBS`] of a batch (a fast
-//! scroll does not queue the whole document), asks the backend once per word and language,
+//! [`Speller::lookup`]) and posts a job on a miss ([`Speller::request`]); it never waits. Jobs
+//! wait in a queue of at most [`MAX_JOBS`]: posting another drops the oldest (a fast scroll
+//! does not queue the whole document; a dropped block is asked for again if still visible).
+//! The thread takes jobs newest first, asks the backend once per word and language,
 //! publishes each block's misspelled words and wakes the UI.
 //!
 //! Words the user added to the dictionary ([`Speller::add_to_dictionary`], kept in a text
 //! file, one word per line) or ignored for the session ([`Speller::ignore`]) are taken out of
 //! every published result at once and of every later one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Results kept before the cache starts over.
 const MAX_RESULTS: usize = 4096;
-/// Jobs of one batch checked; older ones are dropped (and asked again if still visible).
+/// Jobs waiting at most; posting one more drops the oldest (asked again if still visible).
 const MAX_JOBS: usize = 64;
 /// Words remembered per language before that cache starts over.
 const MAX_WORDS: usize = 100_000;
@@ -65,7 +66,8 @@ struct Job {
 }
 
 enum Msg {
-    Check(Job),
+    /// Jobs are waiting in [`Shared::queue`].
+    Jobs,
     Suggest(String, String),
     Add(String),
 }
@@ -73,7 +75,12 @@ enum Msg {
 #[derive(Default)]
 struct Shared {
     results: HashMap<u64, Misses>,
+    /// Keys queued or being checked.
     pending: HashSet<u64>,
+    /// Jobs waiting, oldest first (at most [`MAX_JOBS`]).
+    queue: VecDeque<Job>,
+    /// A [`Msg::Jobs`] is on its way to the thread.
+    signalled: bool,
     suggestions: HashMap<(String, String), Vec<String>>,
     asked: HashSet<(String, String)>,
     /// User dictionary and ignored words.
@@ -92,6 +99,24 @@ impl Shared {
         }
         self.results.insert(key, kept.into());
         self.pending.remove(&key);
+    }
+
+    /// Queues `job`, dropping the oldest waiting one when full; `true` when the thread needs a
+    /// signal.
+    fn enqueue(&mut self, job: Job) -> bool {
+        if self.queue.len() >= MAX_JOBS
+            && let Some(old) = self.queue.pop_front()
+        {
+            self.pending.remove(&old.key);
+        }
+        self.pending.insert(job.key);
+        self.queue.push_back(job);
+        !std::mem::replace(&mut self.signalled, true)
+    }
+
+    /// The newest waiting job.
+    fn next_job(&mut self) -> Option<Job> {
+        self.queue.pop_back()
     }
 
     /// Takes `word` out of every published result.
@@ -151,11 +176,8 @@ impl Speller {
     /// Asks for the misspelled words of `text` within `prose` in language `lang` (a tag; empty:
     /// the system language), published under `key`. Nothing happens when `key` is known.
     pub fn request(&self, key: u64, lang: &str, text: String, prose: Vec<Range<usize>>) {
-        {
-            let mut s = self.shared();
-            if s.results.contains_key(&key) || !s.pending.insert(key) {
-                return;
-            }
+        if self.tx.is_none() {
+            return;
         }
         let job = Job {
             key,
@@ -163,9 +185,24 @@ impl Speller {
             text,
             prose,
         };
-        if !self.send(Msg::Check(job)) {
-            self.shared().pending.remove(&key);
+        let signal = {
+            let mut s = self.shared();
+            if s.results.contains_key(&key) || s.pending.contains(&key) {
+                return;
+            }
+            s.enqueue(job)
+        };
+        if signal && !self.send(Msg::Jobs) {
+            let mut s = self.shared();
+            s.queue.clear();
+            s.pending.clear();
         }
+    }
+
+    /// Keys queued or being checked (tests).
+    #[cfg(test)]
+    fn outstanding(&self) -> usize {
+        self.shared().pending.len()
     }
 
     /// Corrections for `word` in `lang`, once the spell thread has them (asked on first call).
@@ -280,45 +317,37 @@ fn run(rx: &Receiver<Msg>, shared: &Mutex<Shared>, factory: &BackendFactory, wak
         langs: HashMap::new(),
         known: HashMap::new(),
     };
-    while let Ok(first) = rx.recv() {
-        let mut checks = Vec::new();
-        for m in std::iter::once(first).chain(rx.try_iter()) {
-            match m {
-                Msg::Check(j) => checks.push(j),
-                Msg::Add(word) => add_user_word(user, &word),
-                Msg::Suggest(tag, word) => {
-                    let v = w.suggest(&tag, &word);
-                    store_suggestions(shared, tag, word, v);
-                    wake();
-                }
+    while let Ok(m) = rx.recv() {
+        match m {
+            Msg::Jobs => check_queue(&mut w, shared, wake),
+            Msg::Add(word) => add_user_word(user, &word),
+            Msg::Suggest(tag, word) => {
+                let v = w.suggest(&tag, &word);
+                store_suggestions(shared, tag, word, v);
+                wake();
             }
         }
-        check_batch(&mut w, checks, shared, wake);
     }
 }
 
-/// Checks the newest [`MAX_JOBS`] jobs, newest first; forgets the rest.
-fn check_batch(w: &mut Worker, mut jobs: Vec<Job>, shared: &Mutex<Shared>, wake: &Wake) {
-    if jobs.is_empty() {
-        return;
-    }
-    jobs.reverse();
-    if jobs.len() > MAX_JOBS {
-        let mut s = lock(shared);
-        for j in jobs.drain(MAX_JOBS..) {
-            s.pending.remove(&j.key);
-        }
-    }
+/// Checks the waiting jobs, newest first, until the queue is empty.
+fn check_queue(w: &mut Worker, shared: &Mutex<Shared>, wake: &Wake) {
+    lock(shared).signalled = false;
     let mut woke = Instant::now();
-    for j in &jobs {
-        let misses = w.check(j);
+    let mut any = false;
+    loop {
+        let Some(j) = lock(shared).next_job() else { break };
+        let misses = w.check(&j);
         lock(shared).publish(j.key, misses);
+        any = true;
         if woke.elapsed() >= WAKE_EVERY {
             wake();
             woke = Instant::now();
         }
     }
-    wake();
+    if any {
+        wake();
+    }
 }
 
 fn store_suggestions(shared: &Mutex<Shared>, tag: String, word: String, v: Vec<String>) {
@@ -354,8 +383,10 @@ fn add_user_word(p: Option<&Path>, word: &str) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    // a hand-edited file may end without a line break: never glue the word to its last line
+    let sep = std::fs::read(p).is_ok_and(|b| !b.is_empty() && !b.ends_with(b"\n"));
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{word}");
+        let _ = writeln!(f, "{}{word}", if sep { "\n" } else { "" });
     }
 }
 
@@ -446,6 +477,51 @@ mod tests {
             1,
             "no language: the system's, else English (the list)"
         );
+    }
+
+    /// A backend that takes a while per word (a busy spell thread).
+    struct Slow;
+
+    impl Backend for Slow {
+        fn resolve(&mut self, _tag: &str) -> Option<String> {
+            Some("en".into())
+        }
+        fn check(&mut self, _lang: &str, _word: &str) -> bool {
+            std::thread::sleep(Duration::from_millis(2));
+            false
+        }
+        fn suggest(&mut self, _lang: &str, _word: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn outstanding_jobs_are_bounded_when_posted() {
+        let s = Speller::spawn(Arc::new(|| Box::new(Slow)), Arc::new(|| {}), None);
+        for k in 0..300u64 {
+            s.request(k, "en", "wrld".into(), vec![0..4]);
+            assert!(
+                s.outstanding() <= MAX_JOBS + 1,
+                "{} outstanding after {k}",
+                s.outstanding()
+            );
+        }
+        assert_eq!(ready(&s, 299).len(), 1, "the newest is checked");
+        assert!(
+            matches!(s.lookup(0), Lookup::Unknown),
+            "the oldest was dropped and can be asked again"
+        );
+    }
+
+    #[test]
+    fn a_word_is_added_on_its_own_line_after_a_hand_edited_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dictionary.txt");
+        std::fs::write(&file, "alpha").unwrap();
+        add_user_word(Some(&file), "beta");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "alpha\nbeta\n");
+        add_user_word(Some(&file), "beta");
+        assert_eq!(read_user_dictionary(&file), ["alpha", "beta"], "no duplicate");
     }
 
     #[test]

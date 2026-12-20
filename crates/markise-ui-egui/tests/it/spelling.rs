@@ -20,6 +20,10 @@ type H = Harness<'static, MarkiseApp>;
 const WORDS: &[&str] = &["hello", "world", "here", "and", "some", "text"];
 
 fn open(name: &str, text: &str, list: WordList) -> H {
+    open_sized(name, text, list, 700.0)
+}
+
+fn open_sized(name: &str, text: &str, list: WordList, height: f32) -> H {
     let d = std::env::temp_dir().join(format!("markise-spell-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -31,7 +35,7 @@ fn open(name: &str, text: &str, list: WordList) -> H {
         ..common::no_watch()
     });
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1000.0, 700.0))
+        .with_size(egui::vec2(1000.0, height))
         .allow_missing_glyphs()
         .build_ui_state(|ui, app: &mut MarkiseApp| app.ui(ui), app);
     common::wait_until(&mut h, "load", |a| a.model().is_some() && !a.is_loading());
@@ -125,6 +129,9 @@ fn a_suggestion_replaces_the_word_as_one_undo_step() {
     h.run_steps(3);
     assert_eq!(text(&h), "Hello world here\n");
     flagged(&mut h, false, 0);
+    // typing right after the correction is a step of its own
+    typ(&mut h, "s");
+    assert_eq!(text(&h), "Hello worlds here\n");
     let z = Modifiers {
         command: true,
         mac_cmd: cfg!(target_os = "macos"),
@@ -133,7 +140,10 @@ fn a_suggestion_replaces_the_word_as_one_undo_step() {
     };
     h.key_press_modifiers(z, Key::Z);
     h.run_steps(3);
-    assert_eq!(text(&h), "Hello wrold here\n", "one undo brings the word back");
+    assert_eq!(text(&h), "Hello world here\n", "undo takes back the typing only");
+    h.key_press_modifiers(z, Key::Z);
+    h.run_steps(3);
+    assert_eq!(text(&h), "Hello wrold here\n", "one more undo brings the word back");
 }
 
 #[test]
@@ -190,4 +200,41 @@ fn switching_spelling_off_removes_the_squiggles() {
     h.run_steps(2);
     let (f, boxes) = h.state().flagged_words(false);
     assert!(f.is_empty() && boxes.is_empty());
+}
+
+/// A segment of a long paragraph flags only the words of its own lines: no word twice, none
+/// outside the visible segments' text.
+#[test]
+fn segments_of_a_long_paragraph_flag_their_own_words_once() {
+    let src: String = (0..300).map(|i| format!("hello wrld{}\n", "z".repeat(i % 3))).collect();
+    let mut h = open("segments", &src, english());
+    common::wait_until(&mut h, "spelling results", |a| !a.flagged_words(false).0.is_empty());
+    common::settle(&mut h);
+    let (f, _) = h.state().flagged_words(false);
+    let mut ranges: Vec<_> = f.iter().map(|f| f.range.clone()).collect();
+    let n = ranges.len();
+    ranges.sort_by_key(|r| r.start);
+    ranges.dedup();
+    assert_eq!(ranges.len(), n, "a word flagged by several segments");
+    assert!(n < 200, "only the visible segments' words: {n}");
+}
+
+/// The same text turned into code by a fence above (no line added: the same source chunks)
+/// loses its flags; the cached result of the prose is not reused.
+#[test]
+fn text_turned_into_code_by_a_fence_above_is_not_flagged() {
+    let mut src = "hello\n".repeat(80);
+    src.push_str("wrld here\n");
+    src.push_str(&"hello\n".repeat(10));
+    let mut h = open_sized("fence", &src, english(), 2400.0);
+    h.state_mut().set_view_mode(ViewMode::Source);
+    h.run_steps(2);
+    let (f, _) = flagged(&mut h, true, 1);
+    assert_eq!(words(&f), ["wrld"]);
+    // line 10 `hello` becomes an opening fence of the same length
+    let at = 10 * "hello\n".len();
+    let patches = markise_doc::PatchSet::single(at..at + 5, "```xx");
+    let v = h.state_mut().viewer().unwrap();
+    v.ed.edit(|s| s.apply_external(&patches, "Edit", false)).unwrap();
+    flagged(&mut h, true, 0);
 }

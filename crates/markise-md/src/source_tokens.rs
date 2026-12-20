@@ -232,13 +232,68 @@ impl Painter<'_> {
             && b.lines
                 .windows(2)
                 .all(|w| &self.text[origin + w[0].end..origin + w[1].start] == "\n");
+        let gaps: Vec<(usize, usize)> = b
+            .lines
+            .windows(2)
+            .map(|w| (origin + w[0].end, origin + w[1].start))
+            .collect();
         if contiguous {
             self.line_inlines(s, e, base);
+        } else if small && gaps.iter().all(|&(a, z)| self.text[a..z].is_ascii()) {
+            self.prefixed_inlines(s, e, &gaps, &b.lines, origin, base);
         } else {
             for k in overlapping(&b.lines, origin, &self.range.clone()) {
                 let l = b.lines[k];
                 self.line_inlines(origin + l.start, origin + l.end, base);
             }
+        }
+    }
+
+    /// Inline content of a leaf whose lines are separated by container prefixes (`> `, list
+    /// indentation): parsed in one piece, as the renderer reads it, with the prefixes blanked
+    /// so offsets stay 1:1 (a code span or emphasis may run across lines); the prefixes keep
+    /// the classes they had.
+    fn prefixed_inlines(
+        &mut self,
+        s: usize,
+        e: usize,
+        gaps: &[(usize, usize)],
+        lines: &[Span],
+        origin: usize,
+        base: Option<SourceTok>,
+    ) {
+        if !self.touches(s, e) {
+            return;
+        }
+        if let Some(t) = base {
+            for l in lines {
+                self.under(origin + l.start, origin + l.end, t);
+            }
+        }
+        let mut src = self.text.as_bytes()[s..e].to_vec();
+        for &(a, z) in gaps {
+            for c in &mut src[a - s..z - s] {
+                if !matches!(*c, b'\n' | b'\r') {
+                    *c = b' ';
+                }
+            }
+        }
+        let kept: Vec<(usize, usize, Vec<u8>)> = gaps
+            .iter()
+            .map(|&(a, z)| {
+                let (x, y) = self.clip(a, z);
+                (x, y, self.cls[x..y].to_vec())
+            })
+            .collect();
+        // only ASCII bytes were replaced by ASCII spaces: still UTF-8
+        let src = String::from_utf8(src).unwrap_or_default();
+        let ctx = self.doc.ref_context().clone();
+        let nodes = parse_inlines(&src, self.doc.options(), &ctx.inline);
+        for n in &nodes {
+            self.inline(n, s, SourceTok::Plain);
+        }
+        for (x, y, cls) in kept {
+            self.cls[x..y].copy_from_slice(&cls);
         }
     }
 
@@ -610,5 +665,19 @@ mod tests {
         assert!(p.contains("refx"), "link text of a reference link is prose: {p:?}");
         assert!(!p.contains("nte"), "{p:?}");
         assert_eq!(p.matches("refx").count(), 1, "the definition's label is not: {p:?}");
+    }
+
+    /// A code span running over the lines of a quote or a list item is code, not prose (the
+    /// lines are read in one piece, as the renderer does); the `>` markers stay markers.
+    #[test]
+    fn code_across_container_lines_is_not_prose() {
+        for src in ["> Text `mispeled\n> wrd` after\n", "- Text `mispeled\n  wrd` after\n"] {
+            let p = prose(src).concat();
+            assert!(p.contains("Text") && p.contains("after"), "{src:?}: {p:?}");
+            assert!(!p.contains("mispeled") && !p.contains("wrd"), "{src:?}: {p:?}");
+        }
+        let t = toks("> a `b\n> c` d\n");
+        assert!(has(&t, ">", SourceTok::Marker), "{t:?}");
+        assert!(t.iter().any(|(s, k)| s.contains('c') && *k == SourceTok::Code), "{t:?}");
     }
 }

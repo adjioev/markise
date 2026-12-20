@@ -174,6 +174,11 @@ fn keystroke(i: usize) -> (&'static str, Vec<Event>) {
 /// NFR-4: keystroke → frame (input, edit, layout, paint, tessellation) in the middle of the
 /// 10 MB document, p99 < 16 ms; per kind and overall.
 fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
+    type_n(ctx, app, label, 1000);
+}
+
+/// [`type_10mb`] with `n` keystrokes.
+fn type_n(ctx: &Context, app: &mut MarkiseApp, label: &str, n: usize) {
     let at = {
         let v = app.viewer().unwrap();
         let text = v.ed.session.text();
@@ -201,7 +206,7 @@ fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
     let len0 = app.viewer().unwrap().ed.session.text().len();
     let mut kinds: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
     let mut all = Vec::new();
-    for i in 0..1000 {
+    for i in 0..n {
         let (kind, events) = keystroke(i);
         let (t, _) = frame(ctx, app, events);
         let ms = t.as_secs_f64() * 1e3;
@@ -209,7 +214,7 @@ fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
         all.push(ms);
     }
     let grew = app.viewer().unwrap().ed.session.text().len() as isize - len0 as isize;
-    println!("typing in the middle of the 10 MB document{label}, 1000 keystroke frames (document Δ{grew} B):");
+    println!("typing in the middle of the 10 MB document{label}, {n} keystroke frames (document Δ{grew} B):");
     for (kind, mut v) in kinds {
         let n = v.len();
         let (p50, p99, max) = (pct(&mut v, 0.5), pct(&mut v, 0.99), pct(&mut v, 1.0));
@@ -238,6 +243,7 @@ fn main() {
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
     if std::env::args().any(|a| a == "spelling") {
         type_with_spelling(&ten);
+        type_with_spelling(&one_paragraph());
         return;
     }
 
@@ -385,6 +391,32 @@ fn main() {
     wheel_with_accesskit(&ctx, &mut app);
     drop(app);
     type_with_spelling(&ten);
+    type_with_spelling(&one_paragraph());
+}
+
+/// A 10 MB document that is one paragraph (soft line breaks only; ADR 0028: spelling works
+/// on the paragraph's visible segments, not on the whole paragraph).
+fn one_paragraph() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benches/corpus");
+    let p = dir.join("10mb-one-paragraph.md");
+    if !p.exists() {
+        std::fs::create_dir_all(&dir).unwrap();
+        let words = [
+            "quick", "brown", "fox", "jumps", "ovr", "lazy", "dog", "and", "teh", "end",
+        ];
+        let mut s = String::with_capacity(10 << 20);
+        let mut i = 0usize;
+        while s.len() < 10 << 20 {
+            for k in 0..12 {
+                s.push_str(words[(i * 7 + k * 3) % words.len()]);
+                s.push(' ');
+            }
+            s.push_str("line\n");
+            i += 1;
+        }
+        std::fs::write(&p, s).unwrap();
+    }
+    p
 }
 
 /// ADR 0028: typing with spelling off and on (the system's checker), each on a freshly opened
@@ -396,12 +428,11 @@ fn type_with_spelling(ten: &Path) {
             ..bench_options()
         };
         let (ctx, mut app, _) = open_with(ten, opts);
-        let label = if on {
-            " (fresh, spelling on)"
-        } else {
-            " (fresh, spelling off)"
-        };
-        type_10mb(&ctx, &mut app, label);
+        let name = ten.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        let label = format!(" ({name}, fresh, spelling {})", if on { "on" } else { "off" });
+        // typing in one 10 MB paragraph is slow without spelling too: fewer keystrokes there
+        let n = if name.contains("one-paragraph") { 100 } else { 1000 };
+        type_n(&ctx, &mut app, &label, n);
         for _ in 0..20 {
             frame(&ctx, &mut app, vec![]);
             std::thread::sleep(Duration::from_millis(10));

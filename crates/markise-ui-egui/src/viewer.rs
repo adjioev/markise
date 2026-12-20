@@ -2031,7 +2031,8 @@ impl DocViewer {
         let lang = doc.language().unwrap_or_default();
         let mut flagged = Vec::new();
         for v in visible {
-            let span = model.item_span(v.idx);
+            // a segment of a huge block: only its own lines or rows
+            let span = model.item_shown_span(v.idx);
             let text = self.ed.session.text();
             for f in self.spelling.item(doc, text, v.idx, span.start..span.end, &lang, caret) {
                 flagged.push((v.idx, v.y, f.range));
@@ -2063,14 +2064,20 @@ impl DocViewer {
         images: &TextureStore,
         vh: f32,
     ) -> bool {
+        if !crate::spelling::still_there(self.ed.session.text(), f) {
+            return false;
+        }
         let sel = Selection::single(DocPos::new(f.range.start), DocPos::new(f.range.end));
         self.ed.set_selection(sel);
         self.ed.session.close_typing();
         // the menu took the keyboard: give it back to the document
         self.request_refocus();
-        with_shaper(parley, |sh| {
+        let ok = with_shaper(parley, |sh| {
             self.exec("edit.insertText", &Params::text("text", with), sh, images, vh)
-        })
+        });
+        // the correction is its own undo step: typing after it starts a new one
+        self.ed.session.close_typing();
+        ok
     }
 
     /// The spelling part of the right-click menu, if the click was on a flagged word.

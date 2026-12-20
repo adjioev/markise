@@ -426,7 +426,10 @@ impl SourceEditor {
             viewer.source_spelling.aim(rev, pos.map(|p| p.offset));
             resp.request_focus();
         }
-        if editable && let Some((f, with)) = spelling_menu(&resp, viewer) {
+        if editable
+            && let Some((f, with)) = spelling_menu(&resp, viewer)
+            && crate::spelling::still_there(viewer.ed.session.text(), &f)
+        {
             viewer
                 .ed
                 .source_set_selection(Selection::range(f.range.start, f.range.end));

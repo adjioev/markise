@@ -3,9 +3,11 @@
 
 use std::collections::HashMap;
 
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Globalization::{ISpellChecker, ISpellCheckerFactory, SpellCheckerFactory};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IEnumString,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    IEnumString,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -14,22 +16,55 @@ use crate::backend::Backend;
 /// The most suggestions kept.
 const MAX_SUGGESTIONS: usize = 6;
 
+/// This thread's membership of a COM apartment, ended when dropped (after the interfaces:
+/// it is the last field of [`WinSpell`]).
+struct Apartment {
+    /// `CoInitializeEx` succeeded (`S_OK` or `S_FALSE`): pair it with `CoUninitialize`.
+    joined: bool,
+}
+
+impl Apartment {
+    /// Joins the multithreaded apartment; a thread already in a single-threaded one
+    /// (`RPC_E_CHANGED_MODE`) stays there (the checker is free-threaded and in-process, so it
+    /// works from either); any other failure means no COM.
+    fn join() -> Option<Self> {
+        // SAFETY: COM initialisation of the calling thread, undone in `Drop` when it succeeded.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Some(Apartment { joined: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Some(Apartment { joined: false })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        if self.joined {
+            // SAFETY: pairs the successful `CoInitializeEx` of `join` on this thread; every
+            // interface of the owning `WinSpell` was released before (field order).
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 pub struct WinSpell {
     factory: ISpellCheckerFactory,
     languages: Vec<String>,
     checkers: HashMap<String, ISpellChecker>,
+    /// Last: dropped after the interfaces above.
+    _com: Apartment,
 }
 
 impl WinSpell {
-    /// `None` when the spell checking API is unavailable.
+    /// `None` when COM or the spell checking API is unavailable.
     pub fn new() -> Option<Self> {
-        // SAFETY: plain COM initialisation and instantiation on the calling (spell) thread; an
-        // apartment already initialised is fine (S_FALSE / RPC_E_CHANGED_MODE are not fatal
-        // for an in-process free-threaded server).
-        let factory: ISpellCheckerFactory = unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok()?
-        };
+        let com = Apartment::join()?;
+        // SAFETY: instantiation on a thread in a COM apartment (`com`).
+        let factory: ISpellCheckerFactory =
+            unsafe { CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
         // SAFETY: a valid factory.
         let languages = unsafe { factory.SupportedLanguages() }
             .map(|e| strings(&e))
@@ -38,6 +73,7 @@ impl WinSpell {
             factory,
             languages,
             checkers: HashMap::new(),
+            _com: com,
         })
     }
 

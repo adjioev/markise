@@ -1,6 +1,15 @@
 //! `NSSpellChecker` (ADR 0028 §1): the system's dictionaries, used from the spell thread only.
+//!
+//! Thread: AppKit's headers mark the spelling and substitutions panels (and their accessory
+//! views) main-thread only and leave the checking calls used here (`checkSpellingOfString…`,
+//! `guessesForWordRange…`, `availableLanguages`, `uniqueSpellDocumentTag`) unmarked; the
+//! bindings follow those annotations (the panel accessors take a `MainThreadMarker`, these do
+//! not). They are called from one thread, never concurrently, and never touch a panel.
+//!
+//! The spell thread is long-lived and has no run loop: every call runs in its own
+//! autorelease pool, so objects AppKit autoreleases are freed right away.
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::NSSpellChecker;
 use objc2_foundation::{NSInteger, NSRange, NSString};
 
@@ -18,17 +27,18 @@ pub struct MacSpell {
 
 impl MacSpell {
     pub fn new() -> Self {
-        MacSpell {
+        autoreleasepool(|_| MacSpell {
             checker: NSSpellChecker::sharedSpellChecker(),
             tag: NSSpellChecker::uniqueSpellDocumentTag(),
             languages: None,
-        }
+        })
     }
 
     fn languages(&mut self) -> &[String] {
         let checker = &self.checker;
-        self.languages
-            .get_or_insert_with(|| checker.availableLanguages().iter().map(|s| s.to_string()).collect())
+        self.languages.get_or_insert_with(|| {
+            autoreleasepool(|_| checker.availableLanguages().iter().map(|s| s.to_string()).collect())
+        })
     }
 }
 
@@ -38,6 +48,16 @@ impl Backend for MacSpell {
     }
 
     fn check(&mut self, lang: &str, word: &str) -> bool {
+        autoreleasepool(|_| self.check_now(lang, word))
+    }
+
+    fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
+        autoreleasepool(|_| self.suggest_now(lang, word))
+    }
+}
+
+impl MacSpell {
+    fn check_now(&self, lang: &str, word: &str) -> bool {
         let s = NSString::from_str(word);
         let l = NSString::from_str(lang);
         // SAFETY: `word_count` may be null (documented); the strings outlive the call.
@@ -55,7 +75,7 @@ impl Backend for MacSpell {
         r.length == 0
     }
 
-    fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
+    fn suggest_now(&self, lang: &str, word: &str) -> Vec<String> {
         let s = NSString::from_str(word);
         let l = NSString::from_str(lang);
         let range = NSRange::new(0, s.length());

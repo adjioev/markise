@@ -49,9 +49,10 @@ fn next_to_at(text: &str, range: &Range<usize>) -> bool {
     before == Some('@') || after == Some('@')
 }
 
-/// Capitals only (`HTML`, `NASA`).
+/// Capitals only (`HTML`, `NASA`). A word of a script without letter case (Arabic, Hebrew,
+/// Devanagari, Hangul…) has no capitals and is no acronym.
 fn is_acronym(w: &str) -> bool {
-    !w.chars().any(char::is_lowercase)
+    w.chars().any(char::is_uppercase) && !w.chars().any(char::is_lowercase)
 }
 
 /// A capital after a small letter (`iPhone`, `camelCase`).
@@ -96,6 +97,14 @@ mod tests {
     fn other_scripts_are_skipped() {
         assert_eq!(found("hello привет γεια", Script::Latin), ["hello"]);
         assert_eq!(found("hello привет", Script::Cyrillic), ["привет"]);
+    }
+
+    #[test]
+    fn words_of_caseless_scripts_are_checked() {
+        assert_eq!(found("مرحبا NASA", Script::Arabic), ["مرحبا"]);
+        assert_eq!(found("שלום", Script::Hebrew), ["שלום"]);
+        assert_eq!(found("नमस्ते", Script::Devanagari), ["नमस्ते"]);
+        assert_eq!(found("안녕하세요", Script::Hangul), ["안녕하세요"]);
     }
 
     #[test]

@@ -38,6 +38,9 @@ pub enum Choice {
     Ignore,
 }
 
+/// An item's cache key and its prose ranges (relative), kept until they are posted.
+type ItemKey = (u64, Option<Vec<Range<usize>>>);
+
 /// The spelling state of one view.
 #[derive(Default)]
 pub struct Spelling {
@@ -46,10 +49,11 @@ pub struct Spelling {
     last: HashMap<usize, Misses>,
     /// Words flagged in the last frame.
     shown: Vec<Flagged>,
-    /// Keys of the items' texts at revision `keys_rev` (by span), so frames without an edit
-    /// hash nothing.
-    keys: HashMap<(usize, usize), u64>,
-    keys_rev: u64,
+    /// Per item span at revision `rev`: its key (language, text and prose ranges) and the
+    /// prose ranges until they are posted, so frames without an edit parse and hash nothing.
+    keys: HashMap<(usize, usize), ItemKey>,
+    /// The document revision of the current frame (and of `shown`).
+    rev: u64,
     /// Screen boxes of the squiggles painted in the last frame (tests, accessibility).
     painted: Vec<egui::Rect>,
     /// The flagged word of the open right-click menu and the document revision it is of.
@@ -95,9 +99,9 @@ impl Spelling {
     pub fn begin_frame(&mut self, rev: u64) {
         self.shown.clear();
         self.painted.clear();
-        if rev != self.keys_rev || self.keys.len() > MAX_LAST {
+        if rev != self.rev || self.keys.len() > MAX_LAST {
             self.keys.clear();
-            self.keys_rev = rev;
+            self.rev = rev;
         }
         if self.last.len() > MAX_LAST {
             self.last.clear();
@@ -144,17 +148,21 @@ impl Spelling {
         lang: &str,
     ) -> Option<Misses> {
         let sp = self.speller.as_ref()?;
-        let key = *self
-            .keys
-            .entry((span.start, span.len()))
-            .or_insert_with(|| key_of(lang, slice));
+        let entry = self.keys.entry((span.start, span.len())).or_insert_with(|| {
+            let prose = prose_of(doc, span);
+            (key_of(lang, slice, &prose), Some(prose))
+        });
+        let key = entry.0;
         match sp.lookup(key) {
             Lookup::Ready(m) => {
                 self.last.insert(idx, m.clone());
                 return Some(m);
             }
             Lookup::Pending => {}
-            Lookup::Unknown => sp.request(key, lang, slice.to_string(), prose_of(doc, span)),
+            Lookup::Unknown => {
+                let prose = entry.1.take().unwrap_or_else(|| prose_of(doc, span));
+                sp.request(key, lang, slice.to_string(), prose);
+            }
         }
         self.last.get(&idx).cloned()
     }
@@ -167,9 +175,14 @@ impl Spelling {
             .cloned()
     }
 
-    /// Remembers the word a right click at `offset` of revision `rev` was on (or none).
+    /// Remembers the word a right click at `offset` of revision `rev` was on (or none). The
+    /// flagged words are those of the last painted frame: when the document changed since (an
+    /// edit earlier in this frame), their offsets are stale and nothing is aimed at.
     pub fn aim(&mut self, rev: u64, offset: Option<usize>) {
-        self.target = offset.and_then(|o| self.at(o)).map(|f| (rev, f));
+        self.target = offset
+            .filter(|_| rev == self.rev)
+            .and_then(|o| self.at(o))
+            .map(|f| (rev, f));
     }
 
     /// The word of the open menu, while the document is still at revision `rev`.
@@ -180,9 +193,15 @@ impl Spelling {
     }
 }
 
-/// The cache key of an item's text in a language.
-fn key_of(lang: &str, slice: &str) -> u64 {
-    ahash::RandomState::with_seeds(0x5e11, 0xc4ec, 0x0028, 0x0287).hash_one((lang, slice))
+/// The cache key of an item's text and prose ranges in a language: the same text becomes
+/// another key when its context turns it into code or back (an opening fence above).
+fn key_of(lang: &str, slice: &str, prose: &[Range<usize>]) -> u64 {
+    ahash::RandomState::with_seeds(0x5e11, 0xc4ec, 0x0028, 0x0287).hash_one((lang, slice, prose))
+}
+
+/// Whether the flagged word is still at its place in `text` (a correction applies only then).
+pub fn still_there(text: &str, f: &Flagged) -> bool {
+    text.get(f.range.clone()) == Some(f.word.as_str())
 }
 
 /// The prose ranges of `span`, relative to its start.
@@ -251,4 +270,45 @@ pub fn apply_word_choice(sp: &Speller, word: &str, c: &Choice) -> bool {
         Choice::Replace(_) => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flagged(range: Range<usize>, word: &str) -> Flagged {
+        Flagged {
+            range,
+            word: word.to_string(),
+        }
+    }
+
+    fn spelling() -> Spelling {
+        let list = WordList::new("en", &["hello"]);
+        let mut s = Spelling::default();
+        s.set_speller(Some(Speller::spawn(list.factory(), std::sync::Arc::new(|| {}), None)));
+        s
+    }
+
+    /// Offsets flagged by the last painted frame are stale once the document changed: a right
+    /// click after an edit in the same frame aims at nothing.
+    #[test]
+    fn a_right_click_after_an_edit_aims_at_nothing() {
+        let mut s = spelling();
+        s.begin_frame(7);
+        s.shown.push(flagged(6..10, "wrld"));
+        s.aim(8, Some(7));
+        assert!(s.target(8).is_none());
+        s.aim(7, Some(7));
+        assert_eq!(s.target(7).map(|t| t.1), Some(flagged(6..10, "wrld")));
+        assert!(s.target(8).is_none(), "an edit since the click drops the menu's word");
+    }
+
+    #[test]
+    fn a_correction_needs_the_word_still_in_place() {
+        let f = flagged(6..10, "wrld");
+        assert!(still_there("Hello wrld", &f));
+        assert!(!still_there("Hello word", &f));
+        assert!(!still_there("Hi", &f));
+    }
 }
