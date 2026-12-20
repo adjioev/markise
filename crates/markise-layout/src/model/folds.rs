@@ -16,7 +16,7 @@
 
 use std::ops::Range;
 
-use markise_doc::{EditSummary, FormatDoc, LeafKind};
+use markise_doc::{EditSummary, FormatDoc, LeafKind, LeafOutline};
 
 /// What a fold folds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,7 +302,7 @@ fn refresh(doc: &dyn FormatDoc, f: &ViewFold, e: &EditSummary) -> Option<ViewFol
             let within_head = e.new_top.len() == 1 && e.replaced_top.len() == 1 && e.reparsed.start >= f.start;
             let t = doc.top_at(f.start)?;
             if within_head && doc.top_heading_level(t) == Some(f.level) && e.reparsed.end <= f.start + f.keep {
-                let leaf = doc.leaf(f.start)?;
+                let leaf = doc.leaf_outline(f.start)?;
                 return (leaf.span.start == f.start).then(|| ViewFold {
                     keep: leaf.span.end - f.start,
                     ..*f
@@ -335,7 +335,7 @@ fn section_end(doc: &dyn FormatDoc, t: usize, level: u8) -> usize {
 pub fn section_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
     let t = doc.top_at(start)?;
     let level = own_heading(doc, t)?;
-    let leaf = doc.leaf(start)?;
+    let leaf = doc.leaf_outline(start)?;
     if leaf.span.start != start {
         return None;
     }
@@ -353,18 +353,24 @@ pub fn section_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
 /// The fold of the code block starting at `start`: shown down to its first line. `None` when
 /// there is none, or it has a line or less.
 pub fn code_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
-    let leaf = doc.leaf(start)?;
-    if leaf.span.start != start || !matches!(leaf.kind, LeafKind::CodeBlock { .. }) || leaf.lines.len() < 2 {
+    let leaf = doc.leaf_outline(start)?;
+    if leaf.span.start != start || !folds_as_code(&leaf) {
         return None;
     }
     Some(ViewFold {
         kind: FoldKind::Code,
         start,
-        keep: leaf.lines[0].end - start,
+        keep: leaf.first_line?.end - start,
         end: leaf.span.end,
         level: 0,
         to_end: false,
     })
+}
+
+/// Whether a leaf folds as code: a code block of more than one line that shows as code, not as
+/// math or a diagram (the rendered view's rule, [`super::item_kind`]), so both views agree.
+pub fn folds_as_code(leaf: &LeafOutline) -> bool {
+    leaf.line_count >= 2 && matches!(super::item_kind(&leaf.kind), super::ItemKind::Code { .. })
 }
 
 /// What a fold starting on the source line `line` would fold (the Source mode's gutter): a
@@ -372,7 +378,7 @@ pub fn code_fold(doc: &dyn FormatDoc, start: usize) -> Option<ViewFold> {
 /// where the leaf read for it ends: no other fold starts on a line before that, so a caller going
 /// down the lines skips them without reading the leaf again.
 pub fn fold_on_line(doc: &dyn FormatDoc, line: Range<usize>) -> (Option<(usize, FoldKind)>, usize) {
-    let Some(leaf) = doc.leaf(line.end) else {
+    let Some(leaf) = doc.leaf_outline(line.end) else {
         return (None, line.end);
     };
     let (start, end) = (leaf.span.start, leaf.span.end.max(line.end));
@@ -380,11 +386,11 @@ pub fn fold_on_line(doc: &dyn FormatDoc, line: Range<usize>) -> (Option<(usize, 
         return (None, end);
     }
     let fold = match leaf.kind {
-        LeafKind::Heading { .. } if leaf.containers.is_empty() => doc
+        LeafKind::Heading { .. } if leaf.at_root => doc
             .top_at(start)
             .and_then(|t| own_heading(doc, t))
             .map(|_| (start, FoldKind::Section)),
-        LeafKind::CodeBlock { .. } if leaf.lines.len() >= 2 => Some((start, FoldKind::Code)),
+        _ if folds_as_code(&leaf) => Some((start, FoldKind::Code)),
         _ => None,
     };
     (fold, end)

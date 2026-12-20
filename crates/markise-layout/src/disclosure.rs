@@ -63,6 +63,17 @@ fn first_past(model: &DocModel, s: usize, past: usize) -> usize {
     e
 }
 
+/// Where the first piece of item `i` starts (a segment of a block); `usize::MAX` for an item that
+/// is no segment.
+fn first_piece(model: &DocModel, i: usize) -> usize {
+    match model.items.get(i).and_then(|it| it.segment.as_ref()) {
+        Some(crate::model::Segment::Lines { spans, .. }) => {
+            spans.first().map_or(usize::MAX, |sp| model.item_start(i) + sp.start)
+        }
+        _ => usize::MAX,
+    }
+}
+
 impl Disclosures {
     pub fn new(model: &DocModel) -> Self {
         let mut d = Self::default();
@@ -166,12 +177,19 @@ impl Disclosures {
                 crate::model::FoldKind::Code => f.start + 1,
             };
             let e = first_past(model, s, past);
+            let mut kept = s + 1;
             if s_real {
                 self.folded.insert(s, f.kind);
+                // a first line cut into pieces over several segments shows whole
+                while f.kind == crate::model::FoldKind::Code && kept < e && first_piece(model, kept) < f.start + f.keep
+                {
+                    self.folded.insert(kept, f.kind);
+                    kept += 1;
+                }
             }
-            if s + 1 < e {
-                self.hidden.push(s + 1..e);
-                self.fold_hidden.push((s + 1..e, f.start));
+            if kept < e {
+                self.hidden.push(kept..e);
+                self.fold_hidden.push((kept..e, f.start));
             }
         }
     }

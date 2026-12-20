@@ -16,8 +16,8 @@ use crate::pos::{Affinity, DocPos, VirtualSlot};
 use crate::source::SourceToken;
 use crate::text::{LineEnding, Span};
 use crate::view::{
-    CodeFenceView, FlatEvent, HeadingInfo, InlineSource, LeafKind, LeafView, NamedContainer, RichInline, SectionAt,
-    SectionMetadata, TableView,
+    CodeFenceView, FlatEvent, HeadingInfo, InlineSource, LeafKind, LeafOutline, LeafView, NamedContainer, RichInline,
+    SectionAt, SectionMetadata, TableView,
 };
 
 /// Format-neutral options for opening a document. Format-specific settings (e.g. Markdown's
@@ -234,6 +234,10 @@ pub trait FormatDoc: EditBehavior + Send + Sync {
     fn set_hints(&mut self, hints: &HintSet) -> EditSummary;
     /// The leaf block containing (or nearest before) byte offset `at`.
     fn leaf(&self, at: usize) -> Option<LeafView>;
+    /// [`FormatDoc::leaf`] in outline: no line copied where the format can. Default: from `leaf`.
+    fn leaf_outline(&self, at: usize) -> Option<LeafOutline> {
+        self.leaf(at).as_ref().map(LeafOutline::of)
+    }
     /// The block next to `leaf` in document order (after it with `forward`, else before it),
     /// for edits that join neighbouring blocks: `None` when there is no such block,
     /// `Some(None)` when there is one but no text-holding leaf begins (`forward`) or ends

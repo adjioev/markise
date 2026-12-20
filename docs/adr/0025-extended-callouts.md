@@ -156,16 +156,21 @@ ones are kept, by source position, in `CrossBlockIndex` beside the callouts' (`m
 document nobody folded holds an empty list and pays one comparison per edit. They are view state as
 a callout's choice is: no dirty state, no undo entry, kept through edits, eviction, rebuilds and trips
 to Source mode; the application keeps each document's folds for the session (`FoldMemory`, by path,
-put back when the document is opened again), which a session restore can store as it is.
+put back when the document is opened again; a document opened in part gets those past the part when
+the rest is in), which a session restore can store as it is.
 
 - **A section** is a heading of the document's own, top level and in no block, and everything up to
   the next such heading of the same or a higher level, else to the end. A heading in a quote, a list
   or a card folds with its section and neither starts nor ends one. The format seam gained
   `FormatDoc::top_heading_level`, so finding an end reads one block kind per top-level block and no
   leaf; folding every section is one pass with a stack.
-- **A code block** shows its first line, with a note under it saying how many lines are hidden. Its
-  later segments are hidden items; the first draws its first line alone (`LayoutParams::code_folded`,
-  part of its cache key).
+- **A code block** shows its first line, with a note under it saying how many lines are hidden. Only
+  blocks that show as code fold, by the rendered view's own rule: a `math` or diagram fence does
+  not, in either view. Its later segments are hidden items; those holding a piece of the first line
+  (one cut over several segments) stay and draw that piece alone, the last with the note
+  (`LayoutParams::code_folded`, part of their cache keys). Folding reads a block in outline
+  (`FormatDoc::leaf_outline`: kind, span, first line and the number of lines, no line copied), so
+  toggles on a warm frame cost nothing per line.
 - **Derivation.** The disclosures derive a fold's hidden items as they do a callout's body (a
   placeholder holding its start or end stays shown), and record the fold's first item, which shows
   the chevron's state. So heights, the caret's skipping, the frame and paging are the disclosures'.

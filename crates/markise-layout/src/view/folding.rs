@@ -39,7 +39,7 @@ impl View {
             return n;
         }
         self.fold_lines.reads.set(self.fold_lines.reads.get() + 1);
-        let n = self.doc.leaf(start).map_or(0, |l| l.lines.len());
+        let n = self.doc.leaf_outline(start).map_or(0, |l| l.line_count);
         let mut counts = self.fold_lines.counts.borrow_mut();
         if counts.len() >= MAX_FOLD_LINES {
             counts.clear();
@@ -254,11 +254,20 @@ impl View {
         self.model.cross.view_folds().get(self.model.item_start(i)).copied()
     }
 
-    /// Lines a folded code block hides (its note says how many).
-    pub(super) fn code_fold_lines(&self, i: usize) -> Option<usize> {
+    /// What item `i` of a folded code block shows: its first line, with the note on the last item
+    /// showing it.
+    pub(super) fn code_fold_params(&self, i: usize) -> Option<crate::block::CodeFold> {
         self.code_fold_of(i)?;
-        let it = self.model.items.get(i)?;
-        Some(self.code_lines(i, it).saturating_sub(1).max(1))
+        let start = self.model.item_start(i);
+        let first = (0..=i)
+            .rev()
+            .find(|&k| k == 0 || self.model.item_start(k - 1) != start)?;
+        let it = self.model.items.get(first)?;
+        let next_shows = self.folded(i + 1).is_some() && self.model.item_start(i + 1) == start;
+        Some(crate::block::CodeFold {
+            hidden_lines: self.code_lines(first, it).saturating_sub(1).max(1),
+            last: !next_shows,
+        })
     }
 
     /// The estimate of a folded code block's first item: its first line and the note.
@@ -268,7 +277,11 @@ impl View {
         }
         let t = &self.theme;
         let line = (t.code_block_size() * 1.5).round();
-        Some(t.block_spacing + line + 2.0 * t.code_block.padding + crate::block::code_fold_note_height(t))
+        let note = match self.code_fold_params(i) {
+            Some(cf) if cf.last => crate::block::code_fold_note_height(t),
+            _ => 0.0,
+        };
+        Some(t.block_spacing + line + 2.0 * t.code_block.padding + note)
     }
 
     /// A page's estimate where the reader's folds hide part of it: what is shown of it, by the

@@ -1260,8 +1260,11 @@ impl View {
         }
         extra ^= (self.disclosures.depth(i) as u64).wrapping_mul(0x71d8_1e65_9a13_451d);
         if let Some(f) = self.code_fold_of(i) {
-            extra ^= ((f.end - f.start) as u64 ^ (f.keep as u64) << 32).wrapping_mul(0x0f01_d5ec_7104_c0de) | 1 << 60;
+            let last = self.code_fold_params(i).is_some_and(|cf| cf.last) as u64;
+            let shape = (f.end - f.start) as u64 ^ (f.keep as u64) << 32 ^ last << 63;
+            extra ^= shape.wrapping_mul(0x0f01_d5ec_7104_c0de) | 1 << 60;
         }
+
         // code: highlighter generation and whether this item's range is highlighted yet
         let mut code_ident = 0;
         if let Some(ready) = ready {
@@ -1446,7 +1449,7 @@ impl View {
                             .filter(|g| !g.fold)
                             .map(|g| (g.title.as_str(), g.open)),
                         callout_open: self.disclosures.groups.get(&i).filter(|g| g.fold).map(|g| g.open),
-                        code_folded: self.code_fold_lines(i),
+                        code_folded: self.code_fold_params(i),
                         disclosure_depth: self.disclosures.depth(i),
                         expanded: self.expanded.contains(&i),
                         code_runs: runs.as_deref(),

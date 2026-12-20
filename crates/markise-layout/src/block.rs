@@ -344,9 +344,9 @@ pub struct LayoutParams<'a> {
     pub disclosure_depth: usize,
     /// A foldable callout's header (its first leaf): whether it is open now.
     pub callout_open: Option<bool>,
-    /// A code block the reader folded (issue #291), on its first item: the lines it hides. Only
-    /// the first line shows, with a note saying how many follow.
-    pub code_folded: Option<usize>,
+    /// A code block the reader folded (issue #291), on the items showing its first line: only
+    /// that line shows, the last of them with a note saying how many lines follow.
+    pub code_folded: Option<CodeFold>,
     /// Collapsible block (front matter) expanded.
     pub expanded: bool,
     /// Highlight runs of a code item (content offsets, see [`crate::highlight`]); `None` =
@@ -375,6 +375,15 @@ pub struct LayoutParams<'a> {
     pub section: Option<crate::view::SectionLook<'a>>,
     /// The outline's entries a table of contents leaves out, by their place in it (ADR 0024).
     pub toc_hidden: Option<&'a [bool]>,
+}
+
+/// What a folded code block's item shows (see [`LayoutParams::code_folded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeFold {
+    /// The lines the fold hides.
+    pub hidden_lines: usize,
+    /// The last item of those showing the first line: the box closes and the note stands under it.
+    pub last: bool,
 }
 
 /// How review marks (CriticMarkup, ADR 0012) are shown in the rendered view (issue #88). Display
@@ -2698,8 +2707,9 @@ pub fn layout_item(
                 _ => None,
             };
             // folded: the first line alone, drawn as a whole block
+            let folded_seg = p.code_folded.and_then(|cf| folded_segment(item.segment.as_ref(), cf));
             let (shown, segment) = match p.code_folded {
-                Some(_) => (first_line(&lines), None),
+                Some(_) => (first_line(&lines), folded_seg.as_ref()),
                 None => (&lines[..], item.segment.as_ref()),
             };
             y = code_box_hl(
@@ -2718,8 +2728,8 @@ pub fn layout_item(
                 hl,
                 p.focus.and_then(|f| f.compose.as_ref()),
             );
-            if let Some(hidden) = p.code_folded {
-                y = code_fold_note(&mut out, shaper, t, hidden, x, y, width);
+            if let Some(cf) = p.code_folded.filter(|cf| cf.last) {
+                y = code_fold_note(&mut out, shaper, t, cf.hidden_lines, x, y, width);
             }
         }
         ItemKind::Math => {
@@ -4155,6 +4165,21 @@ fn append_highlighted(
     *next = k;
     if pos < end {
         job.append(&s[pos - at..], 0.0, plain.clone());
+    }
+}
+
+/// How an item of a folded code block's first line is boxed: open at the bottom unless it is the
+/// last of them, open at the top unless it is the block's first (`None`: a whole box).
+fn folded_segment(seg: Option<&BlockSegment>, cf: CodeFold) -> Option<BlockSegment> {
+    match seg {
+        Some(BlockSegment::Lines { first, rtl, .. }) if !(*first && cf.last) => Some(BlockSegment::Lines {
+            spans: Box::new([]),
+            first: *first,
+            last: cf.last,
+            text_hash: 0,
+            rtl: *rtl,
+        }),
+        _ => None,
     }
 }
 

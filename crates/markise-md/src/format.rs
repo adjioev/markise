@@ -439,6 +439,9 @@ impl FormatDoc for Document {
         })?;
         self.leaf_view_at_path(&path[..depth])
     }
+    fn leaf_outline(&self, at: usize) -> Option<markise_doc::LeafOutline> {
+        self.leaf_outline_at(at)
+    }
     fn code_fence(&self, at: usize) -> Option<CodeFenceView> {
         let path = self.block_path_at(at);
         let (b, origin) = (1..=path.len())

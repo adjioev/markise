@@ -338,3 +338,123 @@ fn source_mode_skips_a_huge_fold_as_a_unit() {
         "{starts:?}"
     );
 }
+
+/// A document counting the leaves it builds with all their lines.
+#[derive(Clone)]
+struct Counting {
+    inner: markise_md::Document,
+    leaves: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl markise_doc::EditBehavior for Counting {}
+
+impl FormatDoc for Counting {
+    fn format_id(&self) -> &'static str {
+        self.inner.format_id()
+    }
+    fn text(&self) -> &str {
+        self.inner.text()
+    }
+    fn line_ending(&self) -> markise_doc::LineEnding {
+        FormatDoc::line_ending(&self.inner)
+    }
+    fn apply(&mut self, patches: &PatchSet) -> markise_doc::EditSummary {
+        FormatDoc::apply(&mut self.inner, patches)
+    }
+    fn hints(&self) -> &markise_doc::HintSet {
+        FormatDoc::hints(&self.inner)
+    }
+    fn set_hints(&mut self, hints: &markise_doc::HintSet) -> markise_doc::EditSummary {
+        FormatDoc::set_hints(&mut self.inner, hints)
+    }
+    fn leaf(&self, at: usize) -> Option<markise_doc::LeafView> {
+        self.leaves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.leaf(at)
+    }
+    fn leaf_outline(&self, at: usize) -> Option<markise_doc::LeafOutline> {
+        self.inner.leaf_outline(at)
+    }
+    fn inline(&self, src: markise_doc::InlineSource<'_>, base: usize) -> markise_doc::RichInline {
+        self.inner.inline(src, base)
+    }
+    fn top_count(&self) -> usize {
+        self.inner.top_count()
+    }
+    fn top_span(&self, t: usize) -> Option<markise_doc::Span> {
+        self.inner.top_span(t)
+    }
+    fn top_heading_level(&self, t: usize) -> Option<u8> {
+        self.inner.top_heading_level(t)
+    }
+    fn flatten(&self, tops: std::ops::Range<usize>, sink: &mut dyn FnMut(markise_doc::FlatEvent<'_>)) {
+        self.inner.flatten(tops, sink)
+    }
+    fn table(&self, at: usize) -> Option<markise_doc::TableView> {
+        self.inner.table(at)
+    }
+    fn table_row_cells(&self, row: markise_doc::Span) -> Vec<markise_doc::Span> {
+        self.inner.table_row_cells(row)
+    }
+    fn heading(&self, at: usize) -> Option<markise_doc::HeadingInfo> {
+        self.inner.heading(at)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn debug_tree(&self) -> String {
+        self.inner.debug_tree()
+    }
+    fn clone_box(&self) -> Box<dyn FormatDoc> {
+        Box::new(self.clone())
+    }
+}
+
+/// Review of #298: the Source mode's gutter and the rendered view's toggles read a code block in
+/// outline, never copying its lines, on every frame.
+#[test]
+fn fold_toggles_copy_no_lines_of_a_code_block() {
+    use markise_layout::model::folds::fold_on_line;
+    let src = format!("```rust\n{}```\n", "let x = 1;\n".repeat(5000));
+    let leaves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let doc = Counting {
+        inner: md(&src),
+        leaves: leaves.clone(),
+    };
+    let (found, _) = fold_on_line(&doc, 0.."```rust".len());
+    assert_eq!(found, Some((0, FoldKind::Code)));
+    let line = src.find("let x").unwrap();
+    assert_eq!(fold_on_line(&doc, line..line + 10).0, None);
+    assert_eq!(leaves.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+/// Review of #298: math and diagram fences show as such, not as code: neither view folds them.
+#[test]
+fn math_and_diagram_fences_do_not_fold() {
+    use markise_layout::model::folds::{code_fold, fold_on_line};
+    for lang in ["math", "mermaid", "flow", "sequence"] {
+        let src = format!("```{lang}\na\nb\n```\n");
+        let d = md(&src);
+        assert_eq!(code_fold(&d, 0), None, "{lang}");
+        assert_eq!(fold_on_line(&d, 0..3 + lang.len()).0, None, "{lang}");
+        assert_eq!(view_of(&d, Paging::Full).foldable(0), None, "{lang}");
+    }
+}
+
+/// Review of #298: a first line cut over several segments shows whole when folded: the caret can
+/// stand anywhere in what the fold keeps.
+#[test]
+fn a_folded_first_line_spanning_segments_shows_whole() {
+    let long = "x".repeat(200_000);
+    let src = format!("```\n{long}\nsecond\nthird\n```\n");
+    let d = md(&src);
+    let mut v = view_of(&d, Paging::Full);
+    assert!(v.model().items.len() > 2, "the first line is cut into segments");
+    assert!(v.fold_item(0));
+    let end_of_first = src.find("\nsecond").unwrap();
+    for at in [end_of_first - 1, end_of_first] {
+        let i = v.model().item_at_offset(at);
+        assert!(!v.disclosure_of(i).0, "the item holding {at} shows");
+    }
+    let hidden = v.model().item_at_offset(src.find("third").unwrap());
+    assert!(v.disclosure_of(hidden).0 || v.folded(hidden).is_some());
+}
