@@ -766,14 +766,13 @@ impl MarkiseApp {
         if !self.themes.editing().spellcheck {
             return None;
         }
-        let factory = self.spell_backend.clone()?;
-        let wake = self.wake.clone()?;
-        let dict = self.themes.settings_file().map(|p| p.with_file_name("dictionary.txt"));
-        Some(
-            self.speller
-                .get_or_insert_with(|| markise_spell::Speller::spawn(factory, wake, dict))
-                .clone(),
-        )
+        if self.speller.is_none() {
+            let factory = self.spell_backend.clone()?;
+            let wake = self.wake.clone()?;
+            let dict = self.themes.settings_file().map(|p| p.with_file_name("dictionary.txt"));
+            self.speller = Some(markise_spell::Speller::spawn(factory, wake, dict));
+        }
+        self.speller.clone()
     }
 
     // ------------------------------------------------------------------ accessors (tests)

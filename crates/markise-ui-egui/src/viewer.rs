@@ -2020,7 +2020,7 @@ impl DocViewer {
         parley: &mut ParleyText,
         images: &TextureStore,
     ) {
-        self.spelling.begin_frame();
+        self.spelling.begin_frame(self.ed.session.revision().counter);
         if !self.spelling.is_on() {
             return;
         }

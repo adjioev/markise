@@ -838,7 +838,7 @@ fn spelling_menu(resp: &egui::Response, viewer: &mut DocViewer) -> Option<(crate
 /// Squiggles under the flagged words of the visible source items (ADR 0028 §4); `origin`: the
 /// text's left edge and the surface's top.
 fn paint_spelling(painter: &egui::Painter, viewer: &mut DocViewer, visible: &[srcview::SourceVisible], origin: Pos2) {
-    viewer.source_spelling.begin_frame();
+    viewer.source_spelling.begin_frame(viewer.ed.session.revision().counter);
     let Some(p) = viewer.ed.source.as_ref() else { return };
     if !viewer.source_spelling.is_on() {
         return;

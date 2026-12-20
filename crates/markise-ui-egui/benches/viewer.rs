@@ -11,6 +11,9 @@
 //!   builds the AccessKit tree every frame); the platform adapter's own work is not included.
 //! - NFR-6 / NFR-7: resident memory after opening (process RSS, headless: no GPU driver).
 //! - NFR-10: repaints requested after the document settled with no input.
+//! - ADR 0028: the same typing with spelling off and on (the system's checker), each on a
+//!   freshly opened document; `cargo bench -p markise-ui-egui --bench viewer -- spelling` runs
+//!   only this pair.
 //!
 //! Runs the same `MarkiseApp::ui` as the desktop app, on a plain `egui::Context`.
 
@@ -88,8 +91,13 @@ fn bench_options() -> AppOptions {
 /// Starts an app, waits until the fonts are in, then opens `path` and measures to the first
 /// frame that paints the document.
 fn open(path: &Path) -> (Context, MarkiseApp, f64) {
+    open_with(path, bench_options())
+}
+
+/// [`open`] with these options.
+fn open_with(path: &Path, opts: AppOptions) -> (Context, MarkiseApp, f64) {
     let ctx = Context::default();
-    let mut app = MarkiseApp::new(bench_options());
+    let mut app = MarkiseApp::new(opts);
     frame(&ctx, &mut app, vec![]); // installs fonts
     frame(&ctx, &mut app, vec![]);
     let t = Instant::now();
@@ -228,6 +236,10 @@ fn main() {
     }
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
+    if std::env::args().any(|a| a == "spelling") {
+        type_with_spelling(&ten);
+        return;
+    }
 
     println!("M1 headless measurements (release, {})", std::env::consts::ARCH);
     for (label, path, budget, mem_budget) in [("1 MB", &one, 200.0, 80), ("10 MB", &ten, 1000.0, 300)] {
@@ -371,6 +383,32 @@ fn main() {
     let (ctx, mut app, _) = open(&ten);
     ctx.enable_accesskit();
     wheel_with_accesskit(&ctx, &mut app);
+    drop(app);
+    type_with_spelling(&ten);
+}
+
+/// ADR 0028: typing with spelling off and on (the system's checker), each on a freshly opened
+/// document.
+fn type_with_spelling(ten: &Path) {
+    for on in [false, true] {
+        let opts = AppOptions {
+            spelling: on.then(markise_ui_egui::spelling::system_backend),
+            ..bench_options()
+        };
+        let (ctx, mut app, _) = open_with(ten, opts);
+        let label = if on {
+            " (fresh, spelling on)"
+        } else {
+            " (fresh, spelling off)"
+        };
+        type_10mb(&ctx, &mut app, label);
+        for _ in 0..20 {
+            frame(&ctx, &mut app, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (words, _) = app.flagged_words(false);
+        println!("  words flagged on screen after typing: {}", words.len());
+    }
 }
 
 /// Wheel scrolling through the 10 MB document while egui builds the AccessKit tree.

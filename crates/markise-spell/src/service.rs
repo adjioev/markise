@@ -226,18 +226,15 @@ impl Worker {
     }
 
     fn correct(&mut self, lang: &str, word: &str) -> bool {
-        let known = self.known.entry(lang.to_string()).or_default();
-        if let Some(&ok) = known.get(word) {
+        if let Some(&ok) = self.known.get(lang).and_then(|k| k.get(word)) {
             return ok;
         }
+        let ok = self.backend.check(lang, word);
+        let known = self.known.entry(lang.to_string()).or_default();
         if known.len() >= MAX_WORDS {
             known.clear();
         }
-        let ok = self.backend.check(lang, word);
-        self.known
-            .entry(lang.to_string())
-            .or_default()
-            .insert(word.to_string(), ok);
+        known.insert(word.to_string(), ok);
         ok
     }
 

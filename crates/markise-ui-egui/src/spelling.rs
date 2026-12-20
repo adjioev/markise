@@ -46,6 +46,10 @@ pub struct Spelling {
     last: HashMap<usize, Misses>,
     /// Words flagged in the last frame.
     shown: Vec<Flagged>,
+    /// Keys of the items' texts at revision `keys_rev` (by span), so frames without an edit
+    /// hash nothing.
+    keys: HashMap<(usize, usize), u64>,
+    keys_rev: u64,
     /// Screen boxes of the squiggles painted in the last frame (tests, accessibility).
     painted: Vec<egui::Rect>,
     /// The flagged word of the open right-click menu and the document revision it is of.
@@ -87,10 +91,14 @@ impl Spelling {
         paint_squiggle(painter, sp);
     }
 
-    /// Starts a frame: forgets what the last one flagged.
-    pub fn begin_frame(&mut self) {
+    /// Starts a frame of document revision `rev`: forgets what the last one flagged.
+    pub fn begin_frame(&mut self, rev: u64) {
         self.shown.clear();
         self.painted.clear();
+        if rev != self.keys_rev || self.keys.len() > MAX_LAST {
+            self.keys.clear();
+            self.keys_rev = rev;
+        }
         if self.last.len() > MAX_LAST {
             self.last.clear();
         }
@@ -136,7 +144,10 @@ impl Spelling {
         lang: &str,
     ) -> Option<Misses> {
         let sp = self.speller.as_ref()?;
-        let key = key_of(lang, slice);
+        let key = *self
+            .keys
+            .entry((span.start, span.len()))
+            .or_insert_with(|| key_of(lang, slice));
         match sp.lookup(key) {
             Lookup::Ready(m) => {
                 self.last.insert(idx, m.clone());

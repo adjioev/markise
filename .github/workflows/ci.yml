@@ -120,13 +120,15 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # hunspell-en-us: the English dictionary markise-spell's Linux smoke test reads (ADR 0028)
       - name: Install Linux system packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-render0-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libgl1-mesa-dev libegl1-mesa-dev
+            libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libgl1-mesa-dev libegl1-mesa-dev \
+            hunspell-en-us
       - uses: ./.github/actions/setup-rust
         with:
           # rust-cache adds the runner OS/arch, toolchain and Cargo.lock hash to the key; the
