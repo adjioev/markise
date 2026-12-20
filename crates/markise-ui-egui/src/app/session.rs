@@ -12,7 +12,8 @@ use markise_engine::last_session::{self, LastSession, ScrollPos, SessionDoc, Ses
 pub(super) struct SessionRestore {
     /// [`AppOptions::session`]: the last session is recorded at quit and offered at start.
     pub(super) enabled: bool,
-    /// The start may restore (nothing was given to open, nothing was opened yet).
+    /// The start may restore and the last session has not been read yet (nothing was given
+    /// to open, nothing was opened yet).
     pub(super) allowed: bool,
     /// The last session as read, waiting for the settings.
     waiting: Option<(LastSession, Vec<PathBuf>)>,
@@ -75,7 +76,7 @@ impl MarkiseApp {
 
     /// The recovery worker read the last session.
     pub(super) fn session_read(&mut self, s: Option<(LastSession, Vec<PathBuf>)>) {
-        if self.session.allowed {
+        if std::mem::take(&mut self.session.allowed) {
             self.session.waiting = s;
         }
     }
@@ -89,7 +90,7 @@ impl MarkiseApp {
 
     /// Nothing of the restore is outstanding (tests: background settled).
     pub(super) fn session_settled(&self) -> bool {
-        self.session.waiting.is_none() && self.session.doc.is_none()
+        !self.session.allowed && self.session.waiting.is_none() && self.session.doc.is_none()
     }
 
     /// The document being reopened, if any (tests).
@@ -100,9 +101,12 @@ impl MarkiseApp {
     /// Per frame: starts the restore once the settings are read, applies the document's place
     /// once it is installed whole.
     pub(super) fn session_poll(&mut self) {
+        // no state folder, or its worker did not start: there is no last session to read
+        if self.session.allowed && self.workflow.started && self.workflow.worker.is_none() {
+            self.session.allowed = false;
+        }
         if self.session.waiting.is_some() && self.themes.settings_loaded() {
             let waiting = self.session.waiting.take();
-            self.session.allowed = false;
             if let Some((s, missing)) = waiting
                 && self.themes.file_settings().restore_session
                 && self.doc.is_none()

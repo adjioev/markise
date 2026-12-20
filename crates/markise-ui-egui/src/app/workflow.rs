@@ -139,6 +139,8 @@ impl MarkiseApp {
                     }
                 }
                 Event::Error(e) => {
+                    // (a worker that failed before reading the last session never sends it)
+                    self.session_read(None);
                     self.workflow.pending = None;
                     self.banner = Some(Banner::Error(e));
                 }
