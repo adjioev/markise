@@ -376,6 +376,18 @@ mod tests {
         assert!(updated.is_complete());
     }
 
+    /// Review of #292, round 2 (P2): tags and links of one note share the reference budget's
+    /// bound: a long definition used by thousands of references is copied a bounded number
+    /// of times for both.
+    #[test]
+    fn hostile_references_are_bounded_for_tags_and_links() {
+        let long = "x".repeat(64 << 10);
+        let text = format!("{}#t\n\n[a]: {long}\n", "[ #in][a] ".repeat(5000));
+        let f = note_facts(&text, ReadOptions::default());
+        assert_eq!(&*f.tags, ["in", "t"]);
+        assert!(f.links.is_empty(), "destinations that long are no notes");
+    }
+
     #[test]
     fn facts_read_tags_and_links_in_one_pass() {
         let f = note_facts(

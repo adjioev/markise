@@ -5,8 +5,8 @@
 //! or the open note changes.
 //!
 //! The index can be older than a note (an edit not yet read, another program's change): a click
-//! checks that the link is still where it was read and otherwise looks for it nearby
-//! ([`locate`]); a link that cannot be found opens the note at its top.
+//! looks for the link among the links near where it was read ([`locate`]); a link that cannot
+//! be found opens the note at its top.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -57,35 +57,16 @@ struct Jump {
 /// How far from its old offset a moved link is looked for (bytes, each way).
 const RELOCATE_WINDOW: usize = 64 << 10;
 
-/// The offset of the link `literal` read at `offset` in `text` now: there if it still is,
-/// else the nearest copy within [`RELOCATE_WINDOW`]; `None` when it is gone.
-fn locate(text: &str, offset: usize, literal: &str) -> Option<usize> {
-    if text.get(offset..).is_some_and(|t| t.starts_with(literal)) {
-        return Some(offset);
-    }
-    if literal.is_empty() {
-        return None;
-    }
-    let lo = floor_char(text, offset.saturating_sub(RELOCATE_WINDOW));
-    let hi = ceil_char(text, (offset + RELOCATE_WINDOW + literal.len()).min(text.len()));
-    text[lo..hi]
-        .match_indices(literal)
-        .map(|(i, _)| lo + i)
-        .min_by_key(|&i| i.abs_diff(offset))
-}
-
-fn floor_char(s: &str, mut i: usize) -> usize {
-    while !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
-}
-
-fn ceil_char(s: &str, mut i: usize) -> usize {
-    while !s.is_char_boundary(i) {
-        i += 1;
-    }
-    i
+/// The offset of the link `literal` read at `offset` in `doc` now: a link (as the index reads
+/// links) with the same text, at `offset` or the nearest within [`RELOCATE_WINDOW`]; `None`
+/// when there is none (the same text in code or in a reference definition is no link).
+fn locate(doc: &markise_md::Document, offset: usize, literal: &str) -> Option<usize> {
+    let near = offset.saturating_sub(RELOCATE_WINDOW)..offset.saturating_add(RELOCATE_WINDOW);
+    markise_md::note_links::links_near(doc, near)
+        .into_iter()
+        .filter(|l| l.literal == literal)
+        .map(|l| l.offset)
+        .min_by_key(|&at| at.abs_diff(offset))
 }
 
 impl BacklinksView {
@@ -244,7 +225,14 @@ impl MarkiseApp {
     /// ([`locate`]); nowhere when it is gone (the note stays at its top).
     fn jump_to_link(&mut self, jump: &Jump) {
         let Some(d) = self.doc.as_ref() else { return };
-        if let Some(at) = locate(d.viewer.ed.session.text(), jump.offset, &jump.literal) {
+        let doc = d
+            .viewer
+            .ed
+            .session
+            .doc()
+            .as_any()
+            .downcast_ref::<markise_md::Document>();
+        if let Some(at) = doc.and_then(|doc| locate(doc, jump.offset, &jump.literal)) {
             self.jump_to(at);
         }
     }
@@ -335,14 +323,22 @@ mod tests {
         assert_eq!(shown_name(&ix, "Solo.md"), "Solo");
     }
 
-    /// Review of #292 (P2): a link is found where it is now.
+    /// Review of #292 (P2, round 2): a link is found where it is now, and only a link counts:
+    /// not the same text in code or a reference definition.
     #[test]
     fn links_are_located_again() {
-        assert_eq!(locate("ab [[x]] cd", 3, "[[x]]"), Some(3));
-        assert_eq!(locate("new text ab [[x]] cd", 3, "[[x]]"), Some(12));
-        assert_eq!(locate("[[x]] and [[x]] here", 9, "[[x]]"), Some(10));
-        assert_eq!(locate("gone", 3, "[[x]]"), None);
-        assert_eq!(locate("é[[x]]", 1, "[[x]]"), Some(2));
+        let at = |text: &str, offset: usize, literal: &str| {
+            let doc = markise_md::Document::parse(text, markise_md::ParseOptions::default());
+            locate(&doc, offset, literal)
+        };
+        assert_eq!(at("ab [[x]] cd\n", 3, "[[x]]"), Some(3));
+        assert_eq!(at("new text ab [[x]] cd\n", 3, "[[x]]"), Some(12));
+        assert_eq!(at("[[x]] and [[x]] here\n", 9, "[[x]]"), Some(10));
+        assert_eq!(at("gone\n", 3, "[[x]]"), None);
+        assert_eq!(at("é[[x]]\n", 1, "[[x]]"), Some(2));
+        // the shortcut reference removed, its definition kept; the same text in code
+        assert_eq!(at("No link.\n\n[plan]: Plan.md\n", 0, "[plan]"), None);
+        assert_eq!(at("Code `[[x]]` only.\n", 9, "[[x]]"), None);
     }
 
     #[test]

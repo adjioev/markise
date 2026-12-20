@@ -6,13 +6,13 @@
 //! definitions resolved. Nothing here knows files: which note a link names is decided by the
 //! folder index that reads these links.
 
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::Document;
 use crate::block::{Block, BlockKind};
-use crate::inline::{Inline, InlineContext, InlineKind, parse_inlines};
+use crate::inline::{Inline, InlineKind, parse_inlines_bounded};
 use crate::text::Span;
 
 /// Most links kept per note: a guard against generated or hostile files.
@@ -30,11 +30,11 @@ pub const MAX_DEST_BYTES: usize = 2048;
 /// Most distinct destination bytes kept per note; links past it are left out.
 pub const MAX_NOTE_DEST_BYTES: usize = 1 << 20;
 
-/// Most bytes the reference links of one paragraph, heading or cell may expand to while it is
-/// parsed: every reference copies its definition's destination, so a long definition used by
-/// many short references would multiply the note's size. Definitions too long for this budget
-/// are left out of the parse (their references then read as text here).
-const REF_EXPANSION_BUDGET: usize = 4 << 20;
+/// Most bytes the reference links of one paragraph, heading or cell may copy from their
+/// definitions while it is read for the index ([`parse_inlines_bounded`]): every reference
+/// copies its definition, so a long definition used by many short references would multiply
+/// the note's size. References past the budget read as text here. The tag reader uses it too.
+pub const REF_EXPANSION_BUDGET: usize = 4 << 20;
 
 /// Longest link text kept to find a link again (bytes, first line only).
 pub const MAX_LITERAL_BYTES: usize = 200;
@@ -65,18 +65,24 @@ pub struct NoteLink {
 /// Same-note links (`[[#Heading]]`) are left out, and so are destinations longer than
 /// [`MAX_DEST_BYTES`] or past [`MAX_NOTE_DEST_BYTES`].
 pub fn document_links(doc: &Document) -> Vec<NoteLink> {
-    let refs = &doc.ref_context().inline;
-    let mut x = Extract {
-        doc,
-        refs,
-        longest_def: refs.link_defs.values().map(def_len).max().unwrap_or(0),
-        bounded: HashMap::new(),
-        dests: HashSet::new(),
-        dest_bytes: 0,
-        out: Vec::new(),
-    };
+    let mut x = Extract::new(doc);
     for b in doc.tree() {
         x.visit(&b);
+    }
+    x.out
+}
+
+/// The links of the top-level blocks of `doc` that overlap `range` (bytes), in text order, read
+/// as [`document_links`] reads them: finding a link again near a place without reading the
+/// whole document.
+pub fn links_near(doc: &Document, range: Range<usize>) -> Vec<NoteLink> {
+    let mut x = Extract::new(doc);
+    let mut i = doc.top_partition_point(|t| t.end() < range.start);
+    while let Some(t) = doc.top(i)
+        && t.start() <= range.end
+    {
+        x.visit(&t.to_abs());
+        i += 1;
     }
     x.out
 }
@@ -92,23 +98,22 @@ struct Found<'a> {
 /// The state of one document's extraction.
 struct Extract<'d> {
     doc: &'d Document,
-    refs: &'d InlineContext,
-    /// Length of the longest reference definition (destination and title).
-    longest_def: usize,
-    /// Reference contexts without the definitions longer than a limit, by limit.
-    bounded: HashMap<usize, InlineContext>,
     /// The note's destinations, each stored once.
     dests: HashSet<Arc<str>>,
     dest_bytes: usize,
     out: Vec<NoteLink>,
 }
 
-/// The bytes a reference to this definition copies.
-fn def_len(d: &(String, Option<String>)) -> usize {
-    d.0.len() + d.1.as_ref().map_or(0, String::len)
-}
-
 impl<'d> Extract<'d> {
+    fn new(doc: &'d Document) -> Self {
+        Extract {
+            doc,
+            dests: HashSet::new(),
+            dest_bytes: 0,
+            out: Vec::new(),
+        }
+    }
+
     fn full(&self) -> bool {
         self.out.len() >= MAX_NOTE_LINKS
     }
@@ -127,27 +132,6 @@ impl<'d> Extract<'d> {
         }
     }
 
-    /// The reference context to parse `s` with: the document's, or one without definitions
-    /// whose copies could exceed [`REF_EXPANSION_BUDGET`] given the references `s` may hold.
-    fn refs_for(&mut self, s: &str) -> Cow<'_, InlineContext> {
-        let brackets = memchr::memchr_iter(b'[', s.as_bytes()).count().max(1);
-        let limit = REF_EXPANSION_BUDGET / brackets;
-        if self.longest_def <= limit {
-            return Cow::Borrowed(self.refs);
-        }
-        let refs = self.refs;
-        let ctx = self.bounded.entry(limit).or_insert_with(|| InlineContext {
-            link_defs: refs
-                .link_defs
-                .iter()
-                .filter(|(_, d)| def_len(d) <= limit)
-                .map(|(k, d)| (k.clone(), d.clone()))
-                .collect(),
-            footnotes: refs.footnotes.clone(),
-        });
-        Cow::Borrowed(ctx)
-    }
-
     /// The links of a paragraph or heading: its lines joined with `\n` are parsed as the
     /// editor parses them; content offsets map back to the source through the line spans,
     /// walked once in order.
@@ -158,7 +142,7 @@ impl<'d> Extract<'d> {
         if !content.contains('[') {
             return;
         }
-        let nodes = parse_inlines(&content, opts, &self.refs_for(&content));
+        let nodes = parse_inlines_bounded(&content, opts, &doc.ref_context().inline, REF_EXPANSION_BUDGET);
         let mut found = Vec::new();
         inline_links(&content, &nodes, &mut found);
         found.sort_by_key(|f| f.at);
@@ -190,7 +174,7 @@ impl<'d> Extract<'d> {
                 if !s.contains('[') {
                     continue;
                 }
-                let nodes = parse_inlines(s, opts, &self.refs_for(s));
+                let nodes = parse_inlines_bounded(s, opts, &doc.ref_context().inline, REF_EXPANSION_BUDGET);
                 let mut found = Vec::new();
                 inline_links(s, &nodes, &mut found);
                 found.sort_by_key(|f| f.at);
@@ -429,14 +413,20 @@ mod tests {
     #[test]
     fn long_reference_definitions_are_not_multiplied() {
         let long = "x".repeat(64 << 10);
-        let text = format!("{}\n\n[a]: {long}\n[b]: Short.md\n", "[r][a] ".repeat(5000) + "[s][b]");
+        let text = format!("[s][b] {}\n\n[a]: {long}\n[b]: Short.md\n", "[r][a] ".repeat(5000));
         let got = links(&text);
         assert_eq!(got.iter().map(|l| &l.0).collect::<Vec<_>>(), [&path("Short.md")]);
         // a definition short enough to name a note, used by so many references in one
         // paragraph that their copies would pass the budget, is left out of that paragraph
         let mid = "y".repeat(1500);
         let text = format!("{}\n\n[m]: {mid}.md\n", "[r][m] ".repeat(4000));
-        assert!(links(&text).is_empty());
+        let n = links(&text).len();
+        assert!(n > 0 && n <= REF_EXPANSION_BUDGET / (mid.len() + 3), "{n}");
+        // round 2 (P2): the tag reader has the same bound; past it, references read as text,
+        // so the tags in their brackets count
+        let text = format!("{}#t\n\n[a]: {long}\n", "[ #in][a] ".repeat(5000));
+        let tags = crate::tags::document_tags(&Document::parse(&text, ParseOptions::default()));
+        assert_eq!(tags, ["in", "t"]);
         // the same destination twice is one allocation
         let doc = Document::parse("[a](N.md) [b](N.md)\n", ParseOptions::default());
         let l = document_links(&doc);
@@ -444,6 +434,25 @@ mod tests {
             panic!()
         };
         assert!(Arc::ptr_eq(x, y));
+    }
+
+    /// Review of #292, round 2 (P1): paragraphs with many different numbers of brackets do
+    /// not each get their own copy of the reference definitions (one oversized definition and
+    /// many small ones).
+    #[test]
+    fn varied_paragraphs_share_one_reference_map() {
+        let mut text = format!("[big]: {}\n\n", "x".repeat(100_000));
+        for i in 0..30_000 {
+            text.push_str(&format!("[d{i}]: n{i}.md\n"));
+        }
+        for k in 64..1400 {
+            text.push_str(&"[x] ".repeat(k));
+            text.push_str("[l][d7]\n\n");
+        }
+        let t = std::time::Instant::now();
+        let got = links(&text);
+        assert_eq!(got.len(), 1400 - 64);
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
     /// Review of #292 (P1): a note's distinct destinations are bounded in bytes.
@@ -500,6 +509,17 @@ mod tests {
         let l = document_links(&doc);
         assert_eq!(l[0].literal, "[the");
         assert_eq!(l[1].literal, "[[X|y]]");
+    }
+
+    /// Review of #292, round 2: links near a place are those `document_links` finds there.
+    #[test]
+    fn links_near_a_place() {
+        let text = "[[A]]\n\nsee [[B]] and `[[C]]`\n\n[d]: D.md\n\n[[E]]\n";
+        let doc = Document::parse(text, ParseOptions::default());
+        let b = text.find("[[B").unwrap();
+        let near: Vec<LinkDest> = links_near(&doc, b..b + 1).into_iter().map(|l| l.dest).collect();
+        assert_eq!(near, [wiki("B")]);
+        assert_eq!(links_near(&doc, 0..text.len()), document_links(&doc));
     }
 
     #[test]
