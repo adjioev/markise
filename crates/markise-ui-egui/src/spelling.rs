@@ -41,6 +41,15 @@ pub enum Choice {
 /// An item's cache key and its prose ranges (relative), kept until they are posted.
 type ItemKey = (u64, Option<Vec<Range<usize>>>);
 
+/// UI-thread time spent on spelling ([`Spelling::cost`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cost {
+    pub frames: u32,
+    pub total: std::time::Duration,
+    pub max: std::time::Duration,
+    pub lookups_max: std::time::Duration,
+}
+
 /// The spelling state of one view.
 #[derive(Default)]
 pub struct Spelling {
@@ -49,6 +58,9 @@ pub struct Spelling {
     last: HashMap<usize, Misses>,
     /// Words flagged in the last frame.
     shown: Vec<Flagged>,
+    /// Those of `shown` from a result of the item's current text: only they can be acted on
+    /// (an older result stands in while the item is checked again; it is painted, not offered).
+    actionable: Vec<Flagged>,
     /// Per item span at revision `rev`: its key (language, text and prose ranges) and the
     /// prose ranges until they are posted, so frames without an edit parse and hash nothing.
     keys: HashMap<(usize, usize), ItemKey>,
@@ -56,6 +68,9 @@ pub struct Spelling {
     rev: u64,
     /// Screen boxes of the squiggles painted in the last frame (tests, accessibility).
     painted: Vec<egui::Rect>,
+    /// UI-thread time spent on spelling (all frames; the slowest frame), and in the per-item
+    /// lookups alone (benchmarks).
+    cost: Cost,
     /// The flagged word of the open right-click menu and the document revision it is of.
     target: Option<(u64, Flagged)>,
 }
@@ -66,6 +81,7 @@ impl Spelling {
         if speller.is_none() {
             self.last.clear();
             self.shown.clear();
+            self.actionable.clear();
             self.target = None;
         }
         self.speller = speller;
@@ -73,6 +89,23 @@ impl Spelling {
 
     pub fn is_on(&self) -> bool {
         self.speller.is_some()
+    }
+
+    /// Records a frame's spelling time.
+    pub fn add_cost(&mut self, d: std::time::Duration) {
+        self.cost.frames += 1;
+        self.cost.total += d;
+        self.cost.max = self.cost.max.max(d);
+    }
+
+    /// Records a frame's time in the per-item lookups.
+    pub fn add_lookup_cost(&mut self, d: std::time::Duration) {
+        self.cost.lookups_max = self.cost.lookups_max.max(d);
+    }
+
+    /// UI-thread time spent on spelling so far.
+    pub fn cost(&self) -> Cost {
+        self.cost
     }
 
     /// Words flagged in the last frame (absolute ranges).
@@ -98,6 +131,7 @@ impl Spelling {
     /// Starts a frame of document revision `rev`: forgets what the last one flagged.
     pub fn begin_frame(&mut self, rev: u64) {
         self.shown.clear();
+        self.actionable.clear();
         self.painted.clear();
         if rev != self.rev || self.keys.len() > MAX_LAST {
             self.keys.clear();
@@ -122,7 +156,7 @@ impl Spelling {
         let Some(slice) = text.get(span.clone()) else {
             return Vec::new();
         };
-        let Some(misses) = self.misses(doc, slice, idx, &span, lang) else {
+        let Some((misses, current)) = self.misses(doc, slice, idx, &span, lang) else {
             return Vec::new();
         };
         let out: Vec<Flagged> = misses
@@ -135,10 +169,14 @@ impl Spelling {
             .filter(|f| Some(f.range.end) != caret)
             .collect();
         self.shown.extend(out.iter().cloned());
+        if current {
+            self.actionable.extend(out.iter().cloned());
+        }
         out
     }
 
-    /// The item's result, or its last one while the new one is being checked.
+    /// The item's result (`true`: of its current text), or its last one while the new one is
+    /// being checked (`false`).
     fn misses(
         &mut self,
         doc: &dyn FormatDoc,
@@ -146,7 +184,7 @@ impl Spelling {
         idx: usize,
         span: &Range<usize>,
         lang: &str,
-    ) -> Option<Misses> {
+    ) -> Option<(Misses, bool)> {
         let sp = self.speller.as_ref()?;
         let entry = self.keys.entry((span.start, span.len())).or_insert_with(|| {
             let prose = prose_of(doc, span);
@@ -156,7 +194,7 @@ impl Spelling {
         match sp.lookup(key) {
             Lookup::Ready(m) => {
                 self.last.insert(idx, m.clone());
-                return Some(m);
+                return Some((m, true));
             }
             Lookup::Pending => {}
             Lookup::Unknown => {
@@ -164,12 +202,13 @@ impl Spelling {
                 sp.request(key, lang, slice.to_string(), prose);
             }
         }
-        self.last.get(&idx).cloned()
+        self.last.get(&idx).cloned().map(|m| (m, false))
     }
 
-    /// The word flagged in the last frame at `offset`.
+    /// The word flagged in the last frame at `offset` by a current result (one that can be acted
+    /// on).
     pub fn at(&self, offset: usize) -> Option<Flagged> {
-        self.shown
+        self.actionable
             .iter()
             .find(|f| f.range.start <= offset && offset <= f.range.end)
             .cloned()
@@ -199,9 +238,13 @@ fn key_of(lang: &str, slice: &str, prose: &[Range<usize>]) -> u64 {
     ahash::RandomState::with_seeds(0x5e11, 0xc4ec, 0x0028, 0x0287).hash_one((lang, slice, prose))
 }
 
-/// Whether the flagged word is still at its place in `text` (a correction applies only then).
+/// Whether the flagged word is still at its place in `text`, as a whole word (`wrld` grown
+/// into `wrlds` is not): a correction applies only then.
 pub fn still_there(text: &str, f: &Flagged) -> bool {
+    let word_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '\u{2019}');
     text.get(f.range.clone()) == Some(f.word.as_str())
+        && !text[..f.range.start].chars().next_back().is_some_and(word_char)
+        && !text[f.range.end..].chars().next().is_some_and(word_char)
 }
 
 /// The prose ranges of `span`, relative to its start.
@@ -297,6 +340,7 @@ mod tests {
         let mut s = spelling();
         s.begin_frame(7);
         s.shown.push(flagged(6..10, "wrld"));
+        s.actionable.push(flagged(6..10, "wrld"));
         s.aim(8, Some(7));
         assert!(s.target(8).is_none());
         s.aim(7, Some(7));
@@ -310,5 +354,59 @@ mod tests {
         assert!(still_there("Hello wrld", &f));
         assert!(!still_there("Hello word", &f));
         assert!(!still_there("Hi", &f));
+        assert!(!still_there("Hello wrlds", &f), "grown into another word");
+        assert!(!still_there("Hello xwrld", &flagged(7..11, "wrld")), "a word before it");
+        assert!(still_there("Hello wrld, here", &f));
+    }
+
+    /// While an edited item is checked again, its previous result is painted but not offered:
+    /// a right click then aims at nothing (`wrld` grown into `wrlds` keeps the substring).
+    #[test]
+    fn a_previous_result_is_painted_but_not_actionable() {
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let g = gate.clone();
+        let factory: BackendFactory = std::sync::Arc::new(move || Box::new(Gated(g.clone())));
+        let mut s = Spelling::default();
+        s.set_speller(Some(Speller::spawn(factory, std::sync::Arc::new(|| {}), None)));
+        let doc = markise_md::parse("Hello wrld\n");
+        let ready = |s: &mut Spelling, text: &str, rev: u64| {
+            let t = std::time::Instant::now();
+            loop {
+                s.begin_frame(rev);
+                let f = s.item(&doc, text, 0, 0..text.len(), "en", None);
+                if !f.is_empty() {
+                    return;
+                }
+                assert!(t.elapsed() < std::time::Duration::from_secs(10), "no result");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        ready(&mut s, "Hello wrld\n", 1);
+        s.aim(1, Some(7));
+        assert!(s.target(1).is_some(), "a current result is actionable");
+        // the worker is held: the grown word's result cannot arrive
+        let held = gate.lock().unwrap();
+        s.begin_frame(2);
+        let f = s.item(&doc, "Hello wrlds\n", 0, 0..12, "en", None);
+        assert_eq!(f.len(), 1, "the previous result is painted");
+        s.aim(2, Some(7));
+        assert!(s.target(2).is_none(), "but not offered");
+        drop(held);
+    }
+
+    /// A word list whose checks wait for a gate (a busy spell thread).
+    struct Gated(std::sync::Arc<std::sync::Mutex<()>>);
+
+    impl markise_spell::Backend for Gated {
+        fn resolve(&mut self, _tag: &str) -> Option<String> {
+            Some("en".into())
+        }
+        fn check(&mut self, _lang: &str, word: &str) -> bool {
+            let _g = self.0.lock().unwrap();
+            word == "Hello"
+        }
+        fn suggest(&mut self, _lang: &str, _word: &str) -> Vec<String> {
+            Vec::new()
+        }
     }
 }

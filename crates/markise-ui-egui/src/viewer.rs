@@ -2024,12 +2024,27 @@ impl DocViewer {
         if !self.spelling.is_on() {
             return;
         }
+        let started = std::time::Instant::now();
+        self.paint_spelling_on(painter, visible, origin, parley, images);
+        self.spelling.add_cost(started.elapsed());
+    }
+
+    /// [`DocViewer::paint_spelling`] with spelling on.
+    fn paint_spelling_on(
+        &mut self,
+        painter: &egui::Painter,
+        visible: &[markise_layout::Visible],
+        origin: Pos2,
+        parley: &mut ParleyText,
+        images: &TextureStore,
+    ) {
         let sel = self.ed.session.selection().primary();
         let caret = sel.is_caret().then_some(sel.focus.offset);
         let model = self.ed.view.model().clone();
         let doc = self.ed.session.doc();
         let lang = doc.language().unwrap_or_default();
         let mut flagged = Vec::new();
+        let t0 = std::time::Instant::now();
         for v in visible {
             // a segment of a huge block: only its own lines or rows
             let span = model.item_shown_span(v.idx);
@@ -2038,6 +2053,7 @@ impl DocViewer {
                 flagged.push((v.idx, v.y, f.range));
             }
         }
+        self.spelling.add_lookup_cost(t0.elapsed());
         if flagged.is_empty() {
             return;
         }

@@ -232,14 +232,13 @@ impl Painter<'_> {
             && b.lines
                 .windows(2)
                 .all(|w| &self.text[origin + w[0].end..origin + w[1].start] == "\n");
-        let gaps: Vec<(usize, usize)> = b
-            .lines
-            .windows(2)
-            .map(|w| (origin + w[0].end, origin + w[1].start))
-            .collect();
+        // a huge leaf goes line by line before anything walks all of its lines
+        let gaps = (small && !contiguous)
+            .then(|| self.ascii_gaps(&b.lines, origin))
+            .flatten();
         if contiguous {
             self.line_inlines(s, e, base);
-        } else if small && gaps.iter().all(|&(a, z)| self.text[a..z].is_ascii()) {
+        } else if let Some(gaps) = gaps {
             self.prefixed_inlines(s, e, &gaps, &b.lines, origin, base);
         } else {
             for k in overlapping(&b.lines, origin, &self.range.clone()) {
@@ -247,6 +246,15 @@ impl Painter<'_> {
                 self.line_inlines(origin + l.start, origin + l.end, base);
             }
         }
+    }
+
+    /// The container prefixes between a (small) leaf's lines, when all are ASCII.
+    fn ascii_gaps(&self, lines: &[Span], origin: usize) -> Option<Vec<(usize, usize)>> {
+        lines
+            .windows(2)
+            .map(|w| (origin + w[0].end, origin + w[1].start))
+            .map(|(a, z)| self.text[a..z].is_ascii().then_some((a, z)))
+            .collect()
     }
 
     /// Inline content of a leaf whose lines are separated by container prefixes (`> `, list

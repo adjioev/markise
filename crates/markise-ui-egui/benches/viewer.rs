@@ -439,6 +439,16 @@ fn type_with_spelling(ten: &Path) {
         }
         let (words, _) = app.flagged_words(false);
         println!("  words flagged on screen after typing: {}", words.len());
+        let c = app.viewer().unwrap().spelling(false).cost();
+        if c.frames > 0 {
+            println!(
+                "  spelling on the UI thread: {} frames, mean {:.2} ms, max {:.2} ms (lookups max {:.2} ms)",
+                c.frames,
+                c.total.as_secs_f64() * 1e3 / c.frames as f64,
+                c.max.as_secs_f64() * 1e3,
+                c.lookups_max.as_secs_f64() * 1e3
+            );
+        }
     }
 }
 
