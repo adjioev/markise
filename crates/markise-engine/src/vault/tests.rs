@@ -981,6 +981,52 @@ fn scanner_indexes_backlinks() {
     assert!(quiet(&sc), "unchanged links");
 }
 
+/// Review of #292 (P2): a note created under a new name (Save As, a new note) and reported by
+/// its own path is indexed with its links; links to it resolve.
+#[test]
+fn a_new_note_reported_by_its_path_is_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("A.md"), "Points to [[New]].\n").unwrap();
+    let sc = VaultScanner::new(Arc::new(|| {})).unwrap();
+    sc.mount(root.clone());
+    let ix = latest(&sc);
+    assert!(ix.backlinks().is_empty());
+    std::fs::write(root.join("sub/New.md"), "Back to [[A]].\n").unwrap();
+    sc.changed(root.join("sub/New.md"));
+    let ix = latest(&sc);
+    assert!(ix.file("sub/New.md").is_some());
+    let sources = |rel: &str| -> Vec<String> { ix.backlinks().of(rel).iter().map(|b| b.source.to_string()).collect() };
+    assert_eq!(sources("sub/New.md"), ["A.md"]);
+    assert_eq!(sources("A.md"), ["sub/New.md"]);
+}
+
+/// Review of #292 (P3): with wikilinks off, `[[…]]` is text for the index as in the editor;
+/// switching reads every note again.
+#[test]
+fn the_wikilinks_setting_decides_what_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("A.md"), "Wiki [[B]] and [md](B.md).\n").unwrap();
+    std::fs::write(root.join("B.md"), "\n").unwrap();
+    let sc = VaultScanner::new(Arc::new(|| {})).unwrap();
+    sc.set_read_options(links::ReadOptions { wikilinks: false });
+    sc.mount(root.clone());
+    let ix = latest(&sc);
+    let literals = |ix: &VaultIndex| -> Vec<String> {
+        ix.backlinks()
+            .of("B.md")
+            .iter()
+            .map(|b| b.literal.to_string())
+            .collect()
+    };
+    assert_eq!(literals(&ix), ["[md](B.md)"]);
+    sc.set_read_options(links::ReadOptions { wikilinks: true });
+    let ix = latest(&sc);
+    assert_eq!(literals(&ix), ["[[B]]", "[md](B.md)"]);
+}
+
 /// The newest snapshot once the scanner has finished everything asked of it (one must come).
 fn latest(sc: &VaultScanner) -> Arc<VaultIndex> {
     let mut ix = sc.recv_timeout(HANG_GUARD).expect("a snapshot");

@@ -65,7 +65,7 @@ use crate::Wake;
 
 pub mod links;
 pub mod tags;
-use links::{BacklinkIndex, NoteFacts};
+use links::{BacklinkIndex, NoteFacts, ReadOptions};
 use tags::TagIndex;
 
 /// NFC form of `s`.
@@ -1101,6 +1101,8 @@ enum Cmd {
     Mount(PathBuf),
     Changed(PathBuf),
     Rescan,
+    /// Notes are read with these options from now on (every note is read again).
+    Read(ReadOptions),
 }
 
 /// Keeps a [`VaultIndex`] of the mounted folder current on a background thread.
@@ -1195,6 +1197,8 @@ struct ScanState {
     /// Notes (disk vault paths) whose links changed since `backlinks` was built, or that went
     /// away.
     changed_links: BTreeSet<String>,
+    /// How notes are read.
+    read: ReadOptions,
 }
 
 /// What identifies a version of a note for the note reader: size and modification time.
@@ -1322,7 +1326,7 @@ impl ScanState {
             }
             self.stale.remove(&rel);
             let stamp = self.stamp(&rel);
-            let facts = links::read_note(&self.abs_disk(&rel));
+            let facts = links::read_note(&self.abs_disk(&rel), self.read);
             self.note_read(rel, stamp, facts);
         }
     }
@@ -1389,6 +1393,14 @@ impl ScanState {
             (nfc(rel), links)
         })
         .collect()
+    }
+
+    /// Reads notes with `read` from now on; when that changes, every note is read again.
+    fn set_read_options(&mut self, read: ReadOptions) {
+        if read != self.read {
+            self.read = read;
+            self.stale.extend(self.notes.keys().cloned());
+        }
     }
 
     fn remove_subtree(&mut self, dir: &str) {
@@ -1465,7 +1477,8 @@ impl ScanState {
                 None => return,
             }
         };
-        if !dir.is_empty() && self.files.contains(&dir) {
+        // a file (known, or new: a note just saved under a new name) stands for its folder
+        if !dir.is_empty() && (self.files.contains(&dir) || abs.is_file()) {
             dir = folder_of(&dir).to_string();
         }
         // Obsidian's settings may have changed (or the config folder appeared / went away);
@@ -1578,6 +1591,7 @@ impl VaultScanner {
                     tags_dirty: false,
                     backlinks: Arc::default(),
                     changed_links: BTreeSet::new(),
+                    read: ReadOptions::default(),
                 };
                 while let Ok(first) = cmd_rx.recv() {
                     if st.cancelled() {
@@ -1593,6 +1607,13 @@ impl VaultScanner {
                     let done = || {
                         worker_pending.fetch_sub(n, std::sync::atomic::Ordering::AcqRel);
                     };
+                    // read options apply whatever else the batch holds (a mount may follow)
+                    if let Some(o) = batch.iter().rev().find_map(|c| match c {
+                        Cmd::Read(o) => Some(*o),
+                        _ => None,
+                    }) {
+                        st.set_read_options(o);
+                    }
                     // the last mount wins; changes before it are moot
                     if let Some(i) = batch.iter().rposition(|c| matches!(c, Cmd::Mount(_))) {
                         batch.drain(..i);
@@ -1715,6 +1736,12 @@ impl VaultScanner {
     /// Walks the mounted folder again (the folder watch restarted).
     pub fn rescan(&self) {
         self.send(Cmd::Rescan);
+    }
+
+    /// Reads notes with `read` from now on (a Markdown setting changed); every note is read
+    /// again when it differs from before.
+    pub fn set_read_options(&self, read: ReadOptions) {
+        self.send(Cmd::Read(read));
     }
 
     /// The newest snapshot published since the last call, if any.

@@ -3,6 +3,10 @@
 //! that place. The list comes from the vault index ([`BacklinkIndex`]), built in the background
 //! from the files on disk; nothing here reads files, and the rows are rebuilt only when the index
 //! or the open note changes.
+//!
+//! The index can be older than a note (an edit not yet read, another program's change): a click
+//! checks that the link is still where it was read and otherwise looks for it nearby
+//! ([`locate`]); a link that cannot be found opens the note at its top.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,8 +23,8 @@ use crate::sidebar::{RowKind, SideLook, virtual_rows};
 enum Row {
     /// A linking note: the position of its first backlink and how many it has.
     Source { first: usize, count: usize },
-    /// One link: its position in [`BacklinkIndex::of`].
-    Mention(usize),
+    /// One link: its position in [`BacklinkIndex::of`] and its number within its note.
+    Mention { at: usize, nth: usize },
 }
 
 /// The rows of one note's backlinks, for the index generation and note they were built for.
@@ -36,8 +40,52 @@ struct Rows {
 #[derive(Default)]
 pub(crate) struct BacklinksView {
     rows: Option<Rows>,
-    /// Put the caret at this offset once this file is shown (a mention was clicked).
-    pending: Option<(PathBuf, usize)>,
+    /// A clicked link in another note: made once that note is shown, dropped when its open is
+    /// cancelled or fails.
+    pending: Option<Jump>,
+}
+
+/// Where a clicked backlink points: a note, the offset the link had when it was read, and the
+/// link as written there.
+#[derive(Clone, Debug)]
+struct Jump {
+    path: PathBuf,
+    offset: usize,
+    literal: Arc<str>,
+}
+
+/// How far from its old offset a moved link is looked for (bytes, each way).
+const RELOCATE_WINDOW: usize = 64 << 10;
+
+/// The offset of the link `literal` read at `offset` in `text` now: there if it still is,
+/// else the nearest copy within [`RELOCATE_WINDOW`]; `None` when it is gone.
+fn locate(text: &str, offset: usize, literal: &str) -> Option<usize> {
+    if text.get(offset..).is_some_and(|t| t.starts_with(literal)) {
+        return Some(offset);
+    }
+    if literal.is_empty() {
+        return None;
+    }
+    let lo = floor_char(text, offset.saturating_sub(RELOCATE_WINDOW));
+    let hi = ceil_char(text, (offset + RELOCATE_WINDOW + literal.len()).min(text.len()));
+    text[lo..hi]
+        .match_indices(literal)
+        .map(|(i, _)| lo + i)
+        .min_by_key(|&i| i.abs_diff(offset))
+}
+
+fn floor_char(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_char(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
 }
 
 impl BacklinksView {
@@ -70,7 +118,11 @@ fn build_rows(links: &[Backlink]) -> (Vec<Row>, usize) {
     while i < links.len() {
         let count = links[i..].iter().take_while(|b| b.source == links[i].source).count();
         rows.push(Row::Source { first: i, count });
-        rows.extend((i..i + count).map(Row::Mention));
+        rows.extend(
+            (i..i + count)
+                .enumerate()
+                .map(|(k, at)| Row::Mention { at, nth: k + 1 }),
+        );
         sources += 1;
         i += count;
     }
@@ -82,10 +134,11 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// A clicked row: open the note at vault path `source` with the caret at `offset`.
+/// A clicked row: open the note at vault path `source` with the caret at its link.
 struct Pick {
     source: String,
     offset: usize,
+    literal: Arc<str>,
 }
 
 impl MarkiseApp {
@@ -134,40 +187,66 @@ impl MarkiseApp {
             empty_note(ui, look, &backlinks);
             return;
         }
-        if let Some(Pick { source, offset }) = backlink_rows(ui, look, &ix, links, &rows) {
-            self.open_backlink(ix.abs(&source), offset);
+        if let Some(p) = backlink_rows(ui, look, &ix, links, &rows) {
+            let jump = Jump {
+                path: ix.abs(&p.source),
+                offset: p.offset,
+                literal: p.literal,
+            };
+            self.open_backlink(jump);
         }
     }
 
-    /// Opens the note at `abs` (or stays in it) and puts the caret at `offset`.
-    fn open_backlink(&mut self, abs: PathBuf, offset: usize) {
-        if self.document_path() == Some(abs.as_path()) {
-            self.jump_to_char(offset);
+    /// Opens the note of `jump` (or stays in it) and puts the caret at its link.
+    fn open_backlink(&mut self, jump: Jump) {
+        if self.document_path() == Some(jump.path.as_path()) {
+            self.jump_to_link(&jump);
             return;
         }
-        self.backlinks_view.pending = Some((abs.clone(), offset));
-        self.open_known_file(abs);
+        let path = jump.path.clone();
+        self.backlinks_view.pending = Some(jump);
+        self.open_known_file(path);
     }
 
     /// A document was installed: a pending backlink jump into it is made.
     pub(super) fn backlinks_installed(&mut self, path: &Path) {
         match self.backlinks_view.pending.take() {
-            Some((p, offset)) if p == path => self.jump_to_char(offset),
-            // another document came first (the open was cancelled or replaced)
+            Some(j) if j.path == path => self.jump_to_link(&j),
+            // another document came first (the open was replaced)
             _ => {}
         }
     }
 
-    /// [`MarkiseApp::jump_to`] at the character boundary at or before `offset`: the index may
-    /// be older than the text (offsets come from the file as it was read).
-    fn jump_to_char(&mut self, offset: usize) {
-        let Some(d) = self.doc.as_ref() else { return };
-        let text = d.viewer.ed.session.text();
-        let mut at = offset.min(text.len());
-        while !text.is_char_boundary(at) {
-            at -= 1;
+    /// Per frame: a pending jump lives only while its note's open is under way — loading,
+    /// waiting for an answer about unsaved changes, or saving before it. A cancelled or failed
+    /// open drops it, so a later ordinary open of that note does not jump.
+    pub(super) fn backlinks_poll(&mut self) {
+        let Some(j) = &self.backlinks_view.pending else { return };
+        if !self.open_under_way(&j.path) {
+            self.backlinks_view.pending = None;
         }
-        self.jump_to(at);
+    }
+
+    /// An open of `path` is loading, waits for a question, or waits for a save.
+    fn open_under_way(&self, path: &Path) -> bool {
+        let then_opens = |t: &super::Then| matches!(t, super::Then::Open(p) if p == path);
+        let asked = match &self.ask {
+            Some(super::Ask::Unsaved(t)) => then_opens(t),
+            Some(super::Ask::BlockDraft(super::block_form::DraftNext::Then(t))) => then_opens(t),
+            _ => false,
+        };
+        let loading = self.load.as_ref().is_some_and(|l| l.path == path) || self.pending_open.iter().any(|p| p == path);
+        let saving = self.saving.as_ref().is_some_and(|s| then_opens(&s.then));
+        asked || loading || saving
+    }
+
+    /// Puts the caret at the link of `jump` in the open document, where it is now
+    /// ([`locate`]); nowhere when it is gone (the note stays at its top).
+    fn jump_to_link(&mut self, jump: &Jump) {
+        let Some(d) = self.doc.as_ref() else { return };
+        if let Some(at) = locate(d.viewer.ed.session.text(), jump.offset, &jump.literal) {
+            self.jump_to(at);
+        }
     }
 }
 
@@ -189,13 +268,14 @@ fn backlink_rows(ui: &mut Ui, look: &SideLook, ix: &VaultIndex, links: &[Backlin
         for row in &rows[range] {
             let (clicked, at) = match *row {
                 Row::Source { first, count } => (source_row(ui, look, ix, &links[first], count), first),
-                Row::Mention(i) => (mention_row(ui, look, ix, &links[i]), i),
+                Row::Mention { at, nth } => (mention_row(ui, look, &links[at], nth), at),
             };
             if clicked {
                 let b = &links[at];
                 pick = Some(Pick {
                     source: b.source.to_string(),
                     offset: b.offset,
+                    literal: b.literal.clone(),
                 });
             }
         }
@@ -203,28 +283,31 @@ fn backlink_rows(ui: &mut Ui, look: &SideLook, ix: &VaultIndex, links: &[Backlin
     pick
 }
 
-/// The stem of the note at `rel` (the path when the index no longer knows it).
-fn stem<'a>(ix: &'a VaultIndex, rel: &'a str) -> &'a str {
-    ix.file(rel).map_or(rel, |f| f.stem())
+/// The name a linking note is shown with: its name, or its path without `.md` when another
+/// file has the same name (two `Plan.md` in different folders stay apart).
+fn shown_name(ix: &VaultIndex, rel: &str) -> String {
+    ix.file(rel).map_or_else(|| rel.to_string(), |f| ix.shortest_link(f))
 }
 
-/// A linking note; a click opens it at its first link.
+/// A linking note with its number of links; a click opens it at its first link.
 fn source_row(ui: &mut Ui, look: &SideLook, ix: &VaultIndex, b: &Backlink, count: usize) -> bool {
     let full = format!("{} ({})", b.source, plural(count, "link"));
     let resp = look.row_named(
         ui,
         0,
         RowKind::File { markdown: true },
-        stem(ix, &b.source),
+        &shown_name(ix, &b.source),
         &full,
         false,
     );
+    super::tags::count_badge(ui, look, resp.rect, count);
     resp.clicked()
 }
 
-/// One link: its line, indented under its note.
-fn mention_row(ui: &mut Ui, look: &SideLook, ix: &VaultIndex, b: &Backlink) -> bool {
-    let full = format!("{}: {}", stem(ix, &b.source), b.context);
+/// Link `b`, the `nth` of its note: its line, indented under its note. The accessible name
+/// holds the note's path and the link's number in it, so equal lines stay apart.
+fn mention_row(ui: &mut Ui, look: &SideLook, b: &Backlink, nth: usize) -> bool {
+    let full = format!("{} link {nth}: {}", b.source, b.context);
     let resp = look.row_named(ui, 1, RowKind::File { markdown: true }, &b.context, &full, false);
     resp.clicked()
 }
@@ -237,8 +320,29 @@ mod tests {
         Backlink {
             source: source.into(),
             offset,
+            literal: "[[x]]".into(),
             context: format!("line {offset}").into(),
         }
+    }
+
+    /// Review of #292 (P3): two notes with one name show their paths.
+    #[test]
+    fn same_names_show_their_paths() {
+        let rels = ["A/Plan.md", "B/Plan.md", "Solo.md"].map(String::from);
+        let ix = VaultIndex::from_rels("/v".into(), rels, 1);
+        assert_eq!(shown_name(&ix, "A/Plan.md"), "A/Plan");
+        assert_eq!(shown_name(&ix, "B/Plan.md"), "B/Plan");
+        assert_eq!(shown_name(&ix, "Solo.md"), "Solo");
+    }
+
+    /// Review of #292 (P2): a link is found where it is now.
+    #[test]
+    fn links_are_located_again() {
+        assert_eq!(locate("ab [[x]] cd", 3, "[[x]]"), Some(3));
+        assert_eq!(locate("new text ab [[x]] cd", 3, "[[x]]"), Some(12));
+        assert_eq!(locate("[[x]] and [[x]] here", 9, "[[x]]"), Some(10));
+        assert_eq!(locate("gone", 3, "[[x]]"), None);
+        assert_eq!(locate("é[[x]]", 1, "[[x]]"), Some(2));
     }
 
     #[test]
@@ -250,10 +354,10 @@ mod tests {
             rows,
             [
                 Row::Source { first: 0, count: 2 },
-                Row::Mention(0),
-                Row::Mention(1),
+                Row::Mention { at: 0, nth: 1 },
+                Row::Mention { at: 1, nth: 2 },
                 Row::Source { first: 2, count: 1 },
-                Row::Mention(2),
+                Row::Mention { at: 2, nth: 1 },
             ]
         );
         let mut v = BacklinksView::default();

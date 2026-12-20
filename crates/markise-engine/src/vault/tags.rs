@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn note_text() {
-        let tags = |t: &str| super::super::links::note_facts(t).tags.to_vec();
+        let tags = |t: &str| super::super::links::note_facts(t, Default::default()).tags.to_vec();
         assert!(tags("plain text").is_empty());
         assert_eq!(tags("---\ntags: a\n---\nsee #b\n"), ["a", "b"]);
         assert_eq!(tags("\u{FEFF}---\ntags: [a]\n---\n"), ["a"]);

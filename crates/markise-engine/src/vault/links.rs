@@ -25,6 +25,9 @@ pub struct OutLink {
     pub offset: usize,
     /// The line the link is on (shared with the backlinks built from it).
     pub context: Arc<str>,
+    /// The link as written from `offset` (first line, bounded): finds it again in a changed
+    /// text.
+    pub literal: Arc<str>,
 }
 
 /// What the scanner keeps of one note: its tags and its outgoing links.
@@ -34,9 +37,32 @@ pub struct NoteFacts {
     pub links: Arc<[OutLink]>,
 }
 
+/// How notes are read for the index: the parts of the Markdown dialect that change which
+/// links a note has follow the user's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadOptions {
+    /// `[[wikilinks]]` are links (Preferences → Markdown → Wikilinks); off, they are text.
+    pub wikilinks: bool,
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        ReadOptions { wikilinks: true }
+    }
+}
+
+impl ReadOptions {
+    fn parse_options(self) -> markise_md::ParseOptions {
+        markise_md::ParseOptions {
+            wikilinks: self.wikilinks,
+            ..Default::default()
+        }
+    }
+}
+
 /// Reads the tags and links of the note at `path` with one parse (file I/O: worker threads
 /// only). Not a regular file, unreadable or larger than [`MAX_NOTE_BYTES`]: nothing.
-pub fn read_note(path: &Path) -> NoteFacts {
+pub fn read_note(path: &Path, opts: ReadOptions) -> NoteFacts {
     let Ok(m) = std::fs::metadata(path) else {
         return NoteFacts::default();
     };
@@ -46,17 +72,17 @@ pub fn read_note(path: &Path) -> NoteFacts {
     let Ok(bytes) = std::fs::read(path) else {
         return NoteFacts::default();
     };
-    note_facts(&String::from_utf8_lossy(&bytes))
+    note_facts(&String::from_utf8_lossy(&bytes), opts)
 }
 
-/// The tags and links of a note's text (default Markdown options, like the tag reader).
-pub fn note_facts(text: &str) -> NoteFacts {
+/// The tags and links of a note's text (default Markdown options but for `opts`).
+pub fn note_facts(text: &str, opts: ReadOptions) -> NoteFacts {
     let body = text.trim_start_matches('\u{FEFF}');
     // nothing to find: no `#`, no `[` and no front matter
     if !text.contains(['#', '[']) && !body.starts_with("---") {
         return NoteFacts::default();
     }
-    let doc = markise_md::Document::parse(text, markise_md::ParseOptions::default());
+    let doc = markise_md::Document::parse(text, opts.parse_options());
     NoteFacts {
         tags: markise_md::tags::document_tags(&doc).into(),
         links: local_links(&doc).into(),
@@ -75,6 +101,7 @@ fn local_links(doc: &markise_md::Document) -> Vec<OutLink> {
             dest: l.dest,
             offset: l.offset,
             context: l.context.into(),
+            literal: l.literal.into(),
         })
         .collect()
 }
@@ -88,6 +115,8 @@ pub struct Backlink {
     pub offset: usize,
     /// The line the link is on.
     pub context: Arc<str>,
+    /// The link as written from `offset` (first line, bounded).
+    pub literal: Arc<str>,
 }
 
 /// Every link between the notes of a snapshot, by the note linked to.
@@ -250,6 +279,7 @@ impl<'a, 'n> Resolver<'a, 'n> {
                     source: src.clone(),
                     offset: l.offset,
                     context: l.context.clone(),
+                    literal: l.literal.clone(),
                 };
                 resolved.push((target, b));
             }
@@ -287,7 +317,7 @@ mod tests {
 
     fn notes(list: &[(&str, &str)]) -> BTreeMap<String, Arc<[OutLink]>> {
         list.iter()
-            .map(|(rel, text)| (rel.to_string(), note_facts(text).links))
+            .map(|(rel, text)| (rel.to_string(), note_facts(text, ReadOptions::default()).links))
             .collect()
     }
 
@@ -348,10 +378,13 @@ mod tests {
 
     #[test]
     fn facts_read_tags_and_links_in_one_pass() {
-        let f = note_facts("---\ntags: [a]\n---\n#b see [[X]] and [y](https://y.z)\n");
+        let f = note_facts(
+            "---\ntags: [a]\n---\n#b see [[X]] and [y](https://y.z)\n",
+            ReadOptions::default(),
+        );
         assert_eq!(&*f.tags, ["a", "b"]);
         assert_eq!(f.links.len(), 1);
         assert_eq!(f.links[0].dest, LinkDest::Wiki("X".into()));
-        assert_eq!(note_facts("plain text"), NoteFacts::default());
+        assert_eq!(note_facts("plain text", ReadOptions::default()), NoteFacts::default());
     }
 }

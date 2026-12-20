@@ -156,7 +156,10 @@ fn main() {
         .filter(|f| f.is_note())
         .map(|f| {
             let text = std::fs::read_to_string(base.join(&f.rel)).unwrap();
-            (f.rel.clone(), markise_engine::vault::links::note_facts(&text).links)
+            (
+                f.rel.clone(),
+                markise_engine::vault::links::note_facts(&text, Default::default()).links,
+            )
         })
         .collect();
     time("backlink index build (10k notes, 30k links)", 5, || {

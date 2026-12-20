@@ -92,6 +92,10 @@ in it. Click a line to open that note with the cursor at the link; click the not
 open it at its first link. Links in code are not counted, and a note's links to itself are left
 out.
 
+With **Wikilinks** turned off in Preferences → Markdown, `[[…]]` is plain text, so it is not
+counted here either; Markdown links still are. If a note changed since it was read, a click
+finds the link where it is now, or opens the note at its top when the link is gone.
+
 Backlinks work in any folder, not only in vaults. They follow the files on disk: the list
 updates when a note is saved or changed by another program, not while you type. Notes larger
 than 4 MB are not read. Mentions of a note's name without a link ("unlinked mentions") are not
