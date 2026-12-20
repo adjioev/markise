@@ -17,6 +17,9 @@ pub type FoldState = Vec<(usize, FoldKind)>;
 #[derive(Default)]
 pub struct FoldMemory {
     by_path: HashMap<PathBuf, FoldState>,
+    /// The folds kept for a document shown in part (progressive open), by its id: put back
+    /// when the whole of it is in, as most of them lie past the part.
+    pending: Option<(u64, FoldState)>,
 }
 
 impl FoldMemory {
@@ -55,20 +58,52 @@ impl MarkiseApp {
         &self.folds
     }
 
-    /// Keeps the open document's folds for the session.
+    /// Keeps the open document's folds for the session; a document still in part keeps those
+    /// waiting for the rest too.
     pub(super) fn remember_folds(&mut self) {
-        if let Some(d) = &self.doc
-            && !d.untitled
-        {
-            self.folds.keep(&d.path, d.viewer.ed.view.fold_state());
+        let Some(d) = self.doc.as_ref().filter(|d| !d.untitled) else {
+            return;
+        };
+        let mut folds = d.viewer.ed.view.fold_state();
+        if let Some((_, waiting)) = self.folds.pending.as_ref().filter(|(id, _)| *id == d.id) {
+            folds = merged(folds, waiting);
+        }
+        self.folds.keep(&d.path, folds);
+    }
+
+    /// What was kept for this document, in its new viewer. Shown in part, it gets those in the
+    /// part now and all of them when the rest is in ([`MarkiseApp::complete_folds`]).
+    pub(super) fn bring_back_folds(&mut self) {
+        let Some(d) = &mut self.doc else { return };
+        self.folds.pending = None;
+        let Some(folds) = self.folds.of(&d.path) else { return };
+        d.viewer.ed.view.restore_folds(folds);
+        if d.partial {
+            self.folds.pending = Some((d.id, folds.clone()));
         }
     }
 
-    /// What was kept for this document, in its new viewer.
-    pub(super) fn bring_back_folds(&mut self) {
-        let Some(d) = &mut self.doc else { return };
-        if let Some(folds) = self.folds.of(&d.path) {
-            d.viewer.ed.view.restore_folds(folds);
+    /// The whole of document `id` is in: the folds kept for it are put back with those made
+    /// meanwhile.
+    pub(super) fn complete_folds(&mut self, id: u64) {
+        let Some((_, waiting)) = self.folds.pending.take_if(|(p, _)| *p == id) else {
+            return;
+        };
+        let Some(d) = self.doc.as_mut().filter(|d| d.id == id) else {
+            return;
+        };
+        let all = merged(d.viewer.ed.view.fold_state(), &waiting);
+        d.viewer.ed.view.restore_folds(&all);
+    }
+}
+
+/// `a` and the folds of `b` at other starts.
+fn merged(mut a: FoldState, b: &FoldState) -> FoldState {
+    for &(start, kind) in b {
+        if !a.iter().any(|f| f.0 == start) {
+            a.push((start, kind));
         }
     }
+    a.sort_by_key(|f| f.0);
+    a
 }

@@ -286,3 +286,74 @@ fn a_source_find_hit_in_a_fold_shows_on_screen() {
         "the hit's line {line}, top line {top}"
     );
 }
+
+type Gate = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+/// Holds the loader's rest thread before it parses while the gate is closed.
+fn gate_hook(gate: &Gate) -> markise_engine::load::StageHook {
+    let g = gate.clone();
+    std::sync::Arc::new(move |st, _| {
+        if st == markise_engine::load::Stage::Parse && std::thread::current().name() == Some("markise-load-rest") {
+            let (m, cv) = &*g;
+            let mut held = m.lock().unwrap();
+            while *held {
+                held = cv.wait(held).unwrap();
+            }
+        }
+    })
+}
+
+/// Review of #298: a document opened again in part (progressive open) gets back the folds past
+/// the part once the rest is in.
+#[test]
+fn folds_past_the_first_part_come_back_with_the_rest() {
+    let d = dir("progressive");
+    let big = std::fs::canonicalize(&d).unwrap().join("big.md");
+    let mut text = String::new();
+    for k in 0..60 {
+        text.push_str(&format!(
+            "## Part {k}\n\n{}\n\n",
+            "Words of a paragraph that fill the file. ".repeat(20)
+        ));
+    }
+    std::fs::write(&big, &text).unwrap();
+    let other = d.join("other.md");
+    std::fs::write(&other, "# Other\n").unwrap();
+    let gate: Gate = Default::default();
+    let app = MarkiseApp::new(AppOptions {
+        open: vec![big.clone()],
+        progressive: Some(markise_engine::load::ProgressiveOpts {
+            min_bytes: 16 << 10,
+            prefix_bytes: 4 << 10,
+        }),
+        load_hook: Some(gate_hook(&gate)),
+        ..common::no_watch()
+    });
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 800.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut MarkiseApp| app.ui(ui), app);
+    common::wait_until(&mut h, "the whole file", |a| {
+        a.model().is_some() && !a.is_loading() && !a.is_partial()
+    });
+    let deep = text.find("## Part 50").unwrap();
+    let v = h.state_mut().viewer().unwrap();
+    v.ed.view.ensure_offset(deep);
+    let i = v.ed.view.model().item_at_offset(deep);
+    assert!(v.ed.view.fold_item(i));
+    h.state_mut().open(other);
+    wait_loaded(&mut h);
+    *gate.0.lock().unwrap() = true;
+    h.state_mut().open(big);
+    common::wait_until(&mut h, "the first part", |a| a.is_partial());
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = false;
+        cv.notify_all();
+    }
+    common::wait_until(&mut h, "the rest", |a| !a.is_loading() && !a.is_partial());
+    common::run(&mut h);
+    let v = h.state_mut().viewer().unwrap();
+    let starts: Vec<usize> = v.ed.view.model().cross.view_folds().iter().map(|f| f.start).collect();
+    assert_eq!(starts, [deep]);
+}

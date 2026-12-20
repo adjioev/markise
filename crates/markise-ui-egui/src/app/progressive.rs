@@ -179,6 +179,7 @@ impl MarkiseApp {
         }
         d.fp_cache.set(None);
         let to = d.viewer.ed.session.revision().counter;
+        self.complete_folds(id);
         self.attach_continued(id, from, to);
         if let Some(label) = p.reparse {
             self.reparse_document(label);
