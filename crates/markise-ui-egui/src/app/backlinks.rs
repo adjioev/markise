@@ -82,10 +82,10 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// What a click in the list asks for.
-enum Pick {
-    /// Open this note at this offset.
-    At(String, usize),
+/// A clicked row: open the note at vault path `source` with the caret at `offset`.
+struct Pick {
+    source: String,
+    offset: usize,
 }
 
 impl MarkiseApp {
@@ -134,7 +134,7 @@ impl MarkiseApp {
             empty_note(ui, look, &backlinks);
             return;
         }
-        if let Some(Pick::At(source, offset)) = backlink_rows(ui, look, &ix, links, &rows) {
+        if let Some(Pick { source, offset }) = backlink_rows(ui, look, &ix, links, &rows) {
             self.open_backlink(ix.abs(&source), offset);
         }
     }
@@ -193,7 +193,10 @@ fn backlink_rows(ui: &mut Ui, look: &SideLook, ix: &VaultIndex, links: &[Backlin
             };
             if clicked {
                 let b = &links[at];
-                pick = Some(Pick::At(b.source.to_string(), b.offset));
+                pick = Some(Pick {
+                    source: b.source.to_string(),
+                    offset: b.offset,
+                });
             }
         }
     });
