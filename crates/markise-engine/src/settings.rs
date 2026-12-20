@@ -644,6 +644,8 @@ pub struct FileSettings {
     pub backups: bool,
     pub save_on_close: bool,
     pub record_recent: bool,
+    /// Reopen the last folder and document at start (key `restoreSession`, issue #290).
+    pub restore_session: bool,
 }
 impl Default for FileSettings {
     fn default() -> Self {
@@ -653,12 +655,20 @@ impl Default for FileSettings {
             backups: true,
             save_on_close: false,
             record_recent: true,
+            restore_session: true,
         }
     }
 }
 impl FileSettings {
     fn to_json(self) -> Value {
-        serde_json::json!({"enableAutoSave":self.autosave,"autoSaveTimer":self.autosave_minutes,"noUnsavedDraftsBackup":!self.backups,"saveOnClose":self.save_on_close,"noRecentFiles":!self.record_recent})
+        serde_json::json!({
+            "enableAutoSave": self.autosave,
+            "autoSaveTimer": self.autosave_minutes,
+            "noUnsavedDraftsBackup": !self.backups,
+            "saveOnClose": self.save_on_close,
+            "noRecentFiles": !self.record_recent,
+            "restoreSession": self.restore_session,
+        })
     }
     fn from_json(v: &Value) -> Option<Self> {
         let m = v.as_object()?;
@@ -672,6 +682,7 @@ impl FileSettings {
             backups: !m.get("noUnsavedDraftsBackup").and_then(Value::as_bool).unwrap_or(false),
             save_on_close: m.get("saveOnClose").and_then(Value::as_bool).unwrap_or(false),
             record_recent: !m.get("noRecentFiles").and_then(Value::as_bool).unwrap_or(false),
+            restore_session: m.get("restoreSession").and_then(Value::as_bool).unwrap_or(true),
         })
     }
 }
@@ -1732,6 +1743,27 @@ mod tests {
         let mut pending = SettingsPatch::default();
         pending.merge(patch.clone());
         assert_eq!(pending.files, patch.files);
+    }
+
+    /// Issue #290: session restore defaults to on, round-trips off, and is kept when absent.
+    #[test]
+    fn restore_session_defaults_on_and_round_trips() {
+        let s = Settings::from_json(r#"{"version":2,"files":{"enableAutoSave":true}}"#).unwrap();
+        assert!(s.files.restore_session && FileSettings::default().restore_session);
+        let off = FileSettings {
+            restore_session: false,
+            ..s.files
+        };
+        let patch = SettingsPatch {
+            files: Some(off),
+            ..Default::default()
+        };
+        let patch = SettingsPatch::from_json(&patch.to_json()).unwrap();
+        let mut changed = s;
+        patch.apply(&mut changed);
+        let changed = Settings::from_json(&changed.to_json()).unwrap();
+        assert!(!changed.files.restore_session);
+        assert!(changed.to_json().contains("\"restoreSession\": false"));
     }
 
     /// Issue #147: the settings file is replaced by a rename, which another process holding

@@ -45,6 +45,7 @@ mod safety;
 mod section_panel;
 mod sections;
 mod select_all;
+mod session;
 mod side_by_side;
 mod sidebar;
 mod site_blocks;

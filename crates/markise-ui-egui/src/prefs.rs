@@ -96,6 +96,7 @@ pub enum RowId {
     BackupDrafts,
     SaveOnClose,
     RecentRecording,
+    RestoreSession,
     AutosaveMinutes,
     KeyBindings,
     WordCount,
@@ -207,6 +208,13 @@ pub const ROWS: &[Row] = &[
         "Saving",
         "Remember recent files and folders",
         "recent history privacy",
+    ),
+    row(
+        R::RestoreSession,
+        S::General,
+        "Startup",
+        "Reopen the last folder and document at start",
+        "session restore reopen startup launch last open",
     ),
     row(
         R::KeyBindings,
@@ -1588,12 +1596,13 @@ fn row_ui(ui: &mut Ui, p: &Palette, r: &Row, v: &Values, out: &mut Vec<Change>) 
                 out.push(Change::Source(SourceSettings { font_size: size, ..s }));
             }
         }
-        R::Autosave | R::BackupDrafts | R::SaveOnClose | R::RecentRecording => {
+        R::Autosave | R::BackupDrafts | R::SaveOnClose | R::RecentRecording | R::RestoreSession => {
             let mut f = v.files;
             let value = match r.id {
                 R::Autosave => &mut f.autosave,
                 R::BackupDrafts => &mut f.backups,
                 R::SaveOnClose => &mut f.save_on_close,
+                R::RestoreSession => &mut f.restore_session,
                 _ => &mut f.record_recent,
             };
             if let Some(on) = switch(ui, *value) {

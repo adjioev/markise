@@ -164,6 +164,8 @@ fn main() -> eframe::Result {
         clipboard_files: std::sync::Arc::new(SystemClipboardFiles),
         // the welcome tutorial at the first launch (issue #63)
         welcome: true,
+        // reopen the last folder and document (issue #290; setting `files.restoreSession`)
+        session: true,
         // the update check's HTTP client (issue #70; off in debug builds unless enabled)
         updates: update_client::source(),
         // blocks with no view, drawn by their site's code in a helper (ADR 0023)
