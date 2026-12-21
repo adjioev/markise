@@ -12,8 +12,32 @@ pub(super) struct QuickOpen {
     previous_focus: Option<egui::Id>,
     root: Option<PathBuf>,
 }
+impl QuickOpen {
+    /// Closes the window and stops its search (the keyboard focus is the caller's).
+    pub(super) fn close(&mut self) {
+        self.open = false;
+        self.search = None;
+    }
+
+    /// The focus to give back on closing, while the window is open.
+    pub(super) fn focus_to_restore(&self) -> Option<Option<egui::Id>> {
+        self.open.then_some(self.previous_focus)
+    }
+
+    /// See [`MarkiseApp::retarget_finders`].
+    pub(super) fn retarget_focus(&mut self, gone: &[egui::Id], to: Option<egui::Id>) {
+        super::palette::retarget(&mut self.previous_focus, gone, to);
+    }
+}
 impl MarkiseApp {
     pub(super) fn open_quick(&mut self, ctx: &Context) {
+        let previous_focus = self.focus_behind_finders(ctx);
+        self.show_quick(String::new(), previous_focus);
+    }
+
+    /// Opens Quick Open with `query`; `previous_focus` gets the keyboard back when it closes.
+    pub(super) fn show_quick(&mut self, query: String, previous_focus: Option<egui::Id>) {
+        self.palette.open = false;
         let mut roots: Vec<_> = self.tree.as_ref().map(|t| vec![t.root.clone()]).unwrap_or_default();
         if let Some(p) = self.document_path().and_then(Path::parent)
             && !roots.iter().any(|r| p.starts_with(r))
@@ -32,8 +56,9 @@ impl MarkiseApp {
             open: true,
             root,
             search: Some(search),
+            query,
             focus: true,
-            previous_focus: ctx.memory(|m| m.focused()),
+            previous_focus,
             ..Default::default()
         };
         self.quick_query();
@@ -93,11 +118,12 @@ impl MarkiseApp {
             .show(ctx, |ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.quick.query)
-                        .hint_text("Find a file by name…")
+                        .hint_text("Find a file by name… (> for commands)")
                         .desired_width(f32::INFINITY),
                 );
                 if self.quick.focus {
-                    field.request_focus();
+                    let chars = self.quick.query.chars().count();
+                    super::palette::focus_field_at_end(ui, &field, chars);
                     self.quick.focus = false;
                 }
                 changed = field.changed();
@@ -145,19 +171,31 @@ impl MarkiseApp {
                 ui.separator();
                 ui.weak("Arrow keys: select    Enter: open    Esc: close");
             });
+        if changed && self.quick.query.starts_with(crate::palette::COMMAND_PREFIX) {
+            self.quick_to_palette();
+            return;
+        }
         if changed {
             self.quick_query();
         }
         if !open || escape || choose.is_some() {
-            self.quick.open = false;
-            self.quick.search = None;
-            if let Some(id) = self.quick.previous_focus.take() {
-                ctx.memory_mut(|m| m.request_focus(id));
-            }
+            self.quick.close();
+            let previous = self.quick.previous_focus.take();
+            self.restore_focus(ctx, previous);
         }
         if let Some(p) = choose {
             self.open_known_file(p);
         }
+    }
+}
+
+impl MarkiseApp {
+    /// A query starting with `>` asks for commands: the palette takes over with it.
+    fn quick_to_palette(&mut self) {
+        let query = std::mem::take(&mut self.quick.query);
+        let previous_focus = self.quick.previous_focus.take();
+        self.quick.close();
+        self.show_palette(query, previous_focus, true);
     }
 }
 

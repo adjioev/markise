@@ -26,6 +26,8 @@ pub(super) struct FindState {
     practice_generation: u64,
     navigation: Option<bool>,
     query_id: Option<egui::Id>,
+    /// The replacement field (last frame).
+    replacement_id: Option<egui::Id>,
     /// Only the exact post-Replace-All revision can be undone by the panel button.
     undo: Option<(u64, u64)>,
     error: Option<String>,
@@ -74,21 +76,34 @@ impl MarkiseApp {
             w.cancel(self.find.generation);
         }
     }
+    /// Gives the document the keyboard (the source pane where it shows).
+    pub(super) fn focus_document(&mut self) {
+        let source = self.source_visible || self.side_by_side;
+        if let Some(d) = &mut self.doc {
+            if source {
+                d.source_ui.request_focus();
+            } else {
+                d.viewer.request_refocus();
+            }
+        }
+    }
     pub fn close_find(&mut self) {
         self.find.open = false;
         if self.find.operation.is_some() {
             self.find_invalidate();
         }
-        if let Some(ctx) = &self.ctx {
-            if let Some(id) = self.find.focus_before.take() {
-                ctx.memory_mut(|m| m.request_focus(id));
-            } else if let Some(d) = &mut self.doc {
-                if self.source_visible || self.side_by_side {
-                    d.source_ui.request_focus();
-                } else {
-                    d.viewer.request_refocus();
-                }
-            }
+        let before = self.find.focus_before.take();
+        if self.finder_open() {
+            // Quick Open or the palette keeps the keyboard; it gives it back past the gone fields
+            let fields: Vec<egui::Id> = [self.find.query_id, self.find.replacement_id]
+                .into_iter()
+                .flatten()
+                .collect();
+            self.retarget_finders(&fields, before);
+            return;
+        }
+        if let Some(ctx) = self.ctx.clone() {
+            self.restore_focus(&ctx, before);
         }
     }
     pub fn find_next(&mut self, backwards: bool) {
@@ -410,11 +425,12 @@ impl MarkiseApp {
                         let label = ui.label("Replace with");
                         let reserve = if narrow { 0.0 } else { 162.0 };
                         let width = (ui.available_width() - reserve).max(80.0);
-                        ui.add_sized([width, 24.0], egui::TextEdit::singleline(&mut self.find.replacement)
+                        let field = ui.add_sized([width, 24.0], egui::TextEdit::singleline(&mut self.find.replacement)
                             .id_salt("document-find-replacement")
                             .hint_text("Replacement text"))
-                            .labelled_by(label.id)
-                            .on_hover_text(if self.find.query.regex { "Regex captures: $1, ${name}. Use $$ for a literal $." } else { "Leave empty to delete matching text." });
+                            .labelled_by(label.id);
+                        self.find.replacement_id = Some(field.id);
+                        field.on_hover_text(if self.find.query.regex { "Regex captures: $1, ${name}. Use $$ for a literal $." } else { "Leave empty to delete matching text." });
                         if !narrow {
                             if ui.add_enabled(ready, egui::Button::new("Replace")).clicked() { replace = Some(false); }
                             if ui.add_enabled(ready_all, egui::Button::new("Replace All")).on_hover_text(all_tip).on_disabled_hover_text(all_tip).clicked() { replace = Some(true); }
@@ -451,7 +467,8 @@ impl MarkiseApp {
         if old != self.find.query {
             self.find_invalidate();
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        // Quick Open and the palette sit above the bar: Escape is theirs first
+        if !self.finder_open() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             close = true;
         }
         if close {

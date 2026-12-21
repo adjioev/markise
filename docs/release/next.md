@@ -4,6 +4,15 @@ Changes on `main` since 0.1.0-beta.2, collected for the next release notes. When
 release, copy this into `docs/release/<version>.md` (keep the structure of
 `docs/release/0.1.0-beta.2.md`) and empty this file.
 
+## Commands
+
+- **View → Command Palette…** (Shift+Cmd+P, Ctrl+Shift+P) lists every menu command with its menu
+  and shortcut and runs the one you pick, from the keyboard. Commands that cannot run now are
+  greyed out; the commands you ran last (since Markise started) come first. Typing `>` in Quick
+  Open switches to it.
+- The palette and Quick Open find names typed in Cyrillic or with the Russian keyboard layout on
+  (`zametki` finds `заметки.md`, `ыекщтп` finds Strong).
+
 ## Text
 
 - Document text is now shaped and drawn by a new text engine (parley), for every document and

@@ -38,6 +38,10 @@ folder. Type a few letters of the name — they need not be next to each other �
 <kbd>Enter</kbd>. Recent files are listed first. Very large folders are searched up to their
 first 100,000 entries.
 
+Names in Cyrillic are found from Latin letters too (`zametki` finds `заметки.md`), and so is a
+name typed with the wrong keyboard layout on. Type <kbd>&gt;</kbd> first to search commands
+instead of files (the command palette; see [Keyboard shortcuts](shortcuts.md)).
+
 ## Links between notes
 
 Markise understands wikilinks (**Preferences → Markdown → Wikilinks**, on by default):

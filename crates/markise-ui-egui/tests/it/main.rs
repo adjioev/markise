@@ -13,6 +13,7 @@ mod block_packages;
 mod block_views;
 mod callouts;
 mod code_tools;
+mod command_palette;
 mod common;
 mod common_html;
 mod diagrams;

@@ -515,6 +515,8 @@ impl MarkiseApp {
             .get("view.sourceMode")
             .map_or("Source Code Mode", |s| s.desc.label);
         let mut entries = vec![
+            self.app_item(crate::palette::PALETTE_COMMAND, true, Check::None),
+            Entry::Separator,
             self.app_item("view.readMode", has_doc, Check::Toggle(self.read_mode_on())),
             Entry::Separator,
             self.app_item("view.rendered", has_doc, Check::Radio(mode == ViewMode::Rendered)),
@@ -759,6 +761,7 @@ impl MarkiseApp {
             "view.switchAllBlockViews" => return self.switch_all_block_views(),
             "view.readMode" => return self.toggle_read_mode(),
             "file.quickOpen" => self.open_quick(ctx),
+            crate::palette::PALETTE_COMMAND => self.open_palette(ctx),
             "file.clearRecent" => self.clear_recent_paths(),
             "file.recover" => self.workflow.show_recovery = true,
             "find.open" => self.open_find(false),

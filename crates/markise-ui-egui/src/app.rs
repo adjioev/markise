@@ -65,6 +65,7 @@ mod image_edit;
 mod insert_table;
 mod menus;
 mod package;
+mod palette;
 mod prefs;
 mod progressive;
 mod quick_open;
@@ -523,6 +524,8 @@ pub struct MarkiseApp {
     find: find::FindState,
     workflow: workflow::Workflow,
     quick: quick_open::QuickOpen,
+    /// The command palette (issue #289).
+    palette: palette::Palette,
     tab: Tab,
     /// Recent files of the session and the sidebar's collapsed sections.
     side: crate::sidebar::SideState,
@@ -685,6 +688,7 @@ impl MarkiseApp {
             find: Default::default(),
             workflow: Default::default(),
             quick: Default::default(),
+            palette: Default::default(),
             tab: Tab::Outline,
             side: Default::default(),
             tree: None,
@@ -2623,6 +2627,7 @@ impl MarkiseApp {
         self.attach_pre_input(ctx);
         self.image_edit_frame(ctx);
         self.quick_window(ctx);
+        self.palette_window(ctx);
         self.block_library_window(ctx);
         self.shortcuts_window(ctx);
         self.central(ui);
