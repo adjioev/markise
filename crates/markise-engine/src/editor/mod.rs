@@ -766,6 +766,7 @@ impl EditorSession {
             hints: self.doc.hints().clone(),
             source_mode: false,
             prefs: self.prefs,
+            probe: false,
         }
     }
 

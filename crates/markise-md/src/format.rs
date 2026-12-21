@@ -1888,7 +1888,8 @@ impl Document {
                 a -= 1;
             }
         }
-        let rich = self.inline(InlineSource::Lines(&leaf.lines), 0);
+        let scope = self.inline_scope(&leaf.kind, &leaf.lines, a, z);
+        let rich = self.inline(InlineSource::Lines(&scope), 0);
         // inline spans the split crosses, outermost first
         let mut spans: Vec<&InlineNode> = Vec::new();
         fn crossing<'r>(nodes: &'r [InlineNode], a: u32, z: u32, out: &mut Vec<&'r InlineNode>) {
@@ -2339,7 +2340,12 @@ impl EditBehavior for Document {
         if id == planners::LINK || id == planners::IMAGE {
             return self.can_link(id == planners::IMAGE, req);
         }
-        self.plan(id, req).is_ok()
+        // planners may skip building patches proportional to their block (issue #302)
+        let probe = PlanRequest {
+            probe: true,
+            ..req.clone()
+        };
+        self.plan(id, &probe).is_ok()
     }
 
     fn plan_checked(&self, id: PlannerId, req: &PlanRequest) -> bool {

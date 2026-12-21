@@ -11,11 +11,29 @@ pub(crate) mod select;
 pub(crate) mod structure;
 pub(crate) mod tables;
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use markise_doc::{LeafKind, Patch, PatchSet, Span};
 
 use crate::Document;
+
+impl Document {
+    /// The content lines whose inline parse decides positions `a..=b` of a leaf (`kind`,
+    /// content `lines`): its lines,
+    /// or for a paragraph drawn in segments only the segments holding `a..=b` — inline markup
+    /// does not cross a segment border, as the layout draws it (ADR 0002), and the work of a
+    /// planner stays proportional to the edit, not to the paragraph (issue #302).
+    pub(crate) fn inline_scope<'l>(&self, kind: &LeafKind, lines: &'l [Span], a: usize, b: usize) -> Cow<'l, [Span]> {
+        if *kind != LeafKind::Paragraph {
+            return Cow::Borrowed(lines);
+        }
+        match markise_doc::segment::segment_window(self.text(), lines, a, b.max(a)) {
+            Some(window) => Cow::Owned(window),
+            None => Cow::Borrowed(lines),
+        }
+    }
+}
 
 /// Collects edits in pre-edit coordinates and builds a [`PatchSet`]. Insertions at the same
 /// offset are concatenated in `rank` order (then push order); a deletion and an insertion at

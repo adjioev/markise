@@ -175,11 +175,14 @@ impl Document {
                 if a < content.start || b > content.end {
                     return Err(PlanError::NotApplicable("the selection spans several blocks"));
                 }
-                let rich = self.inlines(&leaf);
+                // a paragraph drawn in segments: the segments around the selection (#302)
+                let scope = self.inline_scope(&leaf.kind, &leaf.lines, a, b);
+                let base = scope.first().map_or(content.start, |l| l.start);
+                let rich = self.inline(markise_doc::InlineSource::Lines(&scope), base);
                 if exact {
-                    lines = leaf.lines.clone();
+                    lines = scope.into_owned();
                 }
-                (content.start, rich)
+                (base, rich)
             }
         };
         // widen through styled spans the selection cuts (`**a|b**` → the whole strong span)

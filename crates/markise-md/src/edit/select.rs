@@ -60,8 +60,10 @@ impl Document {
         best
     }
 
-    fn scope_ranges(&self, leaf: &LeafView) -> Vec<(usize, usize)> {
-        let rich = self.inline(InlineSource::Lines(&leaf.lines), 0);
+    /// Styled spans (content, then whole) around `a..b` (the inline scope, issue #302).
+    fn scope_ranges(&self, leaf: &LeafView, a: usize, b: usize) -> Vec<(usize, usize)> {
+        let scope = self.inline_scope(&leaf.kind, &leaf.lines, a, b);
+        let rich = self.inline(InlineSource::Lines(&scope), 0);
         let mut out = Vec::new();
         fn walk(ns: &[InlineNode], out: &mut Vec<(usize, usize)>) {
             for n in ns {
@@ -117,8 +119,10 @@ impl Document {
                 Some((line.start, line.end))
             }
             Unit::Scope => {
-                let mut cands: Vec<(usize, usize)> = if text_leaf(&leaf) {
-                    self.scope_ranges(&leaf)
+                // enablement: a styled span qualifies only inside the block, which then
+                // qualifies as well — no inline parse needed (issue #302)
+                let mut cands: Vec<(usize, usize)> = if text_leaf(&leaf) && !req.probe {
+                    self.scope_ranges(&leaf, r.start, r.end)
                 } else {
                     Vec::new()
                 };

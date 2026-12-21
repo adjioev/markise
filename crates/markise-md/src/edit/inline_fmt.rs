@@ -143,7 +143,8 @@ impl Document {
         let (s, e) = self.leaf_trim(leaf, a, b)?;
         #[cfg(test)]
         super::tests::PARSES.with(|v| v.set(v.get() + 1));
-        let rich = self.inline(InlineSource::Lines(&leaf.lines), 0);
+        let scope = self.inline_scope(&leaf.kind, &leaf.lines, s, e);
+        let rich = self.inline(InlineSource::Lines(&scope), 0);
         let (s, e) = normalize(&rich, s, e, st);
         Some(Part { s, e, rich })
     }

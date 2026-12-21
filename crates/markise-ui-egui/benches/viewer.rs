@@ -13,7 +13,7 @@
 //! - NFR-10: repaints requested after the document settled with no input.
 //! - ADR 0028: the same typing with spelling off and on (the system's checker), each on a
 //!   freshly opened document; `cargo bench -p markise-ui-egui --bench viewer -- spelling` runs
-//!   only this pair.
+//!   only this pair; `-- paragraph` only the pair in one 10 MB paragraph (issue #302).
 //!
 //! Runs the same `MarkiseApp::ui` as the desktop app, on a plain `egui::Context`.
 
@@ -241,6 +241,10 @@ fn main() {
     }
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
+    if std::env::args().any(|a| a == "paragraph") {
+        type_with_spelling(&one_paragraph());
+        return;
+    }
     if std::env::args().any(|a| a == "spelling") {
         type_with_spelling(&ten);
         type_with_spelling(&one_paragraph());
@@ -430,9 +434,7 @@ fn type_with_spelling(ten: &Path) {
         let (ctx, mut app, _) = open_with(ten, opts);
         let name = ten.file_name().and_then(|n| n.to_str()).unwrap_or("?");
         let label = format!(" ({name}, fresh, spelling {})", if on { "on" } else { "off" });
-        // typing in one 10 MB paragraph is slow without spelling too: fewer keystrokes there
-        let n = if name.contains("one-paragraph") { 100 } else { 1000 };
-        type_n(&ctx, &mut app, &label, n);
+        type_n(&ctx, &mut app, &label, 1000);
         for _ in 0..20 {
             frame(&ctx, &mut app, vec![]);
             std::thread::sleep(Duration::from_millis(10));

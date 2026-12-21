@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 memchr.workspace = true
+unicode-segmentation.workspace = true
 
 # resource::open_regular: non-blocking open (O_NONBLOCK)
 [target.'cfg(unix)'.dependencies]

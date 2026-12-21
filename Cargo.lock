@@ -2835,6 +2835,7 @@ dependencies = [
  "libc",
  "memchr",
  "proptest",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
 ]
 
