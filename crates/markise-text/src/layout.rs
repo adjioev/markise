@@ -400,6 +400,7 @@ impl TextEngine {
             BaseDir::Ltr => b.set_base_direction(parley::BaseDirection::Ltr),
             BaseDir::Rtl => b.set_base_direction(parley::BaseDirection::Rtl),
         }
+        cap_style_runs(&mut props, MAX_STYLE_RUNS.saturating_sub(2 * tabs.len()));
         for (r, p) in coalesce(props) {
             b.push(p, r);
         }
@@ -825,6 +826,33 @@ impl TextLayout {
     }
 }
 
+/// Parley indexes a layout's styles with `u16` and panics past that many style runs (issue
+/// #302: faster shaping let a scaling test reach it). Text past [`MAX_STYLE_RUNS`] runs takes
+/// the style of the last run kept: a paragraph that long (the app lays out segments of a few
+/// KiB) loses those runs' own styling rather than crashing.
+pub(crate) const MAX_STYLE_RUNS: usize = 60_000;
+
+/// Truncates `props` (ascending, non-overlapping) to the prefix that makes at most `max` style
+/// runs, counting two per change of properties (the run and a gap before it); the last kept
+/// entry then reaches to where the dropped ones ended.
+fn cap_style_runs<P: PartialEq>(props: &mut Vec<(Range<usize>, Vec<P>)>, max: usize) {
+    let mut runs = 0;
+    for i in 0..props.len() {
+        let joins = i > 0 && props[i - 1].0.end == props[i].0.start && props[i - 1].1 == props[i].1;
+        // a new run, and the gap before it (root style) may be one more
+        runs += if joins { 0 } else { 2 };
+        if runs > max && i > 0 {
+            // the rest takes the last kept run's style (its fonts and decorations)
+            let end = props.last().map_or(0, |p| p.0.end);
+            props.truncate(i);
+            if let Some(last) = props.last_mut() {
+                last.0.end = end;
+            }
+            return;
+        }
+    }
+}
+
 /// The pushes of `props` (ascending, non-overlapping ranges) with each property merged into
 /// the previous push of the same kind when that one ends where it starts with an equal value.
 /// Parley merges equal neighbouring styles anyway, so the layout is the same; but every push
@@ -852,7 +880,7 @@ fn coalesce<P: PartialEq>(props: Vec<(Range<usize>, Vec<P>)>) -> Vec<(Range<usiz
 
 #[cfg(test)]
 mod tests {
-    use super::coalesce;
+    use super::{MAX_STYLE_RUNS, cap_style_runs, coalesce};
 
     #[derive(Clone, Debug, PartialEq)]
     enum P {
@@ -881,5 +909,23 @@ mod tests {
                 (6..7, P::Brush(1)),
             ]
         );
+    }
+
+    /// Alternating properties past the limit are dropped, the prefix kept.
+    #[test]
+    fn style_runs_are_capped_below_parleys_limit() {
+        let mut props: Vec<(std::ops::Range<usize>, Vec<u8>)> =
+            (0..MAX_STYLE_RUNS).map(|i| (i..i + 1, vec![(i % 2) as u8])).collect();
+        cap_style_runs(&mut props, MAX_STYLE_RUNS);
+        assert_eq!(props.len(), MAX_STYLE_RUNS / 2);
+        assert_eq!(props[0], (0..1, vec![0]));
+        assert_eq!(
+            props.last().unwrap().0.end,
+            MAX_STYLE_RUNS,
+            "the tail keeps the last style"
+        );
+        let mut same: Vec<(std::ops::Range<usize>, Vec<u8>)> = (0..100_000).map(|i| (i..i + 1, vec![7])).collect();
+        cap_style_runs(&mut same, MAX_STYLE_RUNS);
+        assert_eq!(same.len(), 100_000, "equal neighbours make one run");
     }
 }
