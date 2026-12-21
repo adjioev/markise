@@ -183,6 +183,9 @@ pub(crate) type FindMatches = (u64, Arc<Vec<std::ops::Range<usize>>>, Option<usi
 
 pub struct DocViewer {
     pub(crate) find_rects: Vec<Rect>,
+    /// Spelling of the rendered view and of the Source Mode pane (ADR 0028).
+    pub(crate) spelling: crate::spelling::Spelling,
+    pub(crate) source_spelling: crate::spelling::Spelling,
     pub(crate) find_matches: Option<FindMatches>,
     pub(crate) find_reveal: bool,
     /// The editing session and its view.
@@ -348,6 +351,8 @@ impl DocViewer {
             last_press: None,
             last_visible: Vec::new(),
             find_rects: Vec::new(),
+            spelling: Default::default(),
+            source_spelling: Default::default(),
             find_matches: None,
             find_reveal: false,
             last_left: 0.0,
@@ -400,6 +405,24 @@ impl DocViewer {
             access: Default::default(),
             focus_look: FocusLook::default(),
         }
+    }
+
+    /// Turns spell checking on with `speller` or off (`None`) in both views (ADR 0028).
+    pub fn set_speller(&mut self, speller: Option<markise_spell::Speller>) {
+        if speller.is_some() != self.spelling.is_on() {
+            self.spelling.set_speller(speller.clone());
+            self.source_spelling.set_speller(speller);
+        }
+    }
+
+    /// Words the rendered view flagged in its last frame (ADR 0028).
+    pub fn flagged_words(&self) -> &[crate::spelling::Flagged] {
+        self.spelling.shown()
+    }
+
+    /// The spelling state of the rendered view (`source`: of the Source Mode pane).
+    pub fn spelling(&self, source: bool) -> &crate::spelling::Spelling {
+        if source { &self.source_spelling } else { &self.spelling }
     }
 
     /// Search highlight rectangles painted by the last rendered frame (screen coordinates).
@@ -1164,6 +1187,8 @@ impl DocViewer {
         for src in requests {
             images.request(&ctx, &src);
         }
+        // (squiggles before focus-mode dimming: dimmed blocks dim their squiggles too)
+        self.paint_spelling(&painter, &visible, pos2(left, rect.top()), parley, images);
         if self.focus_look.dim_others {
             self.dim_other_blocks(&painter, &visible, rect, theme);
         }
@@ -1917,6 +1942,8 @@ impl DocViewer {
             && let Some(p) = resp.interact_pointer_pos()
         {
             let pos = with_shaper(parley, |sh| self.hit_screen(p, rect.top(), sh, images));
+            let rev = self.ed.session.revision().counter;
+            self.spelling.aim(rev, pos.map(|p| p.offset));
             if let Some(pos) = pos {
                 let sel = self.ed.session.selection().primary();
                 let r = sel.range();
@@ -1928,7 +1955,9 @@ impl DocViewer {
             resp.request_focus();
         }
         let mut chosen = None;
+        let mut spell = None;
         resp.context_menu(|ui| {
+            spell = self.spelling_menu(ui);
             let enabled = |id: &str| self.command_enabled(id);
             // outside a table: Insert Table… (issue #164); in one: the Table submenu (it has it)
             if !enabled("table.addRowBelow")
@@ -1979,6 +2008,18 @@ impl DocViewer {
                 }
             }
         });
+        match spell {
+            Some((f, crate::spelling::Choice::Replace(with))) => {
+                if self.replace_word(&f, with, parley, images, rect.height()) {
+                    out.edited = true;
+                }
+            }
+            Some((f, _)) => {
+                self.spelling.forget_word(&f.word);
+                self.source_spelling.forget_word(&f.word);
+            }
+            None => {}
+        }
         if let Some(id) = chosen {
             if ASKING_COMMANDS.contains(&id) {
                 self.app_command = Some(id);
@@ -2048,6 +2089,110 @@ impl DocViewer {
                 self.hover = None;
             }
         }
+    }
+
+    /// Squiggles under the flagged words of the visible items (ADR 0028 §4); `origin`: the
+    /// column's left edge and the surface's top.
+    fn paint_spelling(
+        &mut self,
+        painter: &egui::Painter,
+        visible: &[markise_layout::Visible],
+        origin: Pos2,
+        parley: &mut ParleyText,
+        images: &TextureStore,
+    ) {
+        let sel = self.ed.session.selection().primary();
+        let caret = sel.is_caret().then_some(sel.focus.offset);
+        self.spelling.begin_frame(self.ed.session.revision().counter, caret);
+        if !self.spelling.is_on() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        self.paint_spelling_on(painter, visible, origin, parley, images);
+        self.spelling.add_cost(started.elapsed());
+    }
+
+    /// [`DocViewer::paint_spelling`] with spelling on.
+    fn paint_spelling_on(
+        &mut self,
+        painter: &egui::Painter,
+        visible: &[markise_layout::Visible],
+        origin: Pos2,
+        parley: &mut ParleyText,
+        images: &TextureStore,
+    ) {
+        let model = self.ed.view.model().clone();
+        let doc = self.ed.session.doc();
+        let lang = doc.language().unwrap_or_default();
+        let mut flagged = Vec::new();
+        let t0 = std::time::Instant::now();
+        for v in visible {
+            // a segment of a huge block: only its own lines or rows
+            let span = model.item_shown_span(v.idx);
+            let text = self.ed.session.text();
+            for f in self.spelling.item(doc, text, v.idx, span.start..span.end, &lang) {
+                flagged.push((v.idx, v.y, f.range));
+            }
+        }
+        self.spelling.add_lookup_cost(t0.elapsed());
+        if flagged.is_empty() {
+            return;
+        }
+        let spans = with_shaper(parley, |sh| {
+            let mut g = self.ed.geometry(sh, images);
+            let mut out = Vec::new();
+            for (idx, y, r) in flagged {
+                let d = vec2(origin.x, origin.y + y);
+                out.extend(g.ink_spans(idx, r).into_iter().map(|sp| sp.translate(d)));
+            }
+            out
+        });
+        for sp in &spans {
+            self.spelling.paint(painter, sp);
+        }
+    }
+
+    /// Replaces the flagged word `f` with `with` as one undo step.
+    fn replace_word(
+        &mut self,
+        f: &crate::spelling::Flagged,
+        with: String,
+        parley: &mut ParleyText,
+        images: &TextureStore,
+        vh: f32,
+    ) -> bool {
+        if !crate::spelling::still_there(self.ed.session.text(), f) {
+            return false;
+        }
+        let sel = Selection::single(DocPos::new(f.range.start), DocPos::new(f.range.end));
+        self.ed.set_selection(sel);
+        self.ed.session.close_typing();
+        // the menu took the keyboard: give it back to the document
+        self.request_refocus();
+        let ok = with_shaper(parley, |sh| {
+            self.exec("edit.insertText", &Params::text("text", with), sh, images, vh)
+        });
+        // the correction is its own undo step: typing after it starts a new one
+        self.ed.session.close_typing();
+        ok
+    }
+
+    /// The spelling part of the right-click menu, if the click was on a flagged word.
+    fn spelling_menu(&self, ui: &mut Ui) -> Option<(crate::spelling::Flagged, crate::spelling::Choice)> {
+        let rev = self.ed.session.revision().counter;
+        let (sp, f) = self.spelling.target(rev)?;
+        let lang = self.ed.session.doc().language().unwrap_or_default();
+        let c = crate::spelling::menu_items(ui, &sp, &lang, &f.word);
+        ui.separator();
+        if c.is_some() {
+            ui.close();
+        }
+        if let Some(c) = &c
+            && crate::spelling::apply_word_choice(&sp, &f.word, c)
+        {
+            ui.ctx().request_repaint();
+        }
+        c.map(|c| (f, c))
     }
 
     /// The suggestion whose source contains `offset` (cached per revision and offset).

@@ -251,3 +251,32 @@ plain text; rich text copied from other applications is not converted to Markdow
 **Preferences → Editor** controls auto-pairing of brackets and quotes (on by default),
 auto-pairing of Markdown markers, and smart punctuation (curly quotes, dashes), which is off by
 default. See [Settings](settings.md#editor).
+
+## Spelling
+
+Misspelled words get a red wavy underline, in the rendered view and in Source Code Mode. The word
+you are typing is checked once you leave it. Right-click an underlined word for:
+
+- up to six **suggestions** — choosing one replaces the word (one step to undo);
+- **Add to Dictionary** — the word is never flagged again, in any document. Markise keeps these
+  words in its own list, `dictionary.txt` next to `settings.json`, one word per line; you can edit
+  that file by hand;
+- **Ignore** — the word is not flagged again until you quit Markise.
+
+Only prose is checked: code, math, web addresses, links' targets, wikilinks, tags, HTML tags,
+front matter and Markdown markers are not. Numbers, words with digits or `_`, words in capitals
+only (acronyms) and words like `iPhone` are skipped.
+
+**Dictionaries.** Markise uses your system's spell checker and its dictionaries: on macOS the
+system's languages, on Windows the installed language packs, on Linux the Hunspell dictionaries in
+`/usr/share/hunspell` and the other usual folders (for example the `hunspell-en-us` package) or in
+`$DICPATH`. Markise ships no dictionaries; a language with no dictionary on your system is not
+checked.
+
+**Language.** A document is checked in the language of its front matter `lang` (`lang: de`,
+`lang: en-GB`), else in your system's language. A document whose language has no dictionary on
+your system is not checked. Words in another
+script than the dictionary's — Cyrillic words in an English document, Greek, Arabic, Chinese… —
+are never flagged; words of another language in the same script are.
+
+Turn spelling off in **Preferences → Editor → Check spelling as you type**.

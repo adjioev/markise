@@ -281,6 +281,18 @@ pub struct InkSpan {
     pub stroke: f32,
 }
 
+impl InkSpan {
+    /// The span moved by `d`.
+    pub fn translate(self, d: Vec2) -> InkSpan {
+        InkSpan {
+            x0: self.x0 + d.x,
+            x1: self.x1 + d.x,
+            baseline: self.baseline + d.y,
+            ..self
+        }
+    }
+}
+
 /// Which piece of an item a text block shows (ADR 0005 §4.3, ADR 0006 §2.3 / Q10). Ids are
 /// item-relative so cached layouts stay valid when text above the item changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

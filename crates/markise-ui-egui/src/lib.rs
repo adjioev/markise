@@ -26,6 +26,7 @@ pub mod side_by_side;
 pub mod sidebar;
 pub mod smooth_scroll;
 pub mod source;
+pub mod spelling;
 pub mod text_look;
 pub mod text_paint;
 pub mod themes;

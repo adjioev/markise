@@ -11,6 +11,9 @@
 //!   builds the AccessKit tree every frame); the platform adapter's own work is not included.
 //! - NFR-6 / NFR-7: resident memory after opening (process RSS, headless: no GPU driver).
 //! - NFR-10: repaints requested after the document settled with no input.
+//! - ADR 0028: the same typing with spelling off and on (the system's checker), each on a
+//!   freshly opened document; `cargo bench -p markise-ui-egui --bench viewer -- spelling` runs
+//!   only this pair.
 //!
 //! Runs the same `MarkiseApp::ui` as the desktop app, on a plain `egui::Context`.
 
@@ -88,8 +91,13 @@ fn bench_options() -> AppOptions {
 /// Starts an app, waits until the fonts are in, then opens `path` and measures to the first
 /// frame that paints the document.
 fn open(path: &Path) -> (Context, MarkiseApp, f64) {
+    open_with(path, bench_options())
+}
+
+/// [`open`] with these options.
+fn open_with(path: &Path, opts: AppOptions) -> (Context, MarkiseApp, f64) {
     let ctx = Context::default();
-    let mut app = MarkiseApp::new(bench_options());
+    let mut app = MarkiseApp::new(opts);
     frame(&ctx, &mut app, vec![]); // installs fonts
     frame(&ctx, &mut app, vec![]);
     let t = Instant::now();
@@ -166,6 +174,11 @@ fn keystroke(i: usize) -> (&'static str, Vec<Event>) {
 /// NFR-4: keystroke → frame (input, edit, layout, paint, tessellation) in the middle of the
 /// 10 MB document, p99 < 16 ms; per kind and overall.
 fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
+    type_n(ctx, app, label, 1000);
+}
+
+/// [`type_10mb`] with `n` keystrokes.
+fn type_n(ctx: &Context, app: &mut MarkiseApp, label: &str, n: usize) {
     let at = {
         let v = app.viewer().unwrap();
         let text = v.ed.session.text();
@@ -193,7 +206,7 @@ fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
     let len0 = app.viewer().unwrap().ed.session.text().len();
     let mut kinds: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
     let mut all = Vec::new();
-    for i in 0..1000 {
+    for i in 0..n {
         let (kind, events) = keystroke(i);
         let (t, _) = frame(ctx, app, events);
         let ms = t.as_secs_f64() * 1e3;
@@ -201,7 +214,7 @@ fn type_10mb(ctx: &Context, app: &mut MarkiseApp, label: &str) {
         all.push(ms);
     }
     let grew = app.viewer().unwrap().ed.session.text().len() as isize - len0 as isize;
-    println!("typing in the middle of the 10 MB document{label}, 1000 keystroke frames (document Δ{grew} B):");
+    println!("typing in the middle of the 10 MB document{label}, {n} keystroke frames (document Δ{grew} B):");
     for (kind, mut v) in kinds {
         let n = v.len();
         let (p50, p99, max) = (pct(&mut v, 0.5), pct(&mut v, 0.99), pct(&mut v, 1.0));
@@ -228,6 +241,11 @@ fn main() {
     }
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
+    if std::env::args().any(|a| a == "spelling") {
+        type_with_spelling(&ten);
+        type_with_spelling(&one_paragraph());
+        return;
+    }
 
     println!("M1 headless measurements (release, {})", std::env::consts::ARCH);
     for (label, path, budget, mem_budget) in [("1 MB", &one, 200.0, 80), ("10 MB", &ten, 1000.0, 300)] {
@@ -371,6 +389,67 @@ fn main() {
     let (ctx, mut app, _) = open(&ten);
     ctx.enable_accesskit();
     wheel_with_accesskit(&ctx, &mut app);
+    drop(app);
+    type_with_spelling(&ten);
+    type_with_spelling(&one_paragraph());
+}
+
+/// A 10 MB document that is one paragraph (soft line breaks only; ADR 0028: spelling works
+/// on the paragraph's visible segments, not on the whole paragraph).
+fn one_paragraph() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benches/corpus");
+    let p = dir.join("10mb-one-paragraph.md");
+    if !p.exists() {
+        std::fs::create_dir_all(&dir).unwrap();
+        let words = [
+            "quick", "brown", "fox", "jumps", "ovr", "lazy", "dog", "and", "teh", "end",
+        ];
+        let mut s = String::with_capacity(10 << 20);
+        let mut i = 0usize;
+        while s.len() < 10 << 20 {
+            for k in 0..12 {
+                s.push_str(words[(i * 7 + k * 3) % words.len()]);
+                s.push(' ');
+            }
+            s.push_str("line\n");
+            i += 1;
+        }
+        std::fs::write(&p, s).unwrap();
+    }
+    p
+}
+
+/// ADR 0028: typing with spelling off and on (the system's checker), each on a freshly opened
+/// document.
+fn type_with_spelling(ten: &Path) {
+    for on in [false, true] {
+        let opts = AppOptions {
+            spelling: on.then(markise_ui_egui::spelling::system_backend),
+            ..bench_options()
+        };
+        let (ctx, mut app, _) = open_with(ten, opts);
+        let name = ten.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+        let label = format!(" ({name}, fresh, spelling {})", if on { "on" } else { "off" });
+        // typing in one 10 MB paragraph is slow without spelling too: fewer keystrokes there
+        let n = if name.contains("one-paragraph") { 100 } else { 1000 };
+        type_n(&ctx, &mut app, &label, n);
+        for _ in 0..20 {
+            frame(&ctx, &mut app, vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (words, _) = app.flagged_words(false);
+        println!("  words flagged on screen after typing: {}", words.len());
+        let c = app.viewer().unwrap().spelling(false).cost();
+        if c.frames > 0 {
+            println!(
+                "  spelling on the UI thread: {} frames, mean {:.2} ms, max {:.2} ms (lookups max {:.2} ms)",
+                c.frames,
+                c.total.as_secs_f64() * 1e3 / c.frames as f64,
+                c.max.as_secs_f64() * 1e3,
+                c.lookups_max.as_secs_f64() * 1e3
+            );
+        }
+    }
 }
 
 /// Wheel scrolling through the 10 MB document while egui builds the AccessKit tree.

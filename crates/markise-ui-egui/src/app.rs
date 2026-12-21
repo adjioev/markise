@@ -159,6 +159,9 @@ pub struct AppOptions {
     /// What draws blocks by their site's code (ADR 0023). `None`: nothing does, and they stay cards.
     /// The app passes [`crate::viewer::system_web_helpers`]; tests pass a helper of their own or none.
     pub web_helpers: Option<crate::viewer::HelperSource>,
+    /// The spell checker (ADR 0028). Default: none, nothing is checked (tests, tools); the
+    /// desktop app passes [`markise_spell::system_backend`], tests a word list.
+    pub spelling: Option<markise_spell::BackendFactory>,
     /// Record the open folder and document at quit and reopen them at the next start
     /// (issue #290; the setting `files.restoreSession` turns it off). The desktop app sets
     /// it; tests opt in.
@@ -188,6 +191,7 @@ impl Default for AppOptions {
             watch: true,
             block_image_picker: None,
             web_helpers: None,
+            spelling: None,
             session: false,
         }
     }
@@ -494,6 +498,9 @@ pub struct MarkiseApp {
     wake: Option<Wake>,
     hooks: Hooks,
     web_helpers: Option<crate::viewer::HelperSource>,
+    /// The spell checker's backend and, once started, its thread (ADR 0028).
+    spell_backend: Option<markise_spell::BackendFactory>,
+    speller: Option<markise_spell::Speller>,
     load_hook: Option<StageHook>,
     doc: Option<DocState>,
     next_doc_id: u64,
@@ -678,6 +685,8 @@ impl MarkiseApp {
             wake: None,
             hooks: opts.hooks,
             web_helpers,
+            spell_backend: opts.spelling,
+            speller: None,
             watch: opts.watch,
             load_hook: opts.load_hook,
             doc: None,
@@ -777,6 +786,20 @@ impl MarkiseApp {
             session,
             focus: Default::default(),
         }
+    }
+
+    /// The spell thread while spelling is on (started on first use; ADR 0028).
+    fn speller_for_frame(&mut self) -> Option<markise_spell::Speller> {
+        if !self.themes.editing().spellcheck {
+            return None;
+        }
+        if self.speller.is_none() {
+            let factory = self.spell_backend.clone()?;
+            let wake = self.wake.clone()?;
+            let dict = self.themes.settings_file().map(|p| p.with_file_name("dictionary.txt"));
+            self.speller = Some(markise_spell::Speller::spawn(factory, wake, dict));
+        }
+        self.speller.clone()
     }
 
     // ------------------------------------------------------------------ accessors (tests)
@@ -941,6 +964,16 @@ impl MarkiseApp {
 
     pub fn viewer(&mut self) -> Option<&mut DocViewer> {
         self.doc.as_mut().map(|d| &mut d.viewer)
+    }
+
+    /// The words flagged by the last frame of the rendered view (`source`: of Source Mode) and
+    /// the screen boxes of their squiggles (ADR 0028; tests).
+    pub fn flagged_words(&self, source: bool) -> (Vec<crate::spelling::Flagged>, Vec<egui::Rect>) {
+        let Some(d) = self.doc.as_ref() else {
+            return Default::default();
+        };
+        let s = d.viewer.spelling(source);
+        (s.shown().to_vec(), s.painted().to_vec())
     }
 
     /// The document text while the source editor is open (tests).
@@ -2596,7 +2629,9 @@ impl MarkiseApp {
             self.apply_diagrams(self.themes.diagrams());
         }
         self.apply_key_bindings();
+        let speller = self.speller_for_frame();
         if let Some(d) = self.doc.as_mut() {
+            d.viewer.set_speller(speller);
             let mut p = self.themes.editing().to_prefs();
             p.rule_stars = d.viewer.ed.view.sections_on();
             if *d.viewer.ed.session.prefs() != p {

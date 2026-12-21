@@ -456,6 +456,13 @@ pub trait FormatDoc: EditBehavior + Send + Sync {
     fn source_tokens(&self, range: Range<usize>, out: &mut Vec<SourceToken>) {
         let _ = (range, out);
     }
+    /// The prose a spell checker reads in `range` (absolute; ADR 0028 §2): ascending,
+    /// non-overlapping byte ranges clipped to `range` are appended to `out`. Code, math, markup,
+    /// addresses, names of links and tags, metadata and syntax markers are left out. Default:
+    /// none (a format without it is never spell checked).
+    fn prose_ranges(&self, range: Range<usize>, out: &mut Vec<Range<usize>>) {
+        let _ = (range, out);
+    }
     /// Root for absolute resource paths (Markdown: front matter `typora-root-url`).
     fn resource_root(&self) -> Option<String> {
         None

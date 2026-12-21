@@ -581,6 +581,29 @@ pub fn selection_rects(l: &BlockLayout, r: Range<u32>) -> Vec<Rect> {
     out
 }
 
+/// Item-local ink spans (baseline, extents, stroke; [`crate::text::InkSpan`]) of the
+/// item-relative source range `r` in layout `l`: where a run decoration such as a spelling
+/// squiggle goes (ADR 0028 §4). Source bytes without rendered text have none.
+pub fn ink_spans(l: &BlockLayout, r: Range<u32>) -> Vec<crate::text::InkSpan> {
+    let mut out = Vec::new();
+    for f in frags(l) {
+        let a = r.start.max(f.lo);
+        let b = r.end.min(f.hi);
+        if a >= b {
+            continue;
+        }
+        let ta = f.map.to_text(a).unwrap_or(0) as usize;
+        let tb = f.map.to_text(b).unwrap_or(f.text.text().len() as u32) as usize;
+        if tb <= ta {
+            continue;
+        }
+        for sp in f.text.ink_spans(&(ta..tb)) {
+            out.push(sp.translate(f.pos.to_vec2()));
+        }
+    }
+    out
+}
+
 // ---- document level ------------------------------------------------------------------------
 
 /// The item holding `pos` and the item position.
@@ -1056,6 +1079,15 @@ impl Geometry<'_> {
         let a = r.start.saturating_sub(start) as u32;
         let b = r.end.saturating_sub(start).min(u32::MAX as usize) as u32;
         selection_rects(&l, a..b)
+    }
+
+    /// Item-local ink spans of item `i` for the document range `r` (see [`ink_spans`]).
+    pub fn ink_spans(&mut self, i: usize, r: Range<usize>) -> Vec<crate::text::InkSpan> {
+        let start = self.view.model().item_start(i);
+        let l = self.layout(i);
+        let a = r.start.saturating_sub(start) as u32;
+        let b = r.end.saturating_sub(start).min(u32::MAX as usize) as u32;
+        ink_spans(&l, a..b)
     }
 }
 

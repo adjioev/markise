@@ -79,6 +79,10 @@ Dependencies with licenses beyond MIT/Apache-2.0 (not vendored; see docs/spec/99
   copyleft; used unmodified as dependencies, sources at github.com/servo/rust-cssparser and
   github.com/upsuper/dtoa-short) — CSS tokenizer/rule parser for the theme importer
   (markise-theme, docs/adr/0003-theme-import.md).
+- spellbook 0.4 (crates.io) — MPL-2.0 (file-level copyleft; used unmodified as a dependency,
+  sources at github.com/helix-editor/spellbook) — reads Hunspell dictionaries for spell checking
+  (markise-spell, docs/adr/0028-spellcheck.md). Its hashbrown dependency is MIT OR Apache-2.0,
+  foldhash Zlib (below). No dictionary is bundled: the system's dictionaries are read at run time.
 
 - ICU4X (icu_segmenter, icu_properties, icu_normalizer, icu_locale_*, icu_provider,
   icu_collections and their data crates; zerovec, zerotrie, zerofrom, yoke, litemap, tinystr,
@@ -86,7 +90,7 @@ Dependencies with licenses beyond MIT/Apache-2.0 (not vendored; see docs/spec/99
   Unicode-3.0 (code and data) — line/word/grapheme segmentation and Unicode properties
   (ADR 0005). Unicode-3.0 code is allowed by AGENTS.md (owner decision 2026-10-27, TS-4).
 - brotli-decompressor 5, alloc-no-stdlib 2 (crates.io, via wuff) — BSD-3-Clause (/MIT) — WOFF2.
-- foldhash 0.2 (crates.io, via fontique/hashbrown) — Zlib.
+- foldhash 0.2 (crates.io, via fontique/hashbrown and spellbook) — Zlib.
 - winx 0.36 (crates.io, via cap-std / cap-primitives, Windows only) — Apache-2.0 WITH
   LLVM-exception (owner-approved 2026-10-28) — Windows file APIs behind the handle-relative
   note creation (markise-engine::vault). cap-std, cap-fs-ext, cap-primitives and their other

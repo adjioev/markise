@@ -267,6 +267,8 @@ pub struct EditingSettings {
     pub smart_punctuation: bool,
     /// `--` → em dash (instead of en dash, `---` → em dash).
     pub smart_dashes_em: bool,
+    /// Underline misspelled words (ADR 0028; key `editing.spellcheck`, default on).
+    pub spellcheck: bool,
 }
 
 impl Default for EditingSettings {
@@ -276,6 +278,7 @@ impl Default for EditingSettings {
             auto_pair_markdown: false,
             smart_punctuation: false,
             smart_dashes_em: false,
+            spellcheck: true,
         }
     }
 }
@@ -305,6 +308,7 @@ impl EditingSettings {
         m.insert("auto_pair_markdown".into(), Value::from(self.auto_pair_markdown));
         m.insert("smart_punctuation".into(), Value::from(self.smart_punctuation));
         m.insert("smart_dashes_em".into(), Value::from(self.smart_dashes_em));
+        m.insert("spellcheck".into(), Value::from(self.spellcheck));
         Value::Object(m)
     }
     fn from_json(v: &Value) -> Option<Self> {
@@ -316,6 +320,7 @@ impl EditingSettings {
             auto_pair_markdown: b("auto_pair_markdown", d.auto_pair_markdown),
             smart_punctuation: b("smart_punctuation", d.smart_punctuation),
             smart_dashes_em: b("smart_dashes_em", d.smart_dashes_em),
+            spellcheck: b("spellcheck", d.spellcheck),
         })
     }
 }
@@ -2089,6 +2094,9 @@ mod tests {
     fn editing_settings_default_and_round_trip() {
         let d = Settings::default();
         assert!(d.editing.auto_pair_brackets && !d.editing.auto_pair_markdown);
+        assert!(d.editing.spellcheck, "spelling is on by default (ADR 0028)");
+        let off = Settings::from_json(r#"{"version": 2, "editing": {"spellcheck": false}}"#).unwrap();
+        assert!(!off.editing.spellcheck && off.editing.auto_pair_brackets);
         let s = Settings::from_json(r#"{"version": 2, "editing": {"auto_pair_markdown": true}}"#).unwrap();
         assert!(s.editing.auto_pair_markdown && s.editing.auto_pair_brackets);
         assert_eq!(Settings::from_json(&s.to_json()).unwrap().editing, s.editing);

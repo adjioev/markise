@@ -55,6 +55,7 @@ mod sidebar;
 mod site_blocks;
 mod smoke;
 mod source_editor;
+mod spelling;
 mod tables;
 mod tags;
 mod tasks_e2e;

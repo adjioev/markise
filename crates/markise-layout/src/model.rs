@@ -166,6 +166,9 @@ pub struct RowsData {
     pub rows_hash: u64,
     /// Estimated natural width of each column in characters (shared by all segments).
     pub col_chars: Box<[u32]>,
+    /// Source of this segment's rows relative to the item start (the header row included in
+    /// the first segment): see [`DocModel::item_shown_span`].
+    pub shown: Span,
 }
 
 impl Segment {
@@ -1480,6 +1483,23 @@ impl DocModel {
         Span::new(s, s + self.items.get(i).map_or(0, |it| it.len))
     }
 
+    /// Absolute source span item `i` shows: a segment's own lines or rows (header row
+    /// included in a table's first segment), else the leaf's span ([`DocModel::item_span`]).
+    /// Per-item work on text (spell checking, ADR 0028) uses it, so a segment of a huge block
+    /// costs its own size, not the block's.
+    pub fn item_shown_span(&self, i: usize) -> Span {
+        let leaf = self.item_span(i);
+        let start = leaf.start;
+        match self.items.get(i).and_then(|it| it.segment.as_ref()) {
+            Some(Segment::Lines { spans, .. }) => match (spans.first(), spans.last()) {
+                (Some(a), Some(b)) => Span::new(start + a.start, start + b.end),
+                _ => leaf,
+            },
+            Some(Segment::Rows { data, .. }) => Span::new(start + data.shown.start, start + data.shown.end),
+            _ => leaf,
+        }
+    }
+
     /// Content lines (absolute) of item `i`: its segment's pieces, else the leaf's lines.
     pub fn item_lines(&self, doc: &dyn FormatDoc, i: usize) -> Vec<Span> {
         let start = self.item_start(i);
@@ -2007,6 +2027,12 @@ impl Flattener<'_> {
                         // offsets: they are part of the key
                         (lines[r].start - span.start).hash(&mut rh);
                     }
+                    let from = if gi == 0 {
+                        lines[0].start
+                    } else {
+                        lines[rows[g.start]].start
+                    };
+                    let shown = Span::new(from - span.start, lines[rows[g.end - 1]].end - span.start);
                     let seg = Segment::Rows {
                         start: rows[g.start] as u32,
                         end: rows[g.end - 1] as u32 + 1,
@@ -2016,6 +2042,7 @@ impl Flattener<'_> {
                             widths_hash,
                             rows_hash: rh.finish(),
                             col_chars: col_chars.clone(),
+                            shown,
                         }),
                     };
                     self.push(kind.clone(), span, Some(seg));

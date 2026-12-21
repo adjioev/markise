@@ -24,6 +24,7 @@ Source Mode, Files & Images); it asks before resetting.
 | Auto-pair Markdown syntax | off | The same for Markdown markers such as `**`. |
 | Smart punctuation (convert on input) | off | Straight quotes become curly quotes as you type. |
 | Smart dashes: -- as em dash | off | Only with smart punctuation on. Off: `--` gives an en dash and `---` an em dash. |
+| Check spelling as you type | on | Misspelled words get a red wavy underline ([Editing → Spelling](editing.md#spelling)). Setting `editing.spellcheck`. |
 
 ## Markdown
 

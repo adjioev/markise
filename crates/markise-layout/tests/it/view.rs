@@ -800,3 +800,29 @@ fn an_image_embed_is_found_by_name_then_next_to_the_document() {
     );
     assert!(ask("![[Some note]]\n").is_empty());
 }
+
+/// ADR 0028 §4: the ink spans of a source range follow the rendered text (markers hidden), one
+/// per row piece, under the word and on its baseline; hidden source has none.
+#[test]
+fn ink_spans_follow_the_rendered_text() {
+    let src = "Some **bold wrd** here\n";
+    let mut v = view(src, 700.0);
+    let mut f = testing::parley();
+    v.frame(500.0, 0.0, &mut f, &NoImages);
+    let mut g = markise_layout::caret::Geometry {
+        view: &mut v,
+        shaper: &mut f,
+        images: &NoImages,
+    };
+    let at = src.find("wrd").unwrap();
+    let word = g.ink_spans(0, at..at + 3);
+    let sel = g.selection_rects(0, at..at + 3);
+    assert_eq!(word.len(), 1, "{word:?}");
+    let (w, r) = (word[0], sel[0]);
+    assert!(
+        (w.x0 - r.left()).abs() < 0.5 && (w.x1 - r.right()).abs() < 0.5,
+        "{w:?} vs {r:?}"
+    );
+    assert!(w.baseline > r.top() && w.baseline < r.bottom(), "{w:?} vs {r:?}");
+    assert!(g.ink_spans(0, 5..7).is_empty(), "the hidden `**` has no ink");
+}

@@ -540,6 +540,31 @@ impl SourceEditor {
                 self.drag = None;
             }
         }
+        // ---- right click on a flagged word: the spelling menu (ADR 0028 §4)
+        if resp.secondary_clicked()
+            && let Some(pt) = resp.interact_pointer_pos()
+        {
+            // the gutter (line numbers, fold toggles) is not text: a right click there aims at
+            // no word, even beside a line starting with one
+            let on_text = pt.x >= text_left;
+            let cp = to_content(pt, viewer);
+            let pos = with_shaper(parley, |sh| viewer.ed.source_hit(cp, sh));
+            let rev = viewer.ed.session.revision().counter;
+            viewer
+                .source_spelling
+                .aim(rev, pos.map(|p| p.offset).filter(|_| on_text));
+            resp.request_focus();
+        }
+        if editable
+            && let Some((f, with)) = spelling_menu(&resp, viewer)
+            && crate::spelling::still_there(viewer.ed.session.text(), &f)
+        {
+            viewer
+                .ed
+                .source_set_selection(Selection::range(f.range.start, f.range.end));
+            follow |= viewer.ed.source_insert(&with, true).is_ok();
+            self.focus_next = true;
+        }
 
         // a caret moved into a fold (a find hit, a key) unfolds it before scrolling to it, so the
         // scroll measures the lines as they will show
@@ -656,6 +681,7 @@ impl SourceEditor {
         for (ln, pos) in shown_lines(&visible, text_left, rect) {
             paint_text_foreground(&tp, ui, &ln.text, pos, parley);
         }
+        paint_spelling(&tp, viewer, &visible, pos2(text_left, rect.top()));
         // SE-2: spaces and tabs only with "Show Whitespace"; the hard-break mark always (faint)
         self.paint_whitespace(
             &tp,
@@ -1002,6 +1028,71 @@ fn fold_chevron(r: Rect, folded: bool, tone: egui::Color32) -> egui::Shape {
 /// Patches turning `old` into `new` (both document texts): the common prefix and suffix are
 /// kept, the rest is split into changed hunks; every patch is verbatim (tests and tools that
 /// edit the source text as a whole).
+/// The spelling menu over a flagged word (Source Mode has no other context menu): the
+/// replacement chosen, if any (Add to Dictionary and Ignore are applied here).
+fn spelling_menu(resp: &egui::Response, viewer: &mut DocViewer) -> Option<(crate::spelling::Flagged, String)> {
+    let rev = viewer.ed.session.revision().counter;
+    let (sp, f) = viewer.source_spelling.target(rev)?;
+    let lang = viewer.ed.session.doc().language().unwrap_or_default();
+    let mut chosen = None;
+    resp.context_menu(|ui| {
+        if let Some(c) = crate::spelling::menu_items(ui, &sp, &lang, &f.word) {
+            chosen = Some(c);
+            ui.close();
+        }
+    });
+    let c = chosen?;
+    if crate::spelling::apply_word_choice(&sp, &f.word, &c) {
+        viewer.spelling.forget_word(&f.word);
+        viewer.source_spelling.forget_word(&f.word);
+        resp.ctx.request_repaint();
+        return None;
+    }
+    match c {
+        crate::spelling::Choice::Replace(with) => Some((f, with)),
+        _ => None,
+    }
+}
+
+/// Squiggles under the flagged words of the visible source items (ADR 0028 §4); `origin`: the
+/// text's left edge and the surface's top.
+fn paint_spelling(painter: &egui::Painter, viewer: &mut DocViewer, visible: &[srcview::SourceVisible], origin: Pos2) {
+    let Some(p) = viewer.ed.source.as_ref() else {
+        viewer
+            .source_spelling
+            .begin_frame(viewer.ed.session.revision().counter, None);
+        return;
+    };
+    let sel = p.sel.primary();
+    let caret = sel.is_caret().then_some(sel.focus.offset);
+    viewer
+        .source_spelling
+        .begin_frame(viewer.ed.session.revision().counter, caret);
+    if !viewer.source_spelling.is_on() {
+        return;
+    }
+    let doc = viewer.ed.session.doc();
+    let text = viewer.ed.session.text();
+    let lang = doc.language().unwrap_or_default();
+    let mut flagged = Vec::new();
+    for v in visible {
+        let span = p.view.item_range(v.idx);
+        flagged.extend(viewer.source_spelling.item(doc, text, v.idx, span, &lang));
+    }
+    // words on lines folded away (issue #291) are neither drawn nor offered
+    let folded = |f: &crate::spelling::Flagged| {
+        let line = text[..f.range.start].rfind('\n').map_or(0, |k| k + 1);
+        p.view.is_hidden(line)
+    };
+    viewer.source_spelling.drop_where(folded);
+    flagged.retain(|f| !folded(f));
+    for f in flagged {
+        for sp in p.view.ink_spans(visible, f.range) {
+            viewer.source_spelling.paint(painter, &sp.translate(origin.to_vec2()));
+        }
+    }
+}
+
 pub fn diff_patches(old: &str, new: &str) -> markise_doc::PatchSet {
     let mut p = old
         .as_bytes()
