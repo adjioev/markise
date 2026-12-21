@@ -1,7 +1,7 @@
 //! Spelling in the real app (ADR 0028), with a word-list dictionary instead of the system's:
 //! squiggles under misspelled prose words only, not under the word being typed; the right-click
-//! menu's suggestions, Add to Dictionary and Ignore; Source Mode; the document's language and
-//! other scripts; the setting.
+//! menu's suggestions, Add to Dictionary and Ignore; Source Mode; the document's language, the
+//! dictionary of each word's script and lazy loading; the setting.
 
 use crate::common;
 
@@ -206,7 +206,105 @@ fn the_document_language_picks_the_dictionary_and_other_scripts_pass() {
     let src = "---\nlang: ru\nzorp: x\n---\nпривет мирр hello\n";
     let mut h = open("lang", src, WordList::new("ru", &["привет"]));
     let (f, _) = flagged(&mut h, false, 1);
-    assert_eq!(words(&f), ["мирр"], "Latin words and the front matter are left alone");
+    assert_eq!(
+        words(&f),
+        ["мирр"],
+        "no English dictionary: Latin words pass; the front matter is never checked"
+    );
+}
+
+fn bilingual() -> WordList {
+    WordList::new("en-US", WORDS)
+        .and("ru", &["привет", "мир", "мира", "и"])
+        .and("uk", &["привіт", "світ"])
+}
+
+/// No `lang`: Latin words are checked in English, Cyrillic ones in Russian, and a Russian
+/// word's menu offers Russian corrections.
+#[test]
+fn a_mixed_paragraph_is_checked_in_english_and_russian() {
+    let mut h = open("mixed", "Hello wrld и привет мирр here\n", bilingual());
+    let (f, boxes) = flagged(&mut h, false, 2);
+    assert_eq!(words(&f), ["wrld", "мирр"]);
+    right_click(&mut h, inside(boxes[1]));
+    common::wait_for_label(&mut h, "мира");
+    assert!(
+        h.query_by_label("here").is_none(),
+        "no English suggestion for a Russian word"
+    );
+    h.get_by_label("мира").click();
+    h.run_steps(3);
+    assert_eq!(text(&h), "Hello wrld и привет мира here\n");
+}
+
+#[test]
+fn the_document_language_stays_primary_for_its_script() {
+    let src = "---\nlang: uk\n---\nпривіт привет wrld\n";
+    let mut h = open("primary", src, bilingual());
+    let (f, _) = flagged(&mut h, false, 2);
+    assert_eq!(words(&f), ["привет", "wrld"], "Cyrillic in Ukrainian, Latin in English");
+}
+
+#[test]
+fn a_script_without_a_dictionary_is_not_flagged() {
+    let mut h = open("greek", "Hello γεια σου wrld\n", bilingual());
+    let (f, _) = flagged(&mut h, false, 1);
+    assert_eq!(words(&f), ["wrld"]);
+}
+
+/// A word list that records the dictionaries the spell thread resolved (loaded).
+struct Recording {
+    list: WordList,
+    loaded: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl markise_spell::Backend for Recording {
+    fn resolve(&mut self, tag: &str) -> Option<String> {
+        let d = self.list.resolve(tag)?;
+        self.loaded.lock().unwrap().push(d.clone());
+        Some(d)
+    }
+    fn check(&mut self, lang: &str, word: &str) -> bool {
+        self.list.check(lang, word)
+    }
+    fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
+        self.list.suggest(lang, word)
+    }
+}
+
+/// A Russian paragraph far below the screen loads no Russian dictionary.
+#[test]
+fn a_script_off_screen_loads_no_dictionary() {
+    let mut src = "hello wrld\n\n".repeat(200);
+    src.push_str("привет мирр\n");
+    let d = std::env::temp_dir().join(format!("markise-spell-lazy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let f = d.join("doc.md");
+    std::fs::write(&f, &src).unwrap();
+    let loaded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let l = loaded.clone();
+    let factory: markise_spell::BackendFactory = std::sync::Arc::new(move || {
+        Box::new(Recording {
+            list: bilingual(),
+            loaded: l.clone(),
+        })
+    });
+    let app = MarkiseApp::new(AppOptions {
+        open: vec![f],
+        spelling: Some(factory),
+        ..common::no_watch()
+    });
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1000.0, 700.0))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut MarkiseApp| app.ui(ui), app);
+    common::wait_until(&mut h, "load", |a| a.model().is_some() && !a.is_loading());
+    common::wait_until(&mut h, "spelling results", |a| !a.flagged_words(false).0.is_empty());
+    common::settle(&mut h);
+    let got = loaded.lock().unwrap().clone();
+    assert!(!got.is_empty(), "English was loaded");
+    assert!(got.iter().all(|d| d == "en-US"), "only English: {got:?}");
 }
 
 #[test]

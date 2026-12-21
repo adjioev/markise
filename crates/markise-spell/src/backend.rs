@@ -42,40 +42,54 @@ fn platform_backend() -> Box<dyn Backend> {
     Box::new(crate::hunspell::Hunspell::system())
 }
 
-/// A fixed word list for one language (tests, tools): a word is correct when it is in the
-/// list, as written or in small letters; suggestions are the listed words of the same length.
+/// Fixed word lists, one per language (tests, tools): a word is correct when it is in its
+/// language's list, as written or in small letters; suggestions are the listed words of the
+/// same length.
 #[derive(Clone, Debug)]
 pub struct WordList {
-    lang: String,
-    words: HashSet<String>,
+    langs: Vec<(String, HashSet<String>)>,
 }
 
 impl WordList {
+    /// A list for language `lang`.
     pub fn new(lang: &str, words: &[&str]) -> Self {
-        WordList {
-            lang: lang.to_string(),
-            words: words.iter().map(|w| w.to_string()).collect(),
-        }
+        WordList { langs: Vec::new() }.and(lang, words)
     }
 
-    /// A factory making this list on the spell thread.
+    /// Adds a list for another language.
+    pub fn and(mut self, lang: &str, words: &[&str]) -> Self {
+        let set = words.iter().map(|w| w.to_string()).collect();
+        self.langs.push((lang.to_string(), set));
+        self
+    }
+
+    /// A factory making these lists on the spell thread.
     pub fn factory(self) -> BackendFactory {
         Arc::new(move || Box::new(self.clone()))
+    }
+
+    fn list(&self, lang: &str) -> Option<&HashSet<String>> {
+        self.langs.iter().find(|(l, _)| l == lang).map(|(_, w)| w)
     }
 }
 
 impl Backend for WordList {
     fn resolve(&mut self, tag: &str) -> Option<String> {
-        crate::lang::best_match(tag, std::slice::from_ref(&self.lang))
+        let names: Vec<String> = self.langs.iter().map(|(l, _)| l.clone()).collect();
+        crate::lang::best_match(tag, &names)
     }
 
-    fn check(&mut self, _lang: &str, word: &str) -> bool {
-        self.words.contains(word) || self.words.contains(&word.to_lowercase())
+    fn check(&mut self, lang: &str, word: &str) -> bool {
+        let Some(words) = self.list(lang) else { return true };
+        words.contains(word) || words.contains(&word.to_lowercase())
     }
 
-    fn suggest(&mut self, _lang: &str, word: &str) -> Vec<String> {
+    fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
         let n = word.chars().count();
-        let mut v: Vec<String> = self.words.iter().filter(|w| w.chars().count() == n).cloned().collect();
+        let Some(words) = self.list(lang) else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = words.iter().filter(|w| w.chars().count() == n).cloned().collect();
         v.sort();
         v
     }

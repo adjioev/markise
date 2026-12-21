@@ -89,6 +89,7 @@ impl MacSpell {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)] // one prose range is the common case
 mod tests {
     use super::*;
 
@@ -107,5 +108,43 @@ mod tests {
         })
         .join();
         assert!(r.is_ok());
+    }
+
+    /// Smoke test of a Russian word next to English ones, each in its own dictionary, through
+    /// the spell thread (no document language: English and Russian are the defaults).
+    #[test]
+    fn system_mixed_russian_and_english_smoke() {
+        let has_ru = std::thread::spawn(|| MacSpell::new().resolve("ru").is_some())
+            .join()
+            .unwrap();
+        if !has_ru {
+            eprintln!("skipped: the system has no Russian dictionary");
+            return;
+        }
+        let s = crate::Speller::spawn(crate::system_backend(), std::sync::Arc::new(|| {}), None);
+        let text = "The speling of this sentence, и праверка этого предложения.";
+        s.request(1, "", text.to_string(), vec![0..text.len()]);
+        let got = ready_words(&s, 1);
+        assert_eq!(got, ["speling", "праверка"]);
+        let t = std::time::Instant::now();
+        let v = loop {
+            if let Some(v) = s.suggestions("", "праверка") {
+                break v;
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "no suggestions");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(v.iter().any(|w| w == "проверка"), "Russian suggestions: {v:?}");
+    }
+
+    fn ready_words(s: &crate::Speller, key: u64) -> Vec<String> {
+        let t = std::time::Instant::now();
+        loop {
+            if let crate::Lookup::Ready(m) = s.lookup(key) {
+                return m.iter().map(|m| m.word.clone()).collect();
+            }
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "no result");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

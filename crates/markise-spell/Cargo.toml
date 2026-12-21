@@ -12,8 +12,11 @@ unicode-segmentation.workspace = true
 icu_properties.workspace = true
 # Hunspell dictionaries in pure Rust (MPL-2.0, file-level; used unmodified; ADR 0028 §1)
 spellbook = "0.4.2"
-# the system language (MIT OR Apache-2.0)
+# the user's preferred languages (MIT OR Apache-2.0)
 sys-locale = "0.3.2"
+# legacy encodings of Hunspell dictionaries, KOI8-R and others ((Apache-2.0 OR MIT) AND
+# BSD-3-Clause; already in the tree through lopdf)
+encoding_rs = "0.8.42"
 
 # NSSpellChecker (MIT OR Apache-2.0 OR Zlib; already in the tree through the web helper)
 [target.'cfg(target_os = "macos")'.dependencies]
