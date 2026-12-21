@@ -39,8 +39,8 @@ pub use highlight::{CodeQuery, Highlights, NoHighlights};
 pub use links::{AllResolved, LinkTargets, TAG_LINK_PREFIX};
 pub use math::{MATH_SCALE, MathBox, MathQuery, MathState};
 pub use model::{
-    CodeRef, Container, DocModel, Gap, Item, ItemKind, Items, Marker, ModelChange, Moved, OutlineEntry, PAGE_TOPS,
-    PageStats, Paging, PagingCounters, paging_counters,
+    CodeRef, Container, DocModel, FoldKind, Gap, Item, ItemKind, Items, Marker, ModelChange, Moved, OutlineEntry,
+    PAGE_TOPS, PageStats, Paging, PagingCounters, ViewFold, ViewFolds, paging_counters,
 };
 pub use native::{
     BlockLook, BlockViews, NativeBlock, NativeKind, NativeRole, NativeView, PracticeAnswer, PracticeItem,

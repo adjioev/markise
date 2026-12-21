@@ -23,6 +23,7 @@ mod export;
 mod files;
 mod find;
 mod focus;
+mod folding;
 mod full_view;
 mod harness;
 mod help;

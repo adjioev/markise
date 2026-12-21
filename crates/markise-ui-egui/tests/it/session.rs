@@ -352,3 +352,29 @@ fn restore_off_keeps_the_files_section_at_its_defaults() {
     assert!(!h.state().theme_manager().file_settings().restore_session);
     assert!(section_at_defaults(Section::Files, &h.state().preference_values()));
 }
+
+/// Issue #291 with #290: the folds of the document in front come back with the session.
+#[test]
+fn folds_come_back_with_the_session() {
+    let root = tmpdir("folds");
+    let cfg = root.join("config");
+    let file = root.join("doc.md");
+    let text = "# Top\n\n## Part\n\nHidden words.\n\n## Other\n\nShown words.\n";
+    std::fs::write(&file, text).unwrap();
+    let mut h = harness(vec![file.clone()], &cfg);
+    wait_until(&mut h, "open", |a| started(a) && a.model().is_some());
+    let part = text.find("## Part").unwrap();
+    let v = h.state_mut().viewer().unwrap();
+    let i = v.ed.view.model().item_at_offset(part);
+    assert!(v.ed.view.fold_item(i));
+    quit(h);
+    let s = markise_engine::last_session::load(&session_file(&cfg)).expect("recorded");
+    assert_eq!(s.documents[0].folds, [(part, markise_layout::FoldKind::Section)]);
+
+    let mut h = harness(vec![], &cfg);
+    wait_until(&mut h, "restored", |a| started(a) && a.model().is_some());
+    let v = h.state_mut().viewer().unwrap();
+    let starts: Vec<usize> = v.ed.view.model().cross.view_folds().iter().map(|f| f.start).collect();
+    assert_eq!(starts, [part]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}

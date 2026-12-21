@@ -30,6 +30,11 @@ pub(crate) struct Disclosures {
     hidden: Vec<std::ops::Range<usize>>,
     controls: BTreeSet<usize>,
     depths: Vec<(usize, usize)>,
+    /// Items heading a closed fold of the reader's (issue #291): a section's heading, a code
+    /// block's first item.
+    pub folded: BTreeMap<usize, crate::model::FoldKind>,
+    /// What each of those folds hides, by item, with the fold's start.
+    fold_hidden: Vec<(std::ops::Range<usize>, usize)>,
     /// Full derivations (tests: ordinary typing derives nothing).
     pub derived: u64,
 }
@@ -45,6 +50,30 @@ fn locate(model: &DocModel, at: usize) -> (usize, bool) {
     (i.saturating_sub(1).min(n.saturating_sub(1)), false)
 }
 
+/// The first item starting at or after `past` (after item `s`); a placeholder holding `past`
+/// also holds what follows it, so it is the first one past.
+fn first_past(model: &DocModel, s: usize, past: usize) -> usize {
+    let mut e = model.items.partition_point_start(past);
+    if e > s + 1
+        && model.is_page(e - 1)
+        && model.item_start(e - 1) + model.items.get(e - 1).map_or(0, |it| it.len) > past
+    {
+        e -= 1;
+    }
+    e
+}
+
+/// Where the first piece of item `i` starts (a segment of a block); `usize::MAX` for an item that
+/// is no segment.
+fn first_piece(model: &DocModel, i: usize) -> usize {
+    match model.items.get(i).and_then(|it| it.segment.as_ref()) {
+        Some(crate::model::Segment::Lines { spans, .. }) => {
+            spans.first().map_or(usize::MAX, |sp| model.item_start(i) + sp.start)
+        }
+        _ => usize::MAX,
+    }
+}
+
 impl Disclosures {
     pub fn new(model: &DocModel) -> Self {
         let mut d = Self::default();
@@ -58,6 +87,8 @@ impl Disclosures {
         self.hidden.clear();
         self.controls.clear();
         self.depths.clear();
+        self.folded.clear();
+        self.fold_hidden.clear();
         if model.items.is_empty() {
             return;
         }
@@ -97,15 +128,7 @@ impl Disclosures {
         }
         for f in model.cross.folds() {
             let (s, s_real) = locate(model, f.start);
-            // the first item past the quote; a placeholder holding its end also holds what
-            // follows, so it is not hidden
-            let mut e = model.items.partition_point_start(f.end().max(f.start + 1));
-            if e > s + 1
-                && model.is_page(e - 1)
-                && model.item_start(e - 1) + model.items.get(e - 1).map_or(0, |it| it.len) > f.end()
-            {
-                e -= 1;
-            }
+            let e = first_past(model, s, f.end().max(f.start + 1));
             if s_real {
                 self.groups.insert(
                     s,
@@ -122,6 +145,7 @@ impl Disclosures {
                 self.hidden.push(s + 1..e);
             }
         }
+        self.derive_view_folds(model);
         self.hidden.sort_by_key(|r| r.start);
         let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(self.hidden.len());
         for r in self.hidden.drain(..) {
@@ -141,6 +165,44 @@ impl Disclosures {
             .collect();
     }
 
+    /// The reader's folds in item terms: a fold's first item stays (a code block's shows its first
+    /// line), the items after it up to its end are hidden. A placeholder holding the fold's start
+    /// or its end also holds what is shown, so it is not hidden.
+    fn derive_view_folds(&mut self, model: &DocModel) {
+        for f in model.cross.view_folds().iter() {
+            let (s, s_real) = locate(model, f.start);
+            let past = match f.kind {
+                crate::model::FoldKind::Section => f.end.max(f.start + 1),
+                // the block's segments share its start
+                crate::model::FoldKind::Code => f.start + 1,
+            };
+            let e = first_past(model, s, past);
+            let mut kept = s + 1;
+            if s_real {
+                self.folded.insert(s, f.kind);
+                // a first line cut into pieces over several segments shows whole
+                while f.kind == crate::model::FoldKind::Code && kept < e && first_piece(model, kept) < f.start + f.keep
+                {
+                    self.folded.insert(kept, f.kind);
+                    kept += 1;
+                }
+            }
+            if kept < e {
+                self.hidden.push(kept..e);
+                self.fold_hidden.push((kept..e, f.start));
+            }
+        }
+    }
+
+    /// The starts of the reader's folds hiding item `i`.
+    pub fn folds_hiding(&self, i: usize) -> Vec<usize> {
+        self.fold_hidden
+            .iter()
+            .filter(|(r, _)| r.contains(&i))
+            .map(|(_, start)| *start)
+            .collect()
+    }
+
     /// Derives again after the disclosures changed or items holding markers came or went;
     /// `true` when what is hidden, controlled, titled or indented changed (heights must be
     /// re-estimated).
@@ -150,6 +212,7 @@ impl Disclosures {
         self.derive(model);
         self.derived = derived;
         self.groups != old.groups
+            || self.folded != old.folded
             || self.hidden != old.hidden
             || self.controls != old.controls
             || self.depths != old.depths
@@ -179,6 +242,13 @@ impl Disclosures {
             })
             .collect();
         self.controls = self.controls.iter().map(|&i| map(i)).collect();
+        self.folded = std::mem::take(&mut self.folded)
+            .into_iter()
+            .map(|(i, k)| (map(i), k))
+            .collect();
+        for (r, _) in &mut self.fold_hidden {
+            *r = map(r.start)..map(r.end);
+        }
         for r in &mut self.hidden {
             *r = map(r.start)..map(r.end);
         }
@@ -188,7 +258,11 @@ impl Disclosures {
     }
 
     fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.hidden.is_empty() && self.controls.is_empty() && self.depths.is_empty()
+        self.groups.is_empty()
+            && self.hidden.is_empty()
+            && self.controls.is_empty()
+            && self.depths.is_empty()
+            && self.folded.is_empty()
     }
 
     pub fn hidden(&self, i: usize) -> bool {

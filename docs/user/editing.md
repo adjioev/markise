@@ -107,6 +107,30 @@ plain quote.
 
 Callouts can be nested and can sit in lists. Exports show them too: see [Export](export.md#callouts).
 
+## Folding
+
+Fold a section to see the outline of a long document, or a long code block to see what is around
+it. Folding only changes what you see: the file stays as it is, the document is not marked as
+changed, and there is nothing to undo.
+
+- **A section** is a heading and everything after it up to the next heading of the same or a
+  higher level. Point at a heading and a chevron shows in the margin to its left; click it to fold
+  the section. A folded heading keeps its chevron, pointing right; click it again to unfold.
+  Headings inside a quote, a list or a block have no chevron and fold with their section.
+- **A code block** of more than one line folds to its first line, with a note saying how many lines
+  are hidden. Its chevron is beside the first line.
+- **View → Folding** has **Fold** and **Unfold** for the section or code block around the caret,
+  **Fold All Sections** and **Unfold All**. Their shortcuts are in
+  [Keyboard shortcuts](shortcuts.md#view-and-go).
+- **Folded content opens when you need it**: moving the caret into it, a search hit inside it, a
+  click in the outline or a link to a heading inside it unfolds what hides it. Folding a section
+  that holds the caret moves the caret to the end of the heading, so you never type out of sight.
+- **In Source Code Mode** the same folds hide the same lines, and the same chevrons show in the
+  narrow space left of the text while the pointer is over the editor.
+- Folds are kept for each document while Markise runs: open another file and come back, and they
+  are as you left them. When Markise reopens your last session, the document in front gets its folds
+  back too. Edits move them with the text; a heading you rewrite as text loses its fold.
+
 ## Tables
 
 **Paragraph → Table → Insert Table…** (<kbd>Opt+Cmd+T</kbd>, <kbd>Ctrl+Shift+T</kbd> on Windows

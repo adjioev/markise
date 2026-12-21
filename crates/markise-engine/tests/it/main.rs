@@ -20,6 +20,7 @@ mod common;
 mod directive_edit;
 mod editor;
 mod editor_props;
+mod folding;
 mod graphemes;
 mod image_edit;
 mod ime;

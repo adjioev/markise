@@ -344,6 +344,9 @@ pub struct LayoutParams<'a> {
     pub disclosure_depth: usize,
     /// A foldable callout's header (its first leaf): whether it is open now.
     pub callout_open: Option<bool>,
+    /// A code block the reader folded (issue #291), on the items showing its first line: only
+    /// that line shows, the last of them with a note saying how many lines follow.
+    pub code_folded: Option<CodeFold>,
     /// Collapsible block (front matter) expanded.
     pub expanded: bool,
     /// Highlight runs of a code item (content offsets, see [`crate::highlight`]); `None` =
@@ -372,6 +375,15 @@ pub struct LayoutParams<'a> {
     pub section: Option<crate::view::SectionLook<'a>>,
     /// The outline's entries a table of contents leaves out, by their place in it (ADR 0024).
     pub toc_hidden: Option<&'a [bool]>,
+}
+
+/// What a folded code block's item shows (see [`LayoutParams::code_folded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeFold {
+    /// The lines the fold hides.
+    pub hidden_lines: usize,
+    /// The last item of those showing the first line: the box closes and the note stands under it.
+    pub last: bool,
 }
 
 /// How review marks (CriticMarkup, ADR 0012) are shown in the rendered view (issue #88). Display
@@ -2694,14 +2706,20 @@ pub fn layout_item(
                 (Some(runs), Some(c)) => Some(CodeHl { runs, offset: c.offset }),
                 _ => None,
             };
+            // folded: the first line alone, drawn as a whole block
+            let folded_seg = p.code_folded.and_then(|cf| folded_segment(item.segment.as_ref(), cf));
+            let (shown, segment) = match p.code_folded {
+                Some(_) => (first_line(&lines), folded_seg.as_ref()),
+                None => (&lines[..], item.segment.as_ref()),
+            };
             y = code_box_hl(
                 &mut out,
                 shaper,
                 t,
                 &t.code_block,
-                &lines,
+                shown,
                 origin,
-                item.segment.as_ref(),
+                segment,
                 text,
                 lang,
                 x,
@@ -2710,6 +2728,9 @@ pub fn layout_item(
                 hl,
                 p.focus.and_then(|f| f.compose.as_ref()),
             );
+            if let Some(cf) = p.code_folded.filter(|cf| cf.last) {
+                y = code_fold_note(&mut out, shaper, t, cf.hidden_lines, x, y, width);
+            }
         }
         ItemKind::Math => {
             // a whole block (not one part of a huge one) is rendered; otherwise, while pending,
@@ -4145,6 +4166,58 @@ fn append_highlighted(
     if pos < end {
         job.append(&s[pos - at..], 0.0, plain.clone());
     }
+}
+
+/// How an item of a folded code block's first line is boxed: open at the bottom unless it is the
+/// last of them, open at the top unless it is the block's first (`None`: a whole box).
+fn folded_segment(seg: Option<&BlockSegment>, cf: CodeFold) -> Option<BlockSegment> {
+    match seg {
+        Some(BlockSegment::Lines { first, rtl, .. }) if !(*first && cf.last) => Some(BlockSegment::Lines {
+            spans: Box::new([]),
+            first: *first,
+            last: cf.last,
+            text_hash: 0,
+            rtl: *rtl,
+        }),
+        _ => None,
+    }
+}
+
+/// The first line of a code block: its first piece and the pieces continuing it.
+fn first_line(lines: &[Span]) -> &[Span] {
+    let n = lines.windows(2).take_while(|w| w[1].start == w[0].end).count();
+    &lines[..(n + 1).min(lines.len())]
+}
+
+/// Size of the note under a folded code block (points).
+fn code_fold_note_size(t: &Theme) -> f32 {
+    t.font_size * 0.8
+}
+
+/// Height of the note under a folded code block, its gap included.
+pub fn code_fold_note_height(t: &Theme) -> f32 {
+    4.0 + (code_fold_note_size(t) * 1.4).round()
+}
+
+/// The note under a folded code block: how many lines it hides. Returns the y below it.
+fn code_fold_note(
+    out: &mut Out,
+    shaper: &mut dyn TextShaper,
+    t: &Theme,
+    hidden: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> f32 {
+    let size = code_fold_note_size(t);
+    let st = Style::base(size, (size * 1.4).round(), color(t.meta_text));
+    let msg = match hidden {
+        1 => "\u{22ef} 1 more line".to_string(),
+        n => format!("\u{22ef} {n} more lines"),
+    };
+    let g = shaper.shape(&StyledText::single(msg, st.text_style()), wrapped(width));
+    out.text(pos2(x, y + 4.0), g, Vec::new(), FragmentId::label());
+    y + code_fold_note_height(t)
 }
 
 #[allow(clippy::too_many_arguments)]

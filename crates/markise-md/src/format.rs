@@ -439,6 +439,9 @@ impl FormatDoc for Document {
         })?;
         self.leaf_view_at_path(&path[..depth])
     }
+    fn leaf_outline(&self, at: usize) -> Option<markise_doc::LeafOutline> {
+        self.leaf_outline_at(at)
+    }
     fn code_fence(&self, at: usize) -> Option<CodeFenceView> {
         let path = self.block_path_at(at);
         let (b, origin) = (1..=path.len())
@@ -564,6 +567,12 @@ impl FormatDoc for Document {
     }
     fn top_at(&self, offset: usize) -> Option<usize> {
         Some(self.top_partition_point(|t| t.start() <= offset).saturating_sub(1))
+    }
+    fn top_heading_level(&self, t: usize) -> Option<u8> {
+        match self.top(t)?.block.kind {
+            BlockKind::Heading { level, .. } => Some(level),
+            _ => None,
+        }
     }
     fn flatten(&self, tops: Range<usize>, sink: &mut dyn FnMut(FlatEvent<'_>)) {
         let text = self.text();

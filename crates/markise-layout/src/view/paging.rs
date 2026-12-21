@@ -69,7 +69,10 @@ impl View {
     /// Height estimate of a page placeholder with statistics `s` (its measured height while
     /// the view parameters are those it was measured with).
     pub(super) fn page_estimate(&self, s: &PageStats, source: std::ops::Range<usize>) -> f32 {
+        // a fold of the reader's reaching it hides part of what was measured
+        let folded = self.model.cross.view_folds().meets(source.start, source.end);
         if let Some((w, k, h)) = s.measured
+            && !folded
             && w == (self.width * 4.0) as u32
             && k == self.paging_key()
             && s.deps_unchanged(&self.model.cross.gens)
@@ -81,6 +84,7 @@ impl View {
         self.model
             .cross
             .closed_fold_bodies(source.start, source.end, |body| h -= self.stats_height(body));
+        let h = self.folded_page_estimate(h, source).unwrap_or(h);
         h.max(self.theme.line_px())
     }
 

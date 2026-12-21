@@ -177,6 +177,8 @@ pub struct CrossBlockIndex {
     groups: Vec<Group>,
     /// Foldable callouts in document order.
     folds: RelChunks<FoldMarker>,
+    /// The sections and code blocks the reader folded (issue #291).
+    view_folds: super::folds::ViewFolds,
     pub gens: DepGens,
     /// Pairings computed (tests: ordinary typing pairs nothing).
     pub pairings: u64,
@@ -228,6 +230,64 @@ impl CrossBlockIndex {
     /// The foldable callouts in document order (absolute starts).
     pub fn folds(&self) -> Vec<FoldMarker> {
         self.folds.iter().map(|r| r.to_abs()).collect()
+    }
+
+    /// The sections and code blocks the reader folded.
+    pub fn view_folds(&self) -> &super::folds::ViewFolds {
+        &self.view_folds
+    }
+
+    /// Folds `fold` (a fold already there is replaced); `false` when it was folded as it is.
+    pub(crate) fn add_view_fold(&mut self, fold: super::folds::ViewFold) -> bool {
+        self.bump_if(|c| c.view_folds.insert(fold))
+    }
+
+    /// Unfolds the fold starting at `start`; `false` when there is none.
+    pub(crate) fn remove_view_fold(&mut self, start: usize) -> bool {
+        self.bump_if(|c| c.view_folds.remove(start))
+    }
+
+    /// Makes `folds` the folds of the document; `false` when they were.
+    pub(crate) fn set_view_folds(&mut self, folds: Vec<super::folds::ViewFold>) -> bool {
+        self.bump_if(|c| c.view_folds.set_all(folds))
+    }
+
+    /// Runs `f`; when it changed what is hidden, so does the disclosures' generation.
+    fn bump_if(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+        let changed = f(self);
+        if changed {
+            self.gens.disclosures += 1;
+        }
+        changed
+    }
+
+    /// The folds follow edit `e` (see [`super::folds::ViewFolds::follow`]).
+    pub(super) fn follow_view_folds(&mut self, doc: &dyn FormatDoc, e: &EditSummary) -> bool {
+        self.bump_if(|c| c.view_folds.follow(doc, e))
+    }
+
+    /// The folds of `from` (a model this one replaces), read again from `doc` after their
+    /// starts moved through `keep`.
+    pub(super) fn carry_view_folds(
+        &mut self,
+        doc: &dyn FormatDoc,
+        from: &mut CrossBlockIndex,
+        keep: impl Fn(usize) -> Option<usize>,
+    ) {
+        self.view_folds = std::mem::take(&mut from.view_folds);
+        let generation = self.view_folds.generation();
+        self.view_folds.rebuilt(doc, keep);
+        if self.view_folds.generation() != generation {
+            self.gens.disclosures += 1;
+        }
+    }
+
+    /// Takes over the folds of `from` (an index of a document this one continues: progressive
+    /// open) that `doc` has at the same positions.
+    pub fn adopt_view_folds(&mut self, doc: &dyn FormatDoc, from: &CrossBlockIndex) {
+        let wanted: Vec<_> = from.view_folds.iter().map(|f| (f.start, f.kind)).collect();
+        let folds = super::folds::restore(doc, &wanted);
+        self.set_view_folds(folds);
     }
 
     /// Starts of the closed folds holding `at`.
@@ -647,6 +707,7 @@ impl CrossBlockIndex {
     pub fn disclosure_meets(&self, lo: usize, hi: usize) -> bool {
         let fold = self.folds.partition_point(|r| r.origin < lo);
         self.folds.origin(fold).is_some_and(|s| s < hi)
+            || self.view_folds.meets(lo, hi)
             || self
                 .groups
                 .iter()

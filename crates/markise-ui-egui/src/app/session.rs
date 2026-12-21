@@ -200,6 +200,8 @@ impl MarkiseApp {
     }
 
     fn session_apply(&mut self, s: SessionDoc) {
+        // the folds first: what they hide has no height, the scroll position counts on it
+        self.restore_session_folds(&s);
         let Some(d) = self.doc.as_mut() else { return };
         let text = d.viewer.ed.session.text();
         let caret = text.floor_char_boundary(s.caret);
@@ -243,6 +245,7 @@ impl MarkiseApp {
             caret: d.viewer.ed.session.selection().primary().focus.offset,
             scroll: self.session_scroll(view)?,
             view,
+            folds: d.viewer.ed.view.fold_state(),
         })
     }
 

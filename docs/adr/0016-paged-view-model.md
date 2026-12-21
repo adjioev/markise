@@ -101,6 +101,10 @@ by `DocModel::apply` from the replaced items of each edit:
   height records the generations; it is used only while those its blocks depend on are
   unchanged, and the view re-estimates placeholders when a generation changes.
 
+- The reader's folds of sections and code blocks (issue #291, ADR 0025): only closed ones, by
+  source position; derived into hidden items like a closed disclosure. A page a fold reaches is
+  estimated from its statistics, never taken as measured.
+
 Headings, duplicate slugs and anchors are the outline (complete in every model); reference
 definitions (first one wins, also inside containers) and footnote labels are resolved by the
 format's document-wide context; heading texts in placeholders are refreshed from their pages

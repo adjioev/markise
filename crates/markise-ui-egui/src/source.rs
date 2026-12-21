@@ -28,6 +28,7 @@ use egui::{Align2, CornerRadius, CursorIcon, Event, EventFilter, FontId, Pos2, R
 use markise_doc::{DocPos, Params, PieceKind, Selection};
 use markise_engine::editor::source::source_command_available;
 use markise_engine::settings::SourceSettings;
+use markise_layout::FoldKind;
 use markise_layout::block::color;
 use markise_layout::source::{self as srcview, SourceParams, SourceVisible};
 use markise_theme::Theme;
@@ -86,8 +87,20 @@ pub struct SourceEditor {
     text_left: f32,
     /// Wheel / trackpad smoothing (issue #86).
     smooth: SmoothScroll,
+    /// The fold toggles of the last frame (issue #291): screen rectangle, start, kind, folded.
+    fold_marks: Vec<SourceFoldMark>,
     /// Focus mode's typewriter scrolling and dimming (issue #290), set by the app per frame.
     pub focus_look: crate::viewer::FocusLook,
+}
+
+/// A fold toggle in the Source mode's gutter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceFoldMark {
+    pub rect: Rect,
+    /// Start of the heading or code block it folds.
+    pub start: usize,
+    pub kind: FoldKind,
+    pub folded: bool,
 }
 
 impl Default for SourceEditor {
@@ -204,8 +217,14 @@ impl SourceEditor {
             last_rect: None,
             text_left: 0.0,
             smooth: SmoothScroll::default(),
+            fold_marks: Vec::new(),
             focus_look: Default::default(),
         }
+    }
+
+    /// The fold toggles drawn in the last frame.
+    pub fn fold_marks(&self) -> &[SourceFoldMark] {
+        &self.fold_marks
     }
 
     /// The widget's id at the last frame (it holds the keyboard focus while editing).
@@ -451,6 +470,13 @@ impl SourceEditor {
             pos2(p.x - text_left, p.y - rect.top() + sy)
         };
         for pt in presses {
+            // a fold toggle of the last frame: no caret goes there
+            if let Some(m) = self.fold_marks.iter().find(|m| m.rect.contains(pt)).copied() {
+                viewer.ed.toggle_fold_starting(m.start, m.kind);
+                self.drag = None;
+                ctx.request_repaint();
+                continue;
+            }
             let count = match self.last_press {
                 Some((t, q, n)) if now - t < 0.45 && q.distance(pt) < 5.0 => (n % 3) + 1,
                 _ => 1,
@@ -515,6 +541,9 @@ impl SourceEditor {
             }
         }
 
+        // a caret moved into a fold (a find hit, a key) unfolds it before scrolling to it, so the
+        // scroll measures the lines as they will show
+        viewer.ed.source_follow_folds();
         if follow || std::mem::take(&mut self.find_reveal) {
             let typewriter = self.focus_look.typewriter;
             with_shaper(parley, |sh| {
@@ -645,6 +674,7 @@ impl SourceEditor {
         if prefs.line_numbers {
             self.paint_gutter(&painter, viewer, &visible, rect, gutter, size, theme);
         }
+        self.fold_gutter(ui, &painter, viewer, &visible, rect.left() + gutter, rect, theme);
         if focused {
             let since = now - self.blink_from;
             let on = since >= BLINK_FOR || ((since / BLINK_HALF) as u64).is_multiple_of(2);
@@ -852,6 +882,62 @@ impl SourceEditor {
         }
     }
 
+    /// Fold toggles (issue #291) in the room between the gutter and the text, at `x`: beside the
+    /// lines starting a heading of the document's own or a code block. Shown while the pointer is
+    /// over the pane, and always where folded.
+    #[allow(clippy::too_many_arguments)]
+    fn fold_gutter(
+        &mut self,
+        ui: &Ui,
+        painter: &egui::Painter,
+        viewer: &DocViewer,
+        visible: &[SourceVisible],
+        x: f32,
+        rect: Rect,
+        theme: &Theme,
+    ) {
+        self.fold_marks.clear();
+        let hovered = ui.rect_contains_pointer(rect);
+        let doc = viewer.ed.session.doc();
+        let folds = viewer.ed.view.model().cross.view_folds();
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        // lines inside a leaf already read start no fold: one read per leaf, however long
+        let mut covered = 0;
+        for v in visible {
+            for ln in v.layout.lines.iter().filter(|ln| ln.first && ln.height > 0.0) {
+                let line = v.start + ln.start as usize..v.start + (ln.start + ln.len) as usize;
+                if line.end < covered {
+                    continue;
+                }
+                let (found, end) = markise_layout::model::folds::fold_on_line(doc, line);
+                covered = end;
+                let Some((start, kind)) = found else { continue };
+                let folded = folds.get(start).is_some();
+                if !folded && !hovered {
+                    continue;
+                }
+                let row_h = ln.rows.first().map_or(ln.height, |r| r.2);
+                let y = rect.top() + v.y + ln.y + ln.rows.first().map_or(0.0, |r| r.1);
+                let r = Rect::from_center_size(pos2(x + TEXT_PAD * 0.5, y + row_h * 0.5), vec2(TEXT_PAD, row_h));
+                if !rect.contains_rect(r) {
+                    continue;
+                }
+                let hot = pointer.is_some_and(|p| r.contains(p));
+                let tone = if hot { theme.text } else { theme.meta_text };
+                painter.add(fold_chevron(r, folded, color(tone)));
+                if hot {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                self.fold_marks.push(SourceFoldMark {
+                    rect: r,
+                    start,
+                    kind,
+                    folded,
+                });
+            }
+        }
+    }
+
     /// Line numbers, right-aligned in the gutter; the caret's line in the text colour.
     #[allow(clippy::too_many_arguments)]
     fn paint_gutter(
@@ -879,7 +965,8 @@ impl SourceEditor {
                 if k > 0 && ln.first {
                     n += 1;
                 }
-                if !ln.first {
+                // a line folded away (issue #291) has no number on screen
+                if !ln.first || ln.height <= 0.0 {
                     continue;
                 }
                 let y = rect.top() + v.y + ln.y + ln.rows.first().map_or(0.0, |r| r.1);
@@ -898,6 +985,18 @@ impl SourceEditor {
             }
         }
     }
+}
+
+/// A small chevron in `r`: pointing right when folded, down when open.
+fn fold_chevron(r: Rect, folded: bool, tone: egui::Color32) -> egui::Shape {
+    let c = r.center();
+    let s = (r.width().min(r.height()) * 0.25).max(2.5);
+    let points = if folded {
+        vec![c + vec2(-s * 0.5, -s), c + vec2(s * 0.5, 0.0), c + vec2(-s * 0.5, s)]
+    } else {
+        vec![c + vec2(-s, -s * 0.5), c + vec2(0.0, s * 0.5), c + vec2(s, -s * 0.5)]
+    };
+    egui::Shape::line(points, Stroke::new(1.25, tone))
 }
 
 /// Patches turning `old` into `new` (both document texts): the common prefix and suffix are

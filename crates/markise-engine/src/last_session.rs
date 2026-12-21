@@ -25,6 +25,7 @@
 
 use std::path::{Path, PathBuf};
 
+use markise_layout::FoldKind;
 use serde_json::{Map, Value};
 
 /// The file name in the state folder.
@@ -32,6 +33,8 @@ pub const FILE_NAME: &str = "session.json";
 
 /// The format version this build writes and reads.
 const VERSION: u64 = 1;
+/// Folds kept per document at most.
+const MAX_FOLDS: usize = 100_000;
 
 /// A larger file is not read (it is not one Markise wrote).
 const MAX_BYTES: u64 = 1 << 20;
@@ -83,6 +86,9 @@ pub struct SessionDoc {
     pub caret: usize,
     pub scroll: ScrollPos,
     pub view: SessionView,
+    /// The sections and code blocks the reader folded (issue #291): start and kind. Read back
+    /// against the file as it is then; one that is not found again is dropped.
+    pub folds: Vec<(usize, FoldKind)>,
 }
 
 /// What was open.
@@ -183,7 +189,7 @@ fn resolve(p: &Path, state: &Path) -> Option<PathBuf> {
 
 fn doc_to_json(d: &SessionDoc) -> Option<Value> {
     let path = d.path.to_str()?;
-    Some(serde_json::json!({
+    let mut v = serde_json::json!({
         "path": path,
         "caret": d.caret,
         "view": d.view.as_str(),
@@ -192,7 +198,44 @@ fn doc_to_json(d: &SessionDoc) -> Option<Value> {
             "nth": d.scroll.nth,
             "dy": (d.scroll.dy as f64 * 10.0).round() / 10.0,
         },
-    }))
+    });
+    if !d.folds.is_empty()
+        && let Some(m) = v.as_object_mut()
+    {
+        m.insert("folds".into(), folds_to_json(&d.folds));
+    }
+    Some(v)
+}
+
+/// `[[start, "section" | "code"], …]`.
+fn folds_to_json(folds: &[(usize, FoldKind)]) -> Value {
+    let item = |&(at, kind): &(usize, FoldKind)| serde_json::json!([at, fold_kind_name(kind)]);
+    Value::Array(folds.iter().map(item).collect())
+}
+
+fn fold_kind_name(kind: FoldKind) -> &'static str {
+    match kind {
+        FoldKind::Section => "section",
+        FoldKind::Code => "code",
+    }
+}
+
+/// The folds written by [`folds_to_json`]; what is not understood is left out.
+fn folds_from_json(v: Option<&Value>) -> Vec<(usize, FoldKind)> {
+    let Some(Value::Array(items)) = v else {
+        return Vec::new();
+    };
+    let fold = |item: &Value| {
+        let pair = item.as_array()?;
+        let at = pair.first()?.as_u64()? as usize;
+        let kind = match pair.get(1)?.as_str()? {
+            "section" => FoldKind::Section,
+            "code" => FoldKind::Code,
+            _ => return None,
+        };
+        Some((at, kind))
+    };
+    items.iter().filter_map(fold).take(MAX_FOLDS).collect()
 }
 
 fn doc_from_json(v: &Value) -> Option<SessionDoc> {
@@ -219,6 +262,7 @@ fn doc_from_json(v: &Value) -> Option<SessionDoc> {
             .and_then(Value::as_str)
             .and_then(SessionView::parse)
             .unwrap_or_default(),
+        folds: folds_from_json(m.get("folds")),
     })
 }
 
@@ -275,6 +319,7 @@ mod tests {
                 dy: 12.5,
             },
             view,
+            folds: vec![(0, FoldKind::Section), (9, FoldKind::Code)],
         }
     }
 

@@ -208,6 +208,32 @@ impl LeafKind {
     }
 }
 
+/// A leaf block in outline: what [`LeafView`] says but its lines, of which only the first and the
+/// count (folding asks this on every frame, for blocks of any size).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeafOutline {
+    pub kind: LeafKind,
+    pub span: Span,
+    /// The first content line.
+    pub first_line: Option<Span>,
+    pub line_count: usize,
+    /// It stands in no container.
+    pub at_root: bool,
+}
+
+impl LeafOutline {
+    /// The outline of a full view.
+    pub fn of(leaf: &LeafView) -> LeafOutline {
+        LeafOutline {
+            kind: leaf.kind.clone(),
+            span: leaf.span,
+            first_line: leaf.lines.first().copied(),
+            line_count: leaf.lines.len(),
+            at_root: leaf.containers.is_empty(),
+        }
+    }
+}
+
 /// A leaf block as seen through the seam.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeafView {

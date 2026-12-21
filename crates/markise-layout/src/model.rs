@@ -335,6 +335,8 @@ pub struct DocModel {
 
 mod cross;
 pub use cross::{CrossBlockIndex, DepGens, DisclosureGroup, DisclosureMarker};
+pub mod folds;
+pub use folds::{FoldKind, ViewFold, ViewFolds};
 mod paged;
 pub use paged::{PAGE_TOPS, PageStats, Paging, PagingCounters, paging_counters};
 pub mod pieces;
@@ -525,6 +527,8 @@ impl DocModel {
             }
         });
         fresh.cross.restore_toggles(doc, &toggles);
+        // [`DocModel::apply`] moved the folds through the edit already: found again where they are
+        fresh.cross.carry_view_folds(doc, &mut self.cross, Some);
         let g = self.cross.gens;
         fresh.cross.gens = DepGens {
             outline: g.outline + 1,
@@ -544,10 +548,14 @@ impl DocModel {
         steps: &[(usize, usize, isize)],
     ) -> ModelChange {
         let choices = self.cross.choices_through(steps);
+        let folds = self.cross.view_folds().through(steps);
         let mut change = self.apply(doc, e);
         let generation = self.cross.gens.disclosures;
         for (at, open) in choices {
             self.cross.set_open(at, open);
+        }
+        if !folds.is_empty() {
+            self.cross.set_view_folds(folds::restore(doc, &folds));
         }
         change.disclosures |= self.cross.gens.disclosures != generation;
         change
@@ -564,6 +572,14 @@ impl DocModel {
     /// bytes `reparsed.start .. reparsed.end - delta` before the edit, the new ones cover
     /// `reparsed` after it.
     pub fn apply(&mut self, doc: &dyn FormatDoc, e: &EditSummary) -> ModelChange {
+        // once, whichever way the items follow (a rebuild finds them again where they are now)
+        let folds = self.cross.follow_view_folds(doc, e);
+        let mut change = self.apply_edit(doc, e);
+        change.disclosures |= folds;
+        change
+    }
+
+    fn apply_edit(&mut self, doc: &dyn FormatDoc, e: &EditSummary) -> ModelChange {
         if self.is_paged() {
             if e.deps.all {
                 return self.rebuild_paged(doc, e);

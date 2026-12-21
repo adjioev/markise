@@ -10,6 +10,7 @@
 mod block_move;
 mod block_place;
 pub mod command;
+mod folding;
 pub mod history;
 mod image_edit;
 mod ime;
