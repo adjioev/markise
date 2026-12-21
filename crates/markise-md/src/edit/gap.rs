@@ -181,7 +181,7 @@ impl Document {
 mod tests {
     use std::cell::Cell;
 
-    use markise_doc::{EditBehavior, FormatDoc};
+    use markise_doc::EditBehavior;
 
     thread_local! {
         /// Bytes of paragraph text parsed by the image-only check.

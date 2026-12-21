@@ -13,7 +13,8 @@
 //! - NFR-10: repaints requested after the document settled with no input.
 //! - ADR 0028: the same typing with spelling off and on (the system's checker), each on a
 //!   freshly opened document; `cargo bench -p markise-ui-egui --bench viewer -- spelling` runs
-//!   only this pair.
+//!   only this pair; `-- paragraph` only the pairs in one 10 MB paragraph and one 10 MiB line (issue #302),
+//!   `-- line` only the latter.
 //!
 //! Runs the same `MarkiseApp::ui` as the desktop app, on a plain `egui::Context`.
 
@@ -241,9 +242,19 @@ fn main() {
     }
     let one = corpus("1mb.md", 1 << 20, Profile::Mixed);
     let ten = corpus("10mb.md", 10 << 20, Profile::Mixed);
+    if std::env::args().any(|a| a == "line") {
+        type_with_spelling(&one_line());
+        return;
+    }
+    if std::env::args().any(|a| a == "paragraph") {
+        type_with_spelling(&one_paragraph());
+        type_with_spelling(&one_line());
+        return;
+    }
     if std::env::args().any(|a| a == "spelling") {
         type_with_spelling(&ten);
         type_with_spelling(&one_paragraph());
+        type_with_spelling(&one_line());
         return;
     }
 
@@ -392,6 +403,7 @@ fn main() {
     drop(app);
     type_with_spelling(&ten);
     type_with_spelling(&one_paragraph());
+    type_with_spelling(&one_line());
 }
 
 /// A 10 MB document that is one paragraph (soft line breaks only; ADR 0028: spelling works
@@ -419,6 +431,26 @@ fn one_paragraph() -> PathBuf {
     p
 }
 
+/// A 10 MiB document that is one line of words (issue #302: no work proportional to the line
+/// per keystroke, beyond the edit itself).
+fn one_line() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../benches/corpus");
+    let p = dir.join("10mb-one-line.md");
+    if !p.exists() {
+        std::fs::create_dir_all(&dir).unwrap();
+        let words = ["quick ", "brown ", "fox ", "jumps ", "ovr ", "lazy ", "dog ", "and "];
+        let mut s = String::with_capacity(10 << 20);
+        let mut i = 0usize;
+        while s.len() < 10 << 20 {
+            s.push_str(words[i % words.len()]);
+            i += 1;
+        }
+        s.push('\n');
+        std::fs::write(&p, s).unwrap();
+    }
+    p
+}
+
 /// ADR 0028: typing with spelling off and on (the system's checker), each on a freshly opened
 /// document.
 fn type_with_spelling(ten: &Path) {
@@ -430,9 +462,7 @@ fn type_with_spelling(ten: &Path) {
         let (ctx, mut app, _) = open_with(ten, opts);
         let name = ten.file_name().and_then(|n| n.to_str()).unwrap_or("?");
         let label = format!(" ({name}, fresh, spelling {})", if on { "on" } else { "off" });
-        // typing in one 10 MB paragraph is slow without spelling too: fewer keystrokes there
-        let n = if name.contains("one-paragraph") { 100 } else { 1000 };
-        type_n(&ctx, &mut app, &label, n);
+        type_n(&ctx, &mut app, &label, 1000);
         for _ in 0..20 {
             frame(&ctx, &mut app, vec![]);
             std::thread::sleep(Duration::from_millis(10));

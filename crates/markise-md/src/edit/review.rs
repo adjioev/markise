@@ -71,9 +71,27 @@ impl Document {
             planners::REVIEW_ACCEPT
             | planners::REVIEW_REJECT
             | planners::REVIEW_DELETE_COMMENT
-            | planners::REVIEW_EDIT_COMMENT => Some(self.plan_review(id, req).is_some_and(|r| r.is_ok())),
+            | planners::REVIEW_EDIT_COMMENT => Some(
+                self.huge_leaf_has_marks(Self::review_at(req))
+                    .unwrap_or_else(|| self.plan_review(id, req).is_some_and(|r| r.is_ok())),
+            ),
             _ => None,
         }
+    }
+
+    /// Enablement of the one-mark commands in a paragraph or heading above
+    /// [`EXACT_QUERY_LIMIT`](super::inline_fmt::EXACT_QUERY_LIMIT), decided without inline
+    /// parsing (issue #302): whether the block holds a mark opener at all (running the command
+    /// parses the block and may refuse); `None` for smaller blocks (decided exactly).
+    fn huge_leaf_has_marks(&self, at: usize) -> Option<bool> {
+        let leaf = self.leaf(at)?;
+        let content = leaf.content();
+        let text_leaf = matches!(leaf.kind, LeafKind::Paragraph | LeafKind::Heading { .. });
+        if !text_leaf || content.len() <= super::inline_fmt::EXACT_QUERY_LIMIT {
+            return None;
+        }
+        let opener = markise_doc::review::critic_openers(&self.text()[content.range()]).next();
+        Some(self.options().critic_markup && opener.is_some())
     }
 
     fn review_on(&self) -> Result<(), PlanError> {
@@ -107,7 +125,10 @@ impl Document {
     /// Add Comment's plan; `exact`: the result is verified by parsing the affected block part
     /// (the paragraph or heading, or the table's header, delimiter and the affected row) —
     /// done when the command runs, not for menu enablement, which stays cheap on huge tables
-    /// (Codex review of #161).
+    /// (Codex review of #161) and on paragraphs above [`EXACT_QUERY_LIMIT`] (no inline parse:
+    /// enabled in any paragraph or heading, issue #302).
+    ///
+    /// [`EXACT_QUERY_LIMIT`]: super::inline_fmt::EXACT_QUERY_LIMIT
     pub(crate) fn add_comment(&self, req: &PlanRequest, exact: bool) -> Result<Plan, PlanError> {
         self.review_on()?;
         let sel = req.selection.primary();
@@ -132,6 +153,8 @@ impl Document {
         // a table row is found without copying the table's lines (huge tables)
         let row = self.table_row_at(a);
         let mut lines: Vec<Span> = Vec::new();
+        // enablement in a block above the exact-query limit: no inline structure is read
+        let mut unparsed = false;
         let (base, rich) = match row {
             // issue #90: within one table cell (header or body), never across cells
             Some(tr) => {
@@ -175,7 +198,15 @@ impl Document {
                 if a < content.start || b > content.end {
                     return Err(PlanError::NotApplicable("the selection spans several blocks"));
                 }
-                let rich = self.inlines(&leaf);
+                // enablement in a block above the exact-query limit is decided without
+                // inline parsing (issue #302, as format commands, issue #133): enabled in any
+                // paragraph or heading; running it parses the whole block and may still refuse
+                unparsed = !exact && content.len() > super::inline_fmt::EXACT_QUERY_LIMIT;
+                let rich = if unparsed {
+                    markise_doc::RichInline::default()
+                } else {
+                    self.inlines(&leaf)
+                };
                 if exact {
                     lines = leaf.lines.clone();
                 }
@@ -225,8 +256,10 @@ impl Document {
         }
         // `\{` is a literal brace: a backslash right before the opener would hide the mark
         // (Codex review of #161)
+        // (unparsed: the selection's ends are not widened, so where the opener goes is not
+        // known — the rule is left to running, which never allows less than this)
         let slashes = text.as_bytes()[..a].iter().rev().take_while(|&&c| c == b'\\').count();
-        if slashes % 2 == 1 {
+        if slashes % 2 == 1 && !unparsed {
             return Err(PlanError::NotApplicable(
                 "a backslash right before it would turn the comment into plain text",
             ));

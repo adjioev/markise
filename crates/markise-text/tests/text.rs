@@ -1430,3 +1430,13 @@ fn a_word_wider_than_the_line_breaks_inside_t9() {
         );
     }
 }
+
+/// Issue #302 (Codex round 2): a tab's widening is a style of its own, so alternating text and
+/// tabs past parley's `u16` style table must not panic ("too many styles").
+#[test]
+fn many_alternating_tabs_do_not_overflow_the_style_table() {
+    let (mut eng, _) = engine_with(vec![FaceRule::new("Latin", vec![bytes(&latin())])]);
+    let text = "a\t".repeat(32_768);
+    let l = eng.layout(&StyledText::plain(&text, style("Latin")), None, 1.0);
+    assert!(!l.glyph_runs().is_empty());
+}

@@ -67,6 +67,9 @@ impl Document {
         let a1 = line_end(text, ta.span().end).0;
         let b0 = line_start(text, tb.start());
         let b1 = line_end(text, tb.span().end).0;
+        if req.probe {
+            return Ok(Plan::default()); // enablement: no copy of the two blocks (issue #302)
+        }
         let ins = format!("{}{}{}", &text[b0..b1], &text[a1..b0], &text[a0..a1]);
         let ps = PatchSet::single_verbatim(a0..b1, ins);
         let caret = if down {
@@ -329,7 +332,6 @@ impl Document {
         if leaf.lines.is_empty() {
             return Err(PlanError::NotApplicable("no text"));
         }
-        let starts: Vec<usize> = leaf.lines.iter().map(|l| line_start(text, l.start)).collect();
         let mut ed = Edits::new();
         if let Some((qs, _)) = self.quote_of(at) {
             let depth = text[line_start(text, qs)..qs + 1].matches('>').count();
@@ -343,20 +345,23 @@ impl Document {
                         p
                     });
                 }
+                let starts: Vec<usize> = leaf.lines.iter().map(|l| line_start(text, l.start)).collect();
                 self.unquote_lines(&mut ed, &starts, depth);
                 let ps = ed.build().ok_or(PlanError::NotApplicable("overlap"))?;
                 return Ok(Plan::single(PlanStep::patches(ps), None));
             }
         }
+        if req.probe {
+            return Ok(Plan::default()); // enablement: one insert per line is not built (#302)
+        }
         // wrap: `> ` after each line's container prefix
         let first = leaf.lines[0];
-        for (k, &ls) in starts.iter().enumerate() {
+        for (k, l) in leaf.lines.iter().enumerate() {
             let content = if k == 0 {
                 leaf.span.start.min(first.start)
             } else {
-                leaf.lines[k].start
+                l.start
             };
-            let _ = ls;
             ed.insert(content, "> ");
         }
         let ps = ed.build().ok_or(PlanError::NotApplicable("overlap"))?;
@@ -430,6 +435,9 @@ impl Document {
             ListKind::Ordered => "1. ",
             ListKind::Task => "- [ ] ",
         };
+        if req.probe {
+            return Ok(Plan::default()); // enablement: one insert per line is not built (#302)
+        }
         let indent = if kind == ListKind::Ordered { "   " } else { "  " };
         let mut ed = Edits::new();
         ed.insert(leaf.lines[0].start, marker);

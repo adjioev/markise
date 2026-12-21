@@ -70,6 +70,10 @@ pub struct PlanRequest {
     /// `true` in source-code mode (`PlanRequest.source` of ADR 0006 §5.5).
     pub source_mode: bool,
     pub prefs: EditPrefs,
+    /// Enablement only ([`crate::EditBehavior::can_plan`]): the answer is `is_ok()`, so a
+    /// planner that knows it applies may return an empty plan instead of building patches
+    /// proportional to its block (menus ask after every keystroke, issue #302).
+    pub probe: bool,
 }
 
 impl PlanRequest {

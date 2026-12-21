@@ -22,6 +22,7 @@ mod editor;
 mod editor_props;
 mod folding;
 mod graphemes;
+mod huge_paragraph;
 mod image_edit;
 mod ime;
 mod input_rules;

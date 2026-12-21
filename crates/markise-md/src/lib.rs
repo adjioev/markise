@@ -38,6 +38,7 @@ pub mod text;
 mod ticks;
 mod tops;
 pub mod wikilink;
+pub mod work;
 pub mod write;
 
 use std::collections::HashMap;
@@ -71,6 +72,8 @@ pub struct Document {
     top: TopBlocks,
     /// Lazily materialised absolute copy of the top-level blocks ([`Document::blocks`]).
     abs: OnceLock<Vec<Block>>,
+    /// The last leaf view asked for (cleared with `abs`, issue #302).
+    leaf_memo: owner::LeafMemo,
     /// Document-level inline context (link definitions, footnote labels), built on first use
     /// and kept across edits that touch no definition (ADR 0006 §7.4).
     ctx: OnceLock<Arc<RefContext>>,
@@ -254,6 +257,7 @@ impl Document {
             text,
             top: TopBlocks::from_abs(out.blocks),
             abs: OnceLock::new(),
+            leaf_memo: Default::default(),
             ctx: OnceLock::new(),
             language: OnceLock::new(),
             authoring: OnceLock::new(),
@@ -383,6 +387,12 @@ impl Document {
         false
     }
 
+    /// The block tree or the hints changed: drops the views derived from them.
+    pub(crate) fn tree_changed(&mut self) {
+        self.abs = OnceLock::new();
+        self.leaf_memo = Default::default();
+    }
+
     fn replace_all_text(&mut self, t: String, _old_len: usize) {
         if !self.hints.is_empty() {
             let keep = self
@@ -396,7 +406,7 @@ impl Document {
         let rules = section::exact_rules(&t, &out.blocks);
         self.text = t;
         self.top = TopBlocks::from_abs(out.blocks);
-        self.abs = OnceLock::new();
+        self.tree_changed();
         self.ctx = OnceLock::new();
         self.language = OnceLock::new();
         self.authoring = OnceLock::new();
@@ -605,7 +615,7 @@ impl Document {
         }
 
         // 2. Apply the text change.
-        self.abs = OnceLock::new();
+        self.tree_changed();
         let delta = insert.len() as isize - range.len() as isize;
         let new_edit_end = range.start + insert.len();
         let old_hints = self.apply_text_change(&range, &insert, hint_ps, final_hints);
@@ -894,7 +904,7 @@ impl Document {
         insert: &str,
         hint_ps: Option<&PatchSet>,
     ) -> EditResult {
-        self.abs = OnceLock::new();
+        self.tree_changed();
         let delta = insert.len() as isize - range.len() as isize;
         self.text.replace_range(range.clone(), insert);
         if !self.hints.is_empty() {

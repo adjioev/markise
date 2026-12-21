@@ -432,12 +432,13 @@ impl FormatDoc for Document {
         summary(r, changed, 0)
     }
     fn leaf(&self, at: usize) -> Option<LeafView> {
-        let path = self.block_path_at(at);
-        let depth = (1..=path.len()).find(|&d| {
-            self.block_at_path_rel(&path[..d])
-                .is_some_and(|(b, _)| !b.is_container())
-        })?;
-        self.leaf_view_at_path(&path[..depth])
+        // an owned copy for other crates; the planners share the memo's view (issue #302)
+        let view = Document::leaf(self, at)?;
+        crate::work::leaf_copied(view.lines.len());
+        Some(Arc::unwrap_or_clone(view))
+    }
+    fn leaf_shared(&self, at: usize) -> Option<Arc<LeafView>> {
+        Document::leaf(self, at)
     }
     fn leaf_outline(&self, at: usize) -> Option<markise_doc::LeafOutline> {
         self.leaf_outline_at(at)
@@ -511,6 +512,7 @@ impl FormatDoc for Document {
                     starts.push(content.len());
                     content.push_str(l.slice(text));
                 }
+                crate::work::inline_parsed(content.len());
                 let nodes = parse_inlines(&content, self.options(), ctx);
                 let map = |k: usize| -> u32 {
                     let i = starts.partition_point(|&s| s <= k).saturating_sub(1);
@@ -548,6 +550,7 @@ impl FormatDoc for Document {
                 if truncated {
                     content.push_str(" …");
                 }
+                crate::work::inline_parsed(content.len());
                 let nodes = parse_inlines(&content, self.options(), ctx);
                 let start = span.start - base;
                 let map = |k: usize| -> u32 {
@@ -2339,7 +2342,12 @@ impl EditBehavior for Document {
         if id == planners::LINK || id == planners::IMAGE {
             return self.can_link(id == planners::IMAGE, req);
         }
-        self.plan(id, req).is_ok()
+        // planners may skip building patches proportional to their block (issue #302)
+        let probe = PlanRequest {
+            probe: true,
+            ..req.clone()
+        };
+        self.plan(id, &probe).is_ok()
     }
 
     fn plan_checked(&self, id: PlannerId, req: &PlanRequest) -> bool {
@@ -2423,7 +2431,7 @@ impl EditBehavior for Document {
         }
         if id == planners::HEADING_UP || id == planners::HEADING_DOWN {
             let at = req.selection.primary().focus.offset;
-            let cur = match self.leaf(at).map(|l| l.kind) {
+            let cur = match self.leaf(at).map(|l| l.kind.clone()) {
                 Some(LeafKind::Heading { level }) => Some(level),
                 Some(LeafKind::Paragraph) => None,
                 _ => return Err(PlanError::NotApplicable("not a paragraph or heading")),

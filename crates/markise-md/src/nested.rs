@@ -151,7 +151,7 @@ impl Document {
         let end_at_line_start = line_start(&self.text, range.end) == range.end;
 
         // the text change (as in `edit_core`)
-        self.abs = OnceLock::new();
+        self.tree_changed();
         let delta = insert.len() as isize - range.len() as isize;
         let new_edit_end = range.start + insert.len();
         let old_hints = self.apply_text_change(range, insert, hint_ps, final_hints);

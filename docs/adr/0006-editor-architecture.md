@@ -1659,6 +1659,61 @@ typed.
   `markise-ui-egui` `block_gaps` (click between tables and between rules, arrows, file
   byte-identical when leaving, saved file after typing, Side by Side).
 
+## 18. Implementation notes: typing in a huge paragraph (issue #302, 2026-12-21)
+
+A single 10 MB paragraph (soft line breaks only) cost 200–500 ms per keystroke while the
+10 MB corpus stayed under 7 ms p99. Profile (macOS `sample` of the viewer bench, main
+`ef5bb19`): about 96 % of each keystroke was **menu enablement**, not the edit. Every
+selection change re-asks every command (`Registry::enabled`, memoised per state, issue #133),
+and `can_plan` ran planners that did whole-paragraph work: Select / Delete Styled Scope and
+Add Comment inline-parsed the whole 10 MB leaf (three parses ≈ 200 ms), the list and quote
+toggles built one edit per line (≈ 13 ms), Move Up/Down copied the block. The edit itself
+(intra-line fast path, §7.2.1; one re-segmented item, §14) was already bounded.
+
+**Rule (owner, review of PR #303): running a command keeps exact whole-paragraph semantics;
+only enablement may be cheap.** A first version scoped the planners' inline parsing to the
+layout's segments (ADR 0002); the review showed results differing from main where markup
+crosses a segment border (Delete Styled Scope, Add Comment inside a comment, Enter, Bold), so
+that was dropped. What the editor does now:
+
+- **Enablement probes.** `PlanRequest::probe` (set by Markdown's `can_plan`): a planner that
+  knows it applies returns an empty plan instead of building patches proportional to its
+  block (list and quote toggles of a paragraph, Move Up/Down of top-level blocks). Styled
+  Scope decides from the block candidate, which qualifies whenever an inline one does (exact).
+- **Cheap rules above [`EXACT_QUERY_LIMIT`] (16 KiB)**, like the format commands' (issue
+  #133): Add Comment is enabled in any paragraph or heading without parsing it; Accept /
+  Reject / Delete / Edit Comment when the block holds a mark opener; Select / Delete Word on a
+  line longer than the limit without word segmentation. These may say *enabled* where running
+  then refuses with a reason; they never disable a command that would run (tested).
+- **Shared leaf view.** The caret's leaf view is built once per document state and shared by
+  the planners and the review-mark scan (`Document::leaf` memo; `FormatDoc::leaf_shared`),
+  cleared with the absolute-block cache on every tree or hint change.
+- **Fewer style pushes.** `markise-text` merges each style property into the previous push of
+  the same kind when they meet with equal values; parley merges equal neighbours anyway (same
+  layout) but resolves the family list on every push (≈ 23 000 → 3 300 pushes per 4 KB segment
+  with theme fonts).
+- **Regression guard (work, not time).** `markise_md::work` counts inline-parsed bytes,
+  word-segmented bytes, built edits and copied leaf lines per thread; `markise-engine`
+  `huge_paragraph` asserts the menus' work after a letter, Backspace and Enter in a 1.3 MB
+  paragraph and in a 1.3 MB single line stays bounded, that enablement agrees with the full
+  planner for constructs across segment borders, and pins the review's cases to main's
+  results. The viewer bench has the 10 MB one-paragraph and 10 MiB one-line cases (`-- paragraph`,
+  `-- line`).
+
+**Remaining.** In the huge paragraph a letter costs about 9 ms p50 / 13 ms p99: shaping the
+edited ~4 KB segment (≈ 40 %; parley resolving font families by name is ≈ 11 % of the frame),
+the 5 MB memmove of a mid-text edit (G1), re-keying ~2 500 segment items, `Block::stretch`.
+**Enter** and the other commands that run on the paragraph's inline structure (Styled Scope,
+Add Comment, Bold at a caret) parse all of it when they run (≈ 70 ms in 10 MB): exact by the
+rule above; with 2 % Enters in the bench script they set its overall p99. In a single 10 MiB
+*line* a keystroke still costs 40–80 ms p50: the layout model re-cuts the whole line into
+pieces after every edit (the edited piece is continued by its neighbours, so
+`refresh_segment` falls back to the whole leaf), plus line-wide scans of the typing rules; a
+review mark in a huge paragraph is found by parsing the paragraph each frame
+(`suggestion_at`). These predate this change and are follow-ups.
+
+[`EXACT_QUERY_LIMIT`]: ../../crates/markise-md/src/edit/inline_fmt.rs
+
 ## Consequences
 
 - One new L1 crate (`markise-doc`) and one Testkit crate (`markise-testfmt`); new third-party
