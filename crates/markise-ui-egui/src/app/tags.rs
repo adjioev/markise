@@ -223,7 +223,7 @@ impl MarkiseApp {
 }
 
 /// The number of notes at the right end of a tag row, muted.
-fn count_badge(ui: &Ui, look: &SideLook, rect: egui::Rect, count: usize) {
+pub(super) fn count_badge(ui: &Ui, look: &SideLook, rect: egui::Rect, count: usize) {
     let p = ui.painter_at(rect);
     p.text(
         egui::pos2(rect.right() - 6.0, rect.center().y),

@@ -3,9 +3,11 @@
 //! thread once per wikilink laid out or followed, so it must stay in the microseconds).
 //!
 //! Reported: index build from a file list, a full background scan of a real folder of 10k
-//! files (file list, then every note read for its tags, ADR 0027), wikilink resolution (unique
+//! files (file list, then every note read for its tags and links), wikilink resolution (unique
 //! name, ambiguous name, path, suffix, unresolved), Markdown link resolution, autocomplete
-//! queries of growing length, and the tag index build and a tag search.
+//! queries of growing length, the tag index build and a tag search, and the backlink index
+//! (issue #288): its build from every note's links, its update after one note's links
+//! changed, and a lookup of a note's backlinks.
 //!
 //! Run: `cargo bench -p markise-engine --bench vault`.
 
@@ -97,12 +99,15 @@ fn main() {
     for r in &rels {
         let p = base.join(r);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        // a short note with front-matter and inline tags (attachments stay empty)
+        // a short note with front-matter and inline tags and three links: an ambiguous name, a
+        // folder path and a Markdown path to one note every note links to (attachments empty)
         let text = if r.ends_with(".md") {
+            let k = r.len() % 10;
             format!(
-                "---\ntags: [area/{}, daily]\n---\n# Note\n\nSome text about #topic{} and more.\n",
-                r.len() % 10,
-                r.len() % 53
+                "---\ntags: [area/{k}, daily]\n---\n# Note\n\nSome text about #topic{} and more.\n\n\
+                 See [[Daily {k}]], [[Folder {}/Daily {k}]] and [home](<../../Area 0/Folder 0/Daily 0.md>).\n",
+                r.len() % 53,
+                r.len() % 100,
             )
         } else {
             String::new()
@@ -122,7 +127,7 @@ fn main() {
         got = sc.recv_timeout(Duration::from_secs(120)).expect("tags");
     }
     println!(
-        "… and every note read for tags ({} tags)     {:>10.3} ms",
+        "… and every note read (tags, links; {} tags) {:>10.3} ms",
         got.tags().len(),
         t.elapsed().as_secs_f64() * 1e3
     );
@@ -138,6 +143,36 @@ fn main() {
         .collect();
     time("tag index build (10k notes)", 5, || {
         markise_engine::vault::tags::TagIndex::build(notes.clone(), true).len()
+    });
+    let backlinks = got.backlinks().clone();
+    println!("backlinks: {} links between notes", backlinks.len());
+    let hub = "Area 0/Folder 0/Daily 0.md";
+    time("backlinks of a note linked from every note", 1_000, || {
+        backlinks.of(hub).len()
+    });
+    let links: std::collections::BTreeMap<String, Arc<[markise_engine::vault::links::OutLink]>> = got
+        .files()
+        .iter()
+        .filter(|f| f.is_note())
+        .map(|f| {
+            let text = std::fs::read_to_string(base.join(&f.rel)).unwrap();
+            (
+                f.rel.clone(),
+                markise_engine::vault::links::note_facts(&text, Default::default()).links,
+            )
+        })
+        .collect();
+    time("backlink index build (10k notes, 30k links)", 5, || {
+        markise_engine::vault::links::BacklinkIndex::build(&got, &links, true).len()
+    });
+    let full = markise_engine::vault::links::BacklinkIndex::build(&got, &links, true);
+    let edited: std::collections::BTreeMap<String, Arc<[markise_engine::vault::links::OutLink]>> = links
+        .iter()
+        .take(1)
+        .map(|(rel, l)| (rel.clone(), l.iter().skip(1).cloned().collect()))
+        .collect();
+    time("backlink update: one note's links changed", 20, || {
+        full.update(&got, &edited, true).len()
     });
     // a real indexed change (a no-op notification publishes no snapshot)
     std::fs::write(base.join("Area 3/Folder 33/Added note.md"), "").unwrap();

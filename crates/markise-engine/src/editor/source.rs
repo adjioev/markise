@@ -239,6 +239,8 @@ pub struct SourcePane {
     marks: Option<(super::MarkId, super::MarkId)>,
     /// Spaces inserted by Tab and removed by Shift+Tab (the code indent unit, spec 02 §16).
     pub indent: usize,
+    /// The folds' generation and the document's changes the folded lines were set for.
+    pub(crate) folds_seen: Option<(u64, u64)>,
 }
 
 /// Commands the source pane runs (others are disabled there in this version).
@@ -333,6 +335,7 @@ impl EditorView {
             sel: Selection::caret_at(caret),
             marks: None,
             indent: 4,
+            folds_seen: None,
         });
         self.source_store_selection();
     }
@@ -418,6 +421,7 @@ impl EditorView {
 
     /// Lays out the source viewport (see [`SourceView::frame`]).
     pub fn source_frame(&mut self, vh: f32, margin: f32, shaper: &mut dyn TextShaper) -> Vec<SourceVisible> {
+        self.source_follow_folds();
         let Some(pane) = self.source.as_mut() else {
             return Vec::new();
         };
@@ -442,6 +446,16 @@ impl EditorView {
         } else if r.max.y > top + vh - margin {
             pane.view.scroll_to_y((r.max.y - vh + margin) as f64);
         }
+    }
+
+    /// Typewriter scrolling (issue #290): scrolls the source view so that the caret's line is in
+    /// the middle of a viewport `vh` tall.
+    pub fn source_center_caret(&mut self, vh: f32, shaper: &mut dyn TextShaper) {
+        let Some(r) = self.source_caret_rect(shaper) else {
+            return;
+        };
+        let Some(pane) = self.source.as_mut() else { return };
+        pane.view.scroll_to_y((r.center().y - vh * 0.5).max(0.0) as f64);
     }
 
     /// Sets the source selection (click, drag): a caret jump closes the typing group.

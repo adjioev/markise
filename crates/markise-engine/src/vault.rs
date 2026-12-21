@@ -12,7 +12,9 @@
 //! - the shortest unique link text for a file (V14.3 "shortest");
 //! - fuzzy note-name matching for link autocomplete (V3.3);
 //! - the tags of its notes ([`tags::TagIndex`], ADR 0027): the scanner reads each note once,
-//!   after the file list is published, and again when its size or modification time changes.
+//!   after the file list is published, and again when its size or modification time changes;
+//! - the links between its notes ([`links::BacklinkIndex`], issue #288), read in the same pass
+//!   and resolved on the scanner thread into a reverse map: which notes link to a note.
 //!
 //! Vault paths use `/` separators and NFC; names compare case-insensitively (lower-cased NFC,
 //! an approximation of simple case folding).
@@ -52,7 +54,7 @@
 //! Reading follows links as the file tree does (the scanner lists a linked folder once, with
 //! a cycle guard).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -61,7 +63,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::Wake;
 
+pub mod links;
 pub mod tags;
+use links::{BacklinkIndex, NoteFacts, ReadOptions};
 use tags::TagIndex;
 
 /// NFC form of `s`.
@@ -260,6 +264,8 @@ pub struct VaultIndex {
     by_rel: HashMap<String, Vec<u32>>,
     /// The tags of the notes (shared between snapshots while they do not change).
     tags: Arc<TagIndex>,
+    /// The links to each note (shared between snapshots while they do not change).
+    backlinks: Arc<BacklinkIndex>,
 }
 
 /// Folder part of a vault path.
@@ -418,6 +424,7 @@ impl VaultIndex {
             by_name,
             by_rel,
             tags: Arc::default(),
+            backlinks: Arc::default(),
         }
     }
 
@@ -430,6 +437,17 @@ impl VaultIndex {
     /// The tags of the vault's notes.
     pub fn tags(&self) -> &Arc<TagIndex> {
         &self.tags
+    }
+
+    /// The same index with `backlinks`.
+    pub fn with_backlinks(mut self, backlinks: Arc<BacklinkIndex>) -> Self {
+        self.backlinks = backlinks;
+        self
+    }
+
+    /// The links between the vault's notes, by the note linked to.
+    pub fn backlinks(&self) -> &Arc<BacklinkIndex> {
+        &self.backlinks
     }
 
     /// The same index with the vault root's directory capability.
@@ -1083,6 +1101,8 @@ enum Cmd {
     Mount(PathBuf),
     Changed(PathBuf),
     Rescan,
+    /// Notes are read with these options from now on (every note is read again).
+    Read(ReadOptions),
 }
 
 /// Keeps a [`VaultIndex`] of the mounted folder current on a background thread.
@@ -1097,13 +1117,13 @@ pub struct VaultScanner {
     worker: Option<std::thread::JoinHandle<()>>,
     /// Commands sent and not fully processed yet (tests: [`VaultScanner::is_idle`]).
     pending: Arc<std::sync::atomic::AtomicUsize>,
-    /// The worker is reading notes for tags (its snapshot is not sent yet).
+    /// The worker is reading notes for tags and links (its snapshot is not sent yet).
     tagging: Arc<std::sync::atomic::AtomicBool>,
     /// A snapshot taken off the channel by [`VaultScanner::is_idle`], handed out next.
     stash: std::sync::Mutex<Option<Arc<VaultIndex>>>,
 }
 
-/// How long a batch reads notes for tags before it publishes its snapshot (the rest is read
+/// How long a batch reads notes (tags, links) before it publishes its snapshot (the rest is read
 /// after it): a small folder gets one snapshot with its tags, a large one its links at once.
 const TAGS_IN_BATCH: std::time::Duration = std::time::Duration::from_millis(150);
 
@@ -1163,17 +1183,25 @@ struct ScanState {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     /// Tests: called at the start of every rescan walk (counts them, can hold the worker).
     on_rescan: Option<RescanHook>,
-    /// Tags read per note (disk vault path → size and modification time when read, tags).
-    note_tags: HashMap<String, (Stamp, Arc<[String]>)>,
-    /// Notes (disk vault paths) to read for tags.
+    /// Tags and links read per note (disk vault path → size and modification time when
+    /// read, what was read).
+    notes: HashMap<String, (Stamp, NoteFacts)>,
+    /// Notes (disk vault paths) to read for tags and links.
     stale: BTreeSet<String>,
     /// The tags of the last snapshot.
     tags: Arc<TagIndex>,
-    /// `note_tags` changed since `tags` was built.
+    /// The tags of `notes` changed since `tags` was built.
     tags_dirty: bool,
+    /// The backlinks of the last snapshot.
+    backlinks: Arc<BacklinkIndex>,
+    /// Notes (disk vault paths) whose links changed since `backlinks` was built, or that went
+    /// away.
+    changed_links: BTreeSet<String>,
+    /// How notes are read.
+    read: ReadOptions,
 }
 
-/// What identifies a version of a note for the tag reader: size and modification time.
+/// What identifies a version of a note for the note reader: size and modification time.
 type Stamp = Option<(u64, std::time::SystemTime)>;
 
 /// Test hook of [`ScanState::rescan`].
@@ -1251,7 +1279,7 @@ impl ScanState {
     /// were listed: notes that went away are dropped, new ones are queued for reading, and the
     /// notes directly in `dir` (or every note, `deep`) are queued when their size or
     /// modification time changed (an edit in place).
-    fn sync_tags(&mut self, dir: &str, deep: bool) {
+    fn sync_notes(&mut self, dir: &str, deep: bool) {
         let (files, _) = self.subtree(dir);
         let prefix = if dir.is_empty() {
             String::new()
@@ -1260,15 +1288,22 @@ impl ScanState {
         };
         let under = |p: &str| dir.is_empty() || p.starts_with(&prefix);
         let present: HashSet<&String> = files.iter().collect();
-        let before = self.note_tags.len();
-        self.note_tags.retain(|p, _| !under(p) || present.contains(p));
+        let before = self.notes.len();
+        let changed = &mut self.changed_links;
+        self.notes.retain(|p, _| {
+            let keep = !under(p) || present.contains(p);
+            if !keep {
+                changed.insert(p.clone());
+            }
+            keep
+        });
         self.stale.retain(|p| !under(p) || present.contains(p));
-        if self.note_tags.len() != before {
+        if self.notes.len() != before {
             self.tags_dirty = true;
         }
         for f in files.iter().filter(|f| is_note(f)) {
             let direct = !f[prefix.len()..].contains('/');
-            match self.note_tags.get(f) {
+            match self.notes.get(f) {
                 None => {
                     self.stale.insert(f.clone());
                 }
@@ -1282,29 +1317,38 @@ impl ScanState {
         }
     }
 
-    /// Reads queued notes for tags until none is left, the scanner is dropped or `stop` says
+    /// Reads queued notes for tags and links until none is left, the scanner is dropped or `stop` says
     /// a new command is waiting (the rest is read after it).
-    fn read_tags(&mut self, stop: &dyn Fn() -> bool) {
+    fn read_notes(&mut self, stop: &dyn Fn() -> bool) {
         while let Some(rel) = self.stale.first().cloned() {
             if self.cancelled() || stop() {
                 return;
             }
             self.stale.remove(&rel);
             let stamp = self.stamp(&rel);
-            let tags: Arc<[String]> = tags::read_note_tags(&self.abs_disk(&rel)).into();
-            let same = self.note_tags.get(&rel).map_or(tags.is_empty(), |(_, t)| *t == tags);
-            self.note_tags.insert(rel, (stamp, tags));
-            if !same {
-                self.tags_dirty = true;
-            }
+            let facts = links::read_note(&self.abs_disk(&rel), self.read);
+            self.note_read(rel, stamp, facts);
         }
     }
 
-    /// The tags differ from the last snapshot's, or the first reading has just finished. A
+    /// Keeps what was read of note `rel`, marking what differs from before.
+    fn note_read(&mut self, rel: String, stamp: Stamp, facts: NoteFacts) {
+        let before = self.notes.get(&rel).map(|(_, f)| f);
+        if before.map_or(!facts.tags.is_empty(), |f| f.tags != facts.tags) {
+            self.tags_dirty = true;
+        }
+        if before.map_or(!facts.links.is_empty(), |f| f.links != facts.links) {
+            self.changed_links.insert(rel.clone());
+        }
+        self.notes.insert(rel, (stamp, facts));
+    }
+
+    /// The tags or links differ from the last snapshot's, or the first reading has just
+    /// finished. A
     /// reading merely interrupted by a new command publishes nothing of its own (the notes it
     /// has not reached yet keep their last tags).
-    fn tags_changed(&self) -> bool {
-        self.tags_dirty || (!self.tags.is_complete() && self.stale.is_empty())
+    fn facts_changed(&self) -> bool {
+        self.tags_dirty || !self.changed_links.is_empty() || (!self.tags.is_complete() && self.stale.is_empty())
     }
 
     /// The tag index for the next snapshot (rebuilt only when something changed).
@@ -1312,14 +1356,51 @@ impl ScanState {
         let complete = self.stale.is_empty();
         if std::mem::take(&mut self.tags_dirty) || self.tags.is_complete() != complete {
             let notes = self
-                .note_tags
+                .notes
                 .iter()
-                .filter(|(_, (_, t))| !t.is_empty())
-                .map(|(rel, (_, t))| (nfc(rel), t.clone()))
+                .filter(|(_, (_, f))| !f.tags.is_empty())
+                .map(|(rel, (_, f))| (nfc(rel), f.tags.clone()))
                 .collect();
             self.tags = Arc::new(TagIndex::build(notes, complete));
         }
         self.tags.clone()
+    }
+
+    /// The backlinks for the next snapshot of `files`: built again when the file list changed
+    /// (any link may resolve elsewhere), updated for the notes whose links changed, else the
+    /// last one.
+    fn backlink_index(&mut self, files: &VaultIndex, files_changed: bool) -> Arc<BacklinkIndex> {
+        let complete = self.stale.is_empty();
+        let changed = std::mem::take(&mut self.changed_links);
+        if files_changed {
+            let notes = self.links_of(self.notes.keys());
+            self.backlinks = Arc::new(BacklinkIndex::build(files, &notes, complete));
+        } else if !changed.is_empty() || self.backlinks.is_complete() != complete {
+            let notes = self.links_of(changed.iter());
+            self.backlinks = Arc::new(self.backlinks.update(files, &notes, complete));
+        }
+        self.backlinks.clone()
+    }
+
+    /// The links of the notes `rels` (disk vault paths) by NFC vault path; none for a note
+    /// that is gone.
+    fn links_of<'a>(&self, rels: impl Iterator<Item = &'a String>) -> BTreeMap<String, Arc<[links::OutLink]>> {
+        rels.map(|rel| {
+            let links = self
+                .notes
+                .get(rel)
+                .map_or_else(Default::default, |(_, f)| f.links.clone());
+            (nfc(rel), links)
+        })
+        .collect()
+    }
+
+    /// Reads notes with `read` from now on; when that changes, every note is read again.
+    fn set_read_options(&mut self, read: ReadOptions) {
+        if read != self.read {
+            self.read = read;
+            self.stale.extend(self.notes.keys().cloned());
+        }
     }
 
     fn remove_subtree(&mut self, dir: &str) {
@@ -1336,13 +1417,15 @@ impl ScanState {
         self.root = root;
         self.files.clear();
         self.dirs.clear();
-        self.note_tags.clear();
+        self.notes.clear();
         self.stale.clear();
         self.tags = Arc::default();
         self.tags_dirty = true;
+        self.backlinks = Arc::default();
+        self.changed_links.clear();
         let mut seen = HashSet::new();
         self.walk("", 0, &mut seen);
-        self.sync_tags("", false);
+        self.sync_notes("", false);
     }
 
     /// Walks the mounted root again (the watch restarted), keeping its directory handle;
@@ -1360,7 +1443,7 @@ impl ScanState {
             self.dirty = true;
         }
         // edits in place made while the watch was down have no events either
-        self.sync_tags("", true);
+        self.sync_notes("", true);
     }
 
     /// The indexed files and folders below `dir` (`""` = all), for change detection.
@@ -1394,7 +1477,8 @@ impl ScanState {
                 None => return,
             }
         };
-        if !dir.is_empty() && self.files.contains(&dir) {
+        // a file (known, or new: a note just saved under a new name) stands for its folder
+        if !dir.is_empty() && (self.files.contains(&dir) || abs.is_file()) {
             dir = folder_of(&dir).to_string();
         }
         // Obsidian's settings may have changed (or the config folder appeared / went away);
@@ -1416,7 +1500,7 @@ impl ScanState {
         if self.subtree(&dir) != before {
             self.dirty = true;
         }
-        self.sync_tags(&dir, false);
+        self.sync_notes(&dir, false);
     }
 
     fn relist(&mut self, dir: &str) {
@@ -1461,14 +1545,16 @@ impl ScanState {
         }
     }
 
-    fn snapshot(&mut self) -> Arc<VaultIndex> {
+    /// The next snapshot; `files_changed`: the file list or settings changed since the last
+    /// one (links may resolve differently).
+    fn snapshot(&mut self, files_changed: bool) -> Arc<VaultIndex> {
         self.generation += 1;
-        Arc::new(
-            VaultIndex::from_rels(self.root.clone(), self.files.iter().cloned(), self.generation)
-                .with_settings(self.settings.clone())
-                .with_root_dir(self.root_dir.clone())
-                .with_tags(self.tag_index()),
-        )
+        let files = VaultIndex::from_rels(self.root.clone(), self.files.iter().cloned(), self.generation)
+            .with_settings(self.settings.clone())
+            .with_root_dir(self.root_dir.clone())
+            .with_tags(self.tag_index());
+        let backlinks = self.backlink_index(&files, files_changed);
+        Arc::new(files.with_backlinks(backlinks))
     }
 }
 
@@ -1499,10 +1585,13 @@ impl VaultScanner {
                     root_dir: None,
                     cancel: worker_cancel,
                     on_rescan,
-                    note_tags: HashMap::new(),
+                    notes: HashMap::new(),
                     stale: BTreeSet::new(),
                     tags: Arc::default(),
                     tags_dirty: false,
+                    backlinks: Arc::default(),
+                    changed_links: BTreeSet::new(),
+                    read: ReadOptions::default(),
                 };
                 while let Ok(first) = cmd_rx.recv() {
                     if st.cancelled() {
@@ -1518,6 +1607,13 @@ impl VaultScanner {
                     let done = || {
                         worker_pending.fetch_sub(n, std::sync::atomic::Ordering::AcqRel);
                     };
+                    // read options apply whatever else the batch holds (a mount may follow)
+                    if let Some(o) = batch.iter().rev().find_map(|c| match c {
+                        Cmd::Read(o) => Some(*o),
+                        _ => None,
+                    }) {
+                        st.set_read_options(o);
+                    }
                     // the last mount wins; changes before it are moot
                     if let Some(i) = batch.iter().rposition(|c| matches!(c, Cmd::Mount(_))) {
                         batch.drain(..i);
@@ -1544,11 +1640,11 @@ impl VaultScanner {
                     if st.cancelled() {
                         break;
                     }
-                    // notes to read for tags: a short while within this batch (a small
+                    // notes to read for tags and links: a short while within this batch (a small
                     // folder gets one snapshot with its tags), the rest after its snapshot
                     if mounted && !st.stale.is_empty() {
                         let until = std::time::Instant::now() + TAGS_IN_BATCH;
-                        st.read_tags(&|| {
+                        st.read_notes(&|| {
                             std::time::Instant::now() > until
                                 || worker_pending.load(std::sync::atomic::Ordering::Acquire) > n
                         });
@@ -1562,8 +1658,9 @@ impl VaultScanner {
                     // nothing visible changed (e.g. Obsidian rewrote app.json unchanged): no new
                     // snapshot, so layouts and autocomplete keep their state. The file list is
                     // published before the remaining notes are read (links work meanwhile).
-                    if mounted && (std::mem::take(&mut st.dirty) || st.tags_changed()) {
-                        if res_tx.send(st.snapshot()).is_err() {
+                    let files_changed = std::mem::take(&mut st.dirty);
+                    if mounted && (files_changed || st.facts_changed()) {
+                        if res_tx.send(st.snapshot(files_changed)).is_err() {
                             break;
                         }
                         // processed only once the wake announcing the snapshot returned
@@ -1572,9 +1669,9 @@ impl VaultScanner {
                     done();
                     if tag_work {
                         // stops early when a new command waits; the rest is read after it
-                        st.read_tags(&|| worker_pending.load(std::sync::atomic::Ordering::Acquire) > 0);
-                        let sent = st.cancelled() || !st.tags_changed() || {
-                            let ok = res_tx.send(st.snapshot()).is_ok();
+                        st.read_notes(&|| worker_pending.load(std::sync::atomic::Ordering::Acquire) > 0);
+                        let sent = st.cancelled() || !st.facts_changed() || {
+                            let ok = res_tx.send(st.snapshot(false)).is_ok();
                             if ok {
                                 wake();
                             }
@@ -1639,6 +1736,12 @@ impl VaultScanner {
     /// Walks the mounted folder again (the folder watch restarted).
     pub fn rescan(&self) {
         self.send(Cmd::Rescan);
+    }
+
+    /// Reads notes with `read` from now on (a Markdown setting changed); every note is read
+    /// again when it differs from before.
+    pub fn set_read_options(&self, read: ReadOptions) {
+        self.send(Cmd::Read(read));
     }
 
     /// The newest snapshot published since the last call, if any.

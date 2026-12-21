@@ -4,7 +4,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use std::time::Instant;
 
 use markise_layout::block::{Images, NoImages};
-use markise_layout::{DocModel, MathBox, MathQuery, MathState, testing};
+use markise_layout::{DocModel, MathBox, MathQuery, MathState, ParleyShaper, testing};
 use markise_theme::Theme;
 
 /// Sections (ADR 0026): 10 MiB, a section every couple of KiB. What an edit, a frame and the
@@ -64,6 +64,91 @@ fn sections(c: &mut Criterion) {
         })
     });
     g.finish();
+}
+
+/// The reader's folds (issue #291) on the 10 MiB corpus, paged: folding every section, a frame and
+/// a keystroke with all of them folded and with none.
+fn folds(c: &mut Criterion) {
+    use markise_doc::{FormatDoc, PatchSet};
+    let mut g = c.benchmark_group("folds");
+    g.sample_size(20);
+    let text = markise_corpus::generate(10 << 20, 42);
+    let doc = markise_md::parse(&text);
+    let shown = testing::Shown::new(std::sync::Arc::new(doc.clone()));
+    let mut sh = testing::parley_at(2.0);
+    let mut v = shown.view(Theme::light(), 700.0, 2.0);
+    let t = Instant::now();
+    let n = v.fold_all_sections();
+    eprintln!(
+        "folds: {n} sections folded once in {:.1} ms",
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    g.bench_function("fold-all-unfold-all-10mb", |b| {
+        b.iter(|| {
+            v.fold_all_sections();
+            v.unfold_all()
+        })
+    });
+    let mid = text.len() / 2;
+    let at = mid + text[mid..].find(". ").unwrap();
+    let placeholder: std::sync::Arc<dyn FormatDoc> = std::sync::Arc::new(markise_md::parse(""));
+    for folded in [false, true] {
+        // the view holds the only reference: the document is edited in place, as the editor does
+        let mut v = testing::Shown::new(std::sync::Arc::new(doc.clone())).view(Theme::light(), 700.0, 2.0);
+        if folded {
+            v.fold_all_sections();
+            v.unfold_at(at);
+        }
+        v.ensure_offset(at);
+        v.frame(800.0, 400.0, &mut sh, &NoImages);
+        g.bench_function(format!("frame-warm-folded-{folded}"), |b| {
+            b.iter(|| v.frame(800.0, 400.0, &mut sh, &NoImages).len())
+        });
+        let mut typed = false;
+        g.bench_function(format!("keystroke-model-view-folded-{folded}"), |b| {
+            b.iter(|| {
+                let p = if typed {
+                    PatchSet::single_verbatim(at..at + 1, "")
+                } else {
+                    PatchSet::single_verbatim(at..at, "x")
+                };
+                typed = !typed;
+                let mut d = v.replace_doc(placeholder.clone());
+                let e = std::sync::Arc::get_mut(&mut d).expect("the only reference").apply(&p);
+                let ch = v.model_mut().apply(&*d, &e);
+                v.apply_change(d, &ch);
+            })
+        });
+        eprintln!("folds: folded {folded}: total height {:.0} pt", v.total_height());
+    }
+    source_fold(&mut g, &mut sh);
+    g.finish();
+}
+
+/// Source mode folding a 10 MiB section just under the top, then the frame that follows: the
+/// folded body is passed as a unit, never laid out item by item.
+fn source_fold(g: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>, sh: &mut ParleyShaper) {
+    use markise_layout::highlight::NoHighlights;
+    use markise_layout::source::{SourceCtx, SourceParams, SourceView};
+    let body = "A line of the folded section, long enough to be a line.\n".repeat((10 << 20) / 56);
+    let src = format!("## Head\n\n{body}## Next\n\nafter\n");
+    let doc: std::sync::Arc<dyn markise_doc::FormatDoc> = std::sync::Arc::new(markise_md::parse(&src));
+    let ctx = SourceCtx {
+        doc: &doc,
+        model: None,
+        highlights: &NoHighlights,
+    };
+    let mut sv = SourceView::new(&src, SourceParams::default(), &Theme::light(), 700.0, 2.0);
+    let hidden = "## Head\n".len()..src.find("## Next").unwrap();
+    sv.frame(800.0, 400.0, &ctx, sh);
+    g.bench_function("source-fold-10mb-section-and-frame", |b| {
+        b.iter(|| {
+            sv.set_hidden(vec![hidden.clone()]);
+            let n = sv.frame(800.0, 400.0, &ctx, sh).len();
+            sv.set_hidden(Vec::new());
+            n + sv.frame(800.0, 400.0, &ctx, sh).len()
+        })
+    });
 }
 
 fn bench(c: &mut Criterion) {
@@ -356,5 +441,5 @@ fn remaining_text(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, sections, bench, theme_fonts, remaining_text);
+criterion_group!(benches, sections, folds, bench, theme_fonts, remaining_text);
 criterion_main!(benches);

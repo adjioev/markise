@@ -85,6 +85,23 @@ impl Document {
         })
     }
 
+    /// The leaf at `at` in outline ([`markise_doc::FormatDoc::leaf_outline`]): no line copied.
+    pub(crate) fn leaf_outline_at(&self, at: usize) -> Option<markise_doc::LeafOutline> {
+        let path = self.block_path_at(at);
+        let depth = (1..=path.len()).find(|&d| {
+            self.block_at_path_rel(&path[..d])
+                .is_some_and(|(b, _)| !b.is_container())
+        })?;
+        let (head, b, origin) = self.leaf_head_at_path(&path[..depth])?;
+        Some(markise_doc::LeafOutline {
+            kind: head.kind,
+            span: head.span,
+            first_line: b.lines.first().map(|l| Span::new(l.start + origin, l.end + origin)),
+            line_count: b.lines.len(),
+            at_root: head.containers.is_empty(),
+        })
+    }
+
     /// The leaf at block path `path` (which must end at a leaf), as a full neutral view (its
     /// lines copied: O(lines)).
     pub(crate) fn leaf_view_at_path(&self, path: &[usize]) -> Option<LeafView> {

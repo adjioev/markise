@@ -289,6 +289,12 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("file.clearRecent", "Clear Items", &[]),
     app("file.recover", "Recover Unsaved Drafts…", &[]),
     app("file.quickOpen", "Quick Open…", &[both("Cmd+P", "Ctrl+P")]),
+    // every menu command, searchable (issue #289; `crate::palette`)
+    app(
+        "view.commandPalette",
+        "Command Palette…",
+        &[both("Shift+Cmd+P", "Ctrl+Shift+P")],
+    ),
     app(
         "file.openFolder",
         "Open Folder…",
@@ -364,6 +370,10 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("view.sideBySide", "Side by Side", &[both("Ctrl+Cmd+/", "Ctrl+Alt+/")]),
     app("view.showRecent", "Show Recent Files", &[]),
     app("view.toolbar", "Toolbar", &[]),
+    // focus mode (issue #290): hides the chrome; Esc or the same chord leaves it
+    app("view.focusMode", "Focus Mode", &[both("Shift+Cmd+J", "Ctrl+Shift+J")]),
+    app("view.typewriter", "Typewriter Scrolling", &[]),
+    app("view.dimOthers", "Dim Other Paragraphs", &[]),
     // toolbar position (spec 04 §3.2): Preferences → Appearance since issue #50; no menu item
     app("view.toolbarTop", "Toolbar at Top", &[]),
     app("view.toolbarBottom", "Toolbar at Bottom", &[]),
@@ -390,6 +400,20 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("view.zoomIn", "Zoom In", &[both("Shift+Cmd+=", "Ctrl+Shift+=")]),
     app("view.zoomOut", "Zoom Out", &[both("Shift+Cmd+-", "Ctrl+Shift+-")]),
     app("view.actualSize", "Actual Size", &[both("Shift+Cmd+0", "Ctrl+Shift+0")]),
+    // folding (issue #291): view state, never written to the file. Elsewhere no Ctrl+Alt: that
+    // is AltGr on many keyboard layouts, which types characters such as [ and ]
+    app("view.fold", "Fold", &[both("Opt+Cmd+[", "Ctrl+Shift+F")]),
+    app("view.unfold", "Unfold", &[both("Opt+Cmd+]", "Ctrl+Shift+G")]),
+    app(
+        "view.foldAll",
+        "Fold All Sections",
+        &[both("Ctrl+Opt+Cmd+[", "Ctrl+Shift+A")],
+    ),
+    app(
+        "view.unfoldAll",
+        "Unfold All",
+        &[both("Ctrl+Opt+Cmd+]", "Ctrl+Shift+Y")],
+    ),
     // source editor display preferences (spec 02 §12.1.1): Preferences → Source Mode; no menu item
     app("view.sourceLineNumbers", "Line Numbers", &[]),
     app("view.sourceSoftWrap", "Soft Wrap", &[]),
@@ -844,6 +868,18 @@ mod tests {
         let f11 = Chord::parse("F11", Platform::Other).unwrap();
         assert_eq!(accelerator_text(&f11).as_deref(), Some("F11"));
     }
+
+    /// Issue #291 review: Ctrl+Alt is AltGr on many layouts (it types `[`, `]`, `{` …), so the
+    /// folding commands' chords elsewhere use none. Clashes: `shortcuts`' tests.
+    #[test]
+    fn folding_chords_are_no_altgr_combinations() {
+        for id in FOLD_COMMANDS {
+            let c = descriptor_chord(app_command(id).unwrap(), Platform::Other).unwrap();
+            assert!(!(c.ctrl && c.alt), "{id}: {c:?}");
+        }
+    }
+
+    const FOLD_COMMANDS: [&str; 4] = ["view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"];
 
     #[test]
     fn app_commands_have_unique_ids_and_parse() {

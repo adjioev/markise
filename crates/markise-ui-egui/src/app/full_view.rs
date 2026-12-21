@@ -434,6 +434,7 @@ impl MarkiseApp {
             self.cheat_sheet.close(ctx);
         }
         self.quick.open = false;
+        self.palette.open = false;
         self.full_view = Some(FullView {
             doc,
             content,

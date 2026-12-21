@@ -4,6 +4,26 @@ Changes on `main` since 0.1.0-beta.2, collected for the next release notes. When
 release, copy this into `docs/release/<version>.md` (keep the structure of
 `docs/release/0.1.0-beta.2.md`) and empty this file.
 
+## Commands
+
+- **View → Command Palette…** (Shift+Cmd+P, Ctrl+Shift+P) lists every menu command with its menu
+  and shortcut and runs the one you pick, from the keyboard. Commands that cannot run now are
+  greyed out; the commands you ran last (since Markise started) come first. Typing `>` in Quick
+  Open switches to it.
+- The palette and Quick Open find names typed in Cyrillic or with the Russian keyboard layout on
+  (`zametki` finds `заметки.md`, `ыекщтп` finds Strong).
+
+## Session and focus
+
+- Markise reopens the last folder and document at start, with the caret, scroll position and
+  view mode. Files given to open win; a moved or deleted file is skipped with a notice; unsaved
+  drafts stay with crash recovery. Preferences → General → **Reopen the last folder and document
+  at start** (setting `files.restoreSession`, on by default) turns it off.
+- **View → Focus Mode** (Shift+Cmd+J, Ctrl+Shift+J) hides the sidebar, toolbar and status bar
+  and centres the text column; Esc or the same command leaves it, also in full screen.
+  **Typewriter Scrolling** and **Dim Other Paragraphs** are separate View menu toggles
+  (setting `focus`).
+
 ## Text
 
 - Document text is now shaped and drawn by a new text engine (parley), for every document and
@@ -33,6 +53,15 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   default) turns it off.
 
 See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/user/editing.md#spelling).
+
+## Folding
+
+- Sections fold under their headings and code blocks fold to their first line (issue #291): a
+  chevron in the margin beside a heading or a code block, also in Source Code Mode, and **View →
+  Folding** with **Fold**, **Unfold**, **Fold All Sections** and **Unfold All** (Alt+Cmd+[ and
+  Alt+Cmd+] on macOS, Ctrl+Shift+F and Ctrl+Shift+G on Windows and Linux). Folding never changes the
+  file; the caret, a search hit, the outline or a link going into a fold opens it. Folds are kept
+  per document while Markise runs and come back with the restored session.
 
 ## Markdown
 
@@ -65,3 +94,15 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
   the old reading.
 
 See [Folders and vaults → Tags](https://github.com/adjioev/markise/blob/main/docs/user/folders-and-vaults.md#tags).
+
+## Backlinks
+
+- A new **Backlinks** view in the sidebar lists the notes that link to the open note —
+  wikilinks, embeds and Markdown links — with the line of each link. Click a line to open the
+  linking note with the cursor at the link.
+- It works in any opened folder and follows the files on disk: saving a note or changing it in
+  another program updates the list. The links are read in the background, in the same pass as
+  tags.
+- Not yet: unlinked mentions (a note's name in plain text).
+
+See [Folders and vaults → Backlinks](https://github.com/adjioev/markise/blob/main/docs/user/folders-and-vaults.md#backlinks).

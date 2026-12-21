@@ -96,7 +96,7 @@ fn menu_rank(id: &str) -> usize {
 }
 
 /// Extra words a search matches for a command (its label uses the menu's term).
-fn aliases(id: &str) -> &'static str {
+pub(crate) fn aliases(id: &str) -> &'static str {
     match id {
         "format.strong" => "bold",
         "format.emph" => "italic",
@@ -471,6 +471,29 @@ mod tests {
         assert!(ids("table row").iter().all(|i| i.starts_with("table.")));
         assert!(ids("zzzz").is_empty());
         assert_eq!(filter(&g, "  "), g);
+    }
+
+    /// Issue #291: the folding chords clash with no registry default, no other application
+    /// command (the command palette and Focus Mode among them) and nothing the system keeps.
+    #[test]
+    fn the_folding_chords_clash_with_nothing() {
+        for p in [Platform::Mac, Platform::Other] {
+            let (_, k) = defaults(p);
+            for id in ["view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"] {
+                let c = descriptor_chord(crate::menu::app_command(id).unwrap(), p).unwrap();
+                assert!(k.lookup(&c).is_empty(), "{p:?} {id}: {:?}", k.lookup(&c));
+                assert!(
+                    !markise_engine::editor::keymap::reserved_chords(p).contains(&c),
+                    "{p:?} {id}"
+                );
+                let others: Vec<&str> = APP_COMMANDS
+                    .iter()
+                    .filter(|d| d.id != id && descriptor_chord(d, p).as_ref() == Some(&c))
+                    .map(|d| d.id)
+                    .collect();
+                assert!(others.is_empty(), "{p:?} {id}: {others:?}");
+            }
+        }
     }
 
     #[test]

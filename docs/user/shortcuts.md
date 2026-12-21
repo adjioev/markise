@@ -5,6 +5,17 @@ Linux <kbd>Ctrl+Shift+/</kbd>) lists every shortcut that is in effect on your sy
 your own changes. Its search field finds commands by name, key or common alias ("bold" finds
 Strong).
 
+**View → Command Palette…** (<kbd>Shift+Cmd+P</kbd>; on Windows and Linux <kbd>Ctrl+Shift+P</kbd>)
+runs any menu command from the keyboard. Type a few letters of its name — they need not be next to
+each other — then pick it with the arrow keys and press <kbd>Enter</kbd>. Each command shows its
+menu and its shortcut; commands that cannot run right now are greyed out. The commands you ran
+last (since Markise started) are listed first. Typing <kbd>&gt;</kbd> in Quick Open switches to
+the palette, and deleting the <kbd>&gt;</kbd> switches back.
+
+The search also finds a name typed in Cyrillic: `линк` finds Link, and a name typed with the
+Russian keyboard layout on (`ыекщтп` for "strong") finds the command too. Quick Open finds file
+names the same way.
+
 The tables below list the default keys. A dash means the command has no default key; it is
 still in the menu.
 
@@ -158,11 +169,17 @@ While the keyboard is in the form. Other document commands wait until it closes.
 
 | Command | macOS | Windows and Linux |
 |---|---|---|
+| Command Palette… | Shift+Cmd+P | Ctrl+Shift+P |
 | Source Code Mode | Cmd+/ | Ctrl+/ |
 | Side by Side | Ctrl+Cmd+/ | Ctrl+Alt+/ |
 | Toggle Sidebar | Shift+Cmd+L | Ctrl+Shift+L |
+| Focus Mode (Esc also leaves it) | Shift+Cmd+J | Ctrl+Shift+J |
 | Zoom In / Zoom Out | Shift+Cmd+= / Shift+Cmd+- | Ctrl+Shift+= / Ctrl+Shift+- |
 | Actual Size | Shift+Cmd+0 | Ctrl+Shift+0 |
+| Fold (section or code block at the caret) | Alt+Cmd+[ | Ctrl+Shift+F |
+| Unfold | Alt+Cmd+] | Ctrl+Shift+G |
+| Fold All Sections | Ctrl+Alt+Cmd+[ | Ctrl+Shift+A |
+| Unfold All | Ctrl+Alt+Cmd+] | Ctrl+Shift+Y |
 | Full Screen | Ctrl+Cmd+F | F11 |
 | Back / Forward | Alt+Cmd+← / Alt+Cmd+→ | Alt+← / Alt+→ |
 | Keyboard Shortcuts | Shift+Cmd+/ | Ctrl+Shift+/ |
@@ -207,7 +224,7 @@ restart Markise:
   macOS: Cmd+H, Alt+Cmd+H, Cmd+M, Cmd+Q, Cmd+,, Cmd+Tab, Cmd+&#96; and Cmd+Space; on Windows and
   Linux: Alt+F4 and Alt+Tab.
 - Editing and formatting commands can be changed this way. File, view and navigation commands
-  (Quick Open, Close, zoom, Side by Side, Back and Forward, Keyboard Shortcuts) cannot be
-  rebound yet.
+  (Quick Open, Command Palette, Close, zoom, Side by Side, Back and Forward, Keyboard
+  Shortcuts) cannot be rebound yet.
 
 **Preferences → General → Custom key bindings** shows the changes in effect.

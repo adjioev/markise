@@ -52,7 +52,17 @@ fn words(f: &[Flagged]) -> Vec<&str> {
 
 /// Steps until the view flagged `n` words (results come from the spell thread).
 fn flagged(h: &mut H, source: bool, n: usize) -> (Vec<Flagged>, Vec<egui::Rect>) {
-    common::wait_until(h, "spelling results", |a| a.flagged_words(source).0.len() == n);
+    let t = std::time::Instant::now();
+    while h.state().flagged_words(source).0.len() != n {
+        let now = h.state().flagged_words(source).0;
+        assert!(
+            t.elapsed() < common::HANG_GUARD,
+            "waiting for {n} flagged words, have {now:?}"
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.step();
     h.state().flagged_words(source)
 }
 
@@ -237,4 +247,31 @@ fn text_turned_into_code_by_a_fence_above_is_not_flagged() {
     let v = h.state_mut().viewer().unwrap();
     v.ed.edit(|s| s.apply_external(&patches, "Edit", false)).unwrap();
     flagged(&mut h, true, 0);
+}
+
+/// Words in a folded section (issue #291) get no squiggle and no menu, in the rendered view and
+/// in Source Code Mode; the words in sight keep theirs.
+#[test]
+fn folded_sections_show_no_squiggles() {
+    let src = "# Hello\n\nhello wrld\n\n## Here\n\nzorp here\n\n## Text\n\nsome text\n";
+    let mut h = open("fold", src, english());
+    let (f, _) = flagged(&mut h, false, 2);
+    assert_eq!(words(&f), ["wrld", "zorp"]);
+    {
+        let v = h.state_mut().viewer().unwrap();
+        v.ed.set_selection(Selection::caret(src.find("zorp").unwrap()));
+        v.ed.refresh_focus();
+    }
+    common::run(&mut h);
+    let ctx = h.ctx.clone();
+    let fold = markise_ui_egui::menu::MenuAction::Command("view.fold");
+    h.state_mut().menu_action(&ctx, &fold);
+    let (f, boxes) = flagged(&mut h, false, 1);
+    assert_eq!(words(&f), ["wrld"]);
+    assert_eq!(boxes.len(), 1);
+    h.state_mut().set_view_mode(ViewMode::Source);
+    common::run(&mut h);
+    let (f, boxes) = flagged(&mut h, true, 1);
+    assert_eq!(words(&f), ["wrld"], "the folded line is neither drawn nor offered");
+    assert_eq!(boxes.len(), 1);
 }

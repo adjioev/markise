@@ -205,6 +205,12 @@ impl Spelling {
         self.last.get(&idx).cloned().map(|m| (m, false))
     }
 
+    /// Forgets the flags of this frame that `hidden` says are not on screen (folded lines).
+    pub fn drop_where(&mut self, hidden: impl Fn(&Flagged) -> bool) {
+        self.shown.retain(|f| !hidden(f));
+        self.actionable.retain(|f| !hidden(f));
+    }
+
     /// The word flagged in the last frame at `offset` by a current result (one that can be acted
     /// on).
     pub fn at(&self, offset: usize) -> Option<Flagged> {

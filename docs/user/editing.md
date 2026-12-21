@@ -14,6 +14,28 @@ and redo work across views: an edit made in the source is one undo step in the r
 Source Code Mode has its own preferences (line numbers, soft wrap, current-line highlight,
 visible whitespace, font size): see [Settings](settings.md#source-mode).
 
+## Focus mode
+
+**View → Focus Mode** (<kbd>Shift+Cmd+J</kbd>, <kbd>Ctrl+Shift+J</kbd>) hides the sidebar, the
+formatting toolbar and the status bar and keeps the text in a centred column of a comfortable
+width (at most 720 points; a narrower theme column stays as it is). It works in every view and
+in full screen. <kbd>Esc</kbd> or the same command leaves it; while a dialog, the find bar or a
+popup is open, Esc closes that first.
+
+Two separate toggles in the **View** menu change how focus mode looks; they are remembered and
+apply only while focus mode is on:
+
+- **Typewriter Scrolling:** while you type or move the caret with the keyboard, its line stays
+  in the middle of the window. Scrolling with the mouse or the trackpad is not pulled back.
+- **Dim Other Paragraphs:** every paragraph but the caret's is drawn faded. Screen readers read
+  the whole document as before.
+
+## The last session
+
+When Markise quits it remembers the open folder and document with the caret, the scroll
+position and the view (Rendered, Source Code Mode or Side by Side), and reopens them at the next
+start. Turn this off in **Preferences → General → Reopen the last folder and document at start**.
+
 ## Formatting
 
 Select text and use the **Format** menu or a shortcut, or type the Markdown yourself — writing
@@ -84,6 +106,30 @@ the start of the title, or of the body of a callout without a title, removes the
 plain quote.
 
 Callouts can be nested and can sit in lists. Exports show them too: see [Export](export.md#callouts).
+
+## Folding
+
+Fold a section to see the outline of a long document, or a long code block to see what is around
+it. Folding only changes what you see: the file stays as it is, the document is not marked as
+changed, and there is nothing to undo.
+
+- **A section** is a heading and everything after it up to the next heading of the same or a
+  higher level. Point at a heading and a chevron shows in the margin to its left; click it to fold
+  the section. A folded heading keeps its chevron, pointing right; click it again to unfold.
+  Headings inside a quote, a list or a block have no chevron and fold with their section.
+- **A code block** of more than one line folds to its first line, with a note saying how many lines
+  are hidden. Its chevron is beside the first line.
+- **View → Folding** has **Fold** and **Unfold** for the section or code block around the caret,
+  **Fold All Sections** and **Unfold All**. Their shortcuts are in
+  [Keyboard shortcuts](shortcuts.md#view-and-go).
+- **Folded content opens when you need it**: moving the caret into it, a search hit inside it, a
+  click in the outline or a link to a heading inside it unfolds what hides it. Folding a section
+  that holds the caret moves the caret to the end of the heading, so you never type out of sight.
+- **In Source Code Mode** the same folds hide the same lines, and the same chevrons show in the
+  narrow space left of the text while the pointer is over the editor.
+- Folds are kept for each document while Markise runs: open another file and come back, and they
+  are as you left them. When Markise reopens your last session, the document in front gets its folds
+  back too. Edits move them with the text; a heading you rewrite as text loses its fold.
 
 ## Tables
 

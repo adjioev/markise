@@ -34,12 +34,14 @@ mod card_edit;
 mod code_tools;
 mod comment_place;
 mod comment_presence;
+mod folding;
 mod practice_tools;
 mod scrollbar;
 mod sections;
 mod site_board;
 pub use block_move::BlockDragShown;
 pub use code_tools::{LangEdit, LangItem, ShownTools, lang_matches};
+pub use folding::FoldToggle;
 pub use sections::SectionAct;
 pub use site_board::{HelperSource, SiteBoard, system_web_helpers};
 
@@ -52,6 +54,8 @@ pub const BLINK_FOR: f64 = 10.0;
 /// What happened in the viewer this frame.
 #[derive(Default, Debug)]
 pub struct ViewerOutput {
+    /// A fold toggle was clicked (issue #291).
+    pub fold_toggled: bool,
     /// A link was opened (Cmd/Ctrl+click; target as written; `#anchor` targets are handled
     /// internally).
     pub link: Option<String>,
@@ -287,6 +291,8 @@ pub struct DocViewer {
     block_language_read_at: u64,
     /// The pointer is on a block's control or its first row, this frame: not text.
     pointer_on_block_control: bool,
+    /// The fold toggles drawn in the last frame ([`folding`]).
+    fold_toggles: Vec<folding::FoldToggle>,
     /// [`Self::outline_rows`], and what they were read for.
     practice_outline: Option<PracticeOutline>,
     /// The keyboard went to the answer at the caret, and not the pointer.
@@ -300,7 +306,21 @@ pub struct DocViewer {
     pub partial: bool,
     /// What the last frame exposed to accessibility clients (ADR 0005 §4.5).
     access: access::AccessState,
+    /// Focus mode's typewriter scrolling and dimming (issue #290), set by the app per frame.
+    pub focus_look: FocusLook,
 }
+
+/// How focus mode shows the document (issue #290).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FocusLook {
+    /// The caret's line stays in the middle of the view when it moves by keyboard or typing.
+    pub typewriter: bool,
+    /// Every block but the caret's is dimmed.
+    pub dim_others: bool,
+}
+
+/// How much of the page colour covers a dimmed block (focus mode).
+pub const DIM_ALPHA: f32 = 0.6;
 
 impl DocViewer {
     pub fn new(
@@ -352,6 +372,7 @@ impl DocViewer {
             block_language: String::new(),
             block_language_read_at: u64::MAX,
             pointer_on_block_control: false,
+            fold_toggles: Vec::new(),
             practice_outline: None,
             practice_ring: false,
             view_press: None,
@@ -382,6 +403,7 @@ impl DocViewer {
             smooth: Default::default(),
             partial: false,
             access: Default::default(),
+            focus_look: FocusLook::default(),
         }
     }
 
@@ -1078,7 +1100,14 @@ impl DocViewer {
             self.blink_from = now;
         }
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(parley, |sh| self.ed.scroll_to_caret(vh, sh, &*images));
+            let typewriter = self.focus_look.typewriter;
+            with_shaper(parley, |sh| {
+                if typewriter {
+                    self.ed.center_caret(vh, sh, &*images)
+                } else {
+                    self.ed.scroll_to_caret(vh, sh, &*images)
+                }
+            });
         }
 
         // keyboard scrolling, the scrollbar or a caret / find reveal in this frame took over
@@ -1158,7 +1187,11 @@ impl DocViewer {
         for src in requests {
             images.request(&ctx, &src);
         }
+        // (squiggles before focus-mode dimming: dimmed blocks dim their squiggles too)
         self.paint_spelling(&painter, &visible, pos2(left, rect.top()), parley, images);
+        if self.focus_look.dim_others {
+            self.dim_other_blocks(&painter, &visible, rect, theme);
+        }
         // ---- code block tools (copy button, language field)
         {
             let imgs: &TextureStore = images;
@@ -1171,6 +1204,7 @@ impl DocViewer {
             self.sections_ui(ui, &visible, rect, left, theme, &mut out);
             self.block_delete_ui(ui, &visible, rect, left, theme, &mut out);
             self.block_move_ui(ui, &visible, rect, left, theme, &mut out);
+            self.fold_toggles_ui(ui, &visible, rect, left, theme, &mut out);
             self.practice_ui(ui, &visible, rect, left);
         }
 
@@ -1374,6 +1408,46 @@ impl DocViewer {
 
     /// Screen rectangle (last frame) of the visible item holding source offset `offset`:
     /// tests click into list items, paragraphs… through it.
+    /// Focus mode (issue #290): covers every visible block but the caret's with the page colour
+    /// (painting only: what accessibility clients read is unchanged).
+    fn dim_other_blocks(
+        &self,
+        painter: &egui::Painter,
+        visible: &[markise_layout::Visible],
+        rect: Rect,
+        theme: &Theme,
+    ) {
+        let model = self.ed.view.model();
+        if model.items.is_empty() {
+            return;
+        }
+        let caret = model.item_at_offset(self.ed.session.selection().primary().focus.offset);
+        let veil = color(theme.page_bg).gamma_multiply(DIM_ALPHA);
+        for v in visible.iter().filter(|v| v.idx != caret) {
+            let top = rect.top() + v.y;
+            let h = self.ed.view.height(v.idx);
+            let r = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), top + h));
+            painter.rect_filled(r.intersect(rect), 0.0, veil);
+        }
+    }
+
+    /// Blocks drawn dimmed in the last frame's focus mode, by item index (tests).
+    pub fn dimmed_items(&self) -> Vec<usize> {
+        if !self.focus_look.dim_others {
+            return Vec::new();
+        }
+        let model = self.ed.view.model();
+        if model.items.is_empty() {
+            return Vec::new();
+        }
+        let caret = model.item_at_offset(self.ed.session.selection().primary().focus.offset);
+        self.shown()
+            .into_iter()
+            .map(|(i, _)| i)
+            .filter(|i| *i != caret)
+            .collect()
+    }
+
     pub fn item_screen_rect(&self, offset: usize) -> Option<Rect> {
         let model = self.ed.view.model();
         let i = model.item_at_offset(offset);
