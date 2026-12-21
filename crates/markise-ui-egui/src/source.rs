@@ -1043,6 +1043,8 @@ fn spelling_menu(resp: &egui::Response, viewer: &mut DocViewer) -> Option<(crate
     });
     let c = chosen?;
     if crate::spelling::apply_word_choice(&sp, &f.word, &c) {
+        viewer.spelling.forget_word(&f.word);
+        viewer.source_spelling.forget_word(&f.word);
         resp.ctx.request_repaint();
         return None;
     }
@@ -1055,20 +1057,27 @@ fn spelling_menu(resp: &egui::Response, viewer: &mut DocViewer) -> Option<(crate
 /// Squiggles under the flagged words of the visible source items (ADR 0028 §4); `origin`: the
 /// text's left edge and the surface's top.
 fn paint_spelling(painter: &egui::Painter, viewer: &mut DocViewer, visible: &[srcview::SourceVisible], origin: Pos2) {
-    viewer.source_spelling.begin_frame(viewer.ed.session.revision().counter);
-    let Some(p) = viewer.ed.source.as_ref() else { return };
+    let Some(p) = viewer.ed.source.as_ref() else {
+        viewer
+            .source_spelling
+            .begin_frame(viewer.ed.session.revision().counter, None);
+        return;
+    };
+    let sel = p.sel.primary();
+    let caret = sel.is_caret().then_some(sel.focus.offset);
+    viewer
+        .source_spelling
+        .begin_frame(viewer.ed.session.revision().counter, caret);
     if !viewer.source_spelling.is_on() {
         return;
     }
-    let sel = p.sel.primary();
-    let caret = sel.is_caret().then_some(sel.focus.offset);
     let doc = viewer.ed.session.doc();
     let text = viewer.ed.session.text();
     let lang = doc.language().unwrap_or_default();
     let mut flagged = Vec::new();
     for v in visible {
         let span = p.view.item_range(v.idx);
-        flagged.extend(viewer.source_spelling.item(doc, text, v.idx, span, &lang, caret));
+        flagged.extend(viewer.source_spelling.item(doc, text, v.idx, span, &lang));
     }
     // words on lines folded away (issue #291) are neither drawn nor offered
     let folded = |f: &crate::spelling::Flagged| {

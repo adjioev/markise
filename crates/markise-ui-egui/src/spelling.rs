@@ -5,7 +5,9 @@
 //! item's result by a key (hash of the language and the item's source text); on a miss it asks
 //! the document for the item's prose ranges and posts a job to the spell thread. Until an edited
 //! item's new result arrives, its last result stands in for it, keeping only the words still at
-//! their place. The word that ends at the caret is not flagged (it is being typed).
+//! their place. The word that ends at the caret is not flagged while it is being typed (the
+//! caret sits where the last edit left it); a caret put there by a click or an arrow key does
+//! not hide it.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -66,6 +68,8 @@ pub struct Spelling {
     keys: HashMap<(usize, usize), ItemKey>,
     /// The document revision of the current frame (and of `shown`).
     rev: u64,
+    /// The caret where typing left it (an edit came with it and it has not moved since).
+    typing: Option<usize>,
     /// Screen boxes of the squiggles painted in the last frame (tests, accessibility).
     painted: Vec<egui::Rect>,
     /// UI-thread time spent on spelling (all frames; the slowest frame), and in the per-item
@@ -129,7 +133,12 @@ impl Spelling {
     }
 
     /// Starts a frame of document revision `rev`: forgets what the last one flagged.
-    pub fn begin_frame(&mut self, rev: u64) {
+    pub fn begin_frame(&mut self, rev: u64, caret: Option<usize>) {
+        self.typing = if rev != self.rev || caret == self.typing {
+            caret
+        } else {
+            None
+        };
         self.shown.clear();
         self.actionable.clear();
         self.painted.clear();
@@ -143,7 +152,7 @@ impl Spelling {
     }
 
     /// The flagged words of item `idx` whose source is `span` of `text` (`doc`'s text), in
-    /// language `lang` (empty: the system's); not the word ending at `caret`.
+    /// language `lang` (empty: the system's); not the word being typed.
     pub fn item(
         &mut self,
         doc: &dyn FormatDoc,
@@ -151,7 +160,6 @@ impl Spelling {
         idx: usize,
         span: Range<usize>,
         lang: &str,
-        caret: Option<usize>,
     ) -> Vec<Flagged> {
         let Some(slice) = text.get(span.clone()) else {
             return Vec::new();
@@ -166,7 +174,7 @@ impl Spelling {
                 range: span.start + m.range.start..span.start + m.range.end,
                 word: m.word.clone(),
             })
-            .filter(|f| Some(f.range.end) != caret)
+            .filter(|f| Some(f.range.end) != self.typing)
             .collect();
         self.shown.extend(out.iter().cloned());
         if current {
@@ -203,6 +211,19 @@ impl Spelling {
             }
         }
         self.last.get(&idx).cloned().map(|m| (m, false))
+    }
+
+    /// Takes a word just added to the dictionary or ignored out of the results kept for items
+    /// being checked again (the spell thread's own results are already without it).
+    pub fn forget_word(&mut self, word: &str) {
+        let hit = |m: &markise_spell::Miss| m.word == word || m.word.to_lowercase() == word;
+        for v in self.last.values_mut() {
+            if v.iter().any(hit) {
+                *v = v.iter().filter(|m| !hit(m)).cloned().collect();
+            }
+        }
+        self.shown.retain(|f| f.word != word);
+        self.actionable.retain(|f| f.word != word);
     }
 
     /// Forgets the flags of this frame that `hidden` says are not on screen (folded lines).
@@ -344,7 +365,7 @@ mod tests {
     #[test]
     fn a_right_click_after_an_edit_aims_at_nothing() {
         let mut s = spelling();
-        s.begin_frame(7);
+        s.begin_frame(7, None);
         s.shown.push(flagged(6..10, "wrld"));
         s.actionable.push(flagged(6..10, "wrld"));
         s.aim(8, Some(7));
@@ -378,8 +399,8 @@ mod tests {
         let ready = |s: &mut Spelling, text: &str, rev: u64| {
             let t = std::time::Instant::now();
             loop {
-                s.begin_frame(rev);
-                let f = s.item(&doc, text, 0, 0..text.len(), "en", None);
+                s.begin_frame(rev, None);
+                let f = s.item(&doc, text, 0, 0..text.len(), "en");
                 if !f.is_empty() {
                     return;
                 }
@@ -392,8 +413,8 @@ mod tests {
         assert!(s.target(1).is_some(), "a current result is actionable");
         // the worker is held: the grown word's result cannot arrive
         let held = gate.lock().unwrap();
-        s.begin_frame(2);
-        let f = s.item(&doc, "Hello wrlds\n", 0, 0..12, "en", None);
+        s.begin_frame(2, None);
+        let f = s.item(&doc, "Hello wrlds\n", 0, 0..12, "en");
         assert_eq!(f.len(), 1, "the previous result is painted");
         s.aim(2, Some(7));
         assert!(s.target(2).is_none(), "but not offered");

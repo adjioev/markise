@@ -2008,10 +2008,17 @@ impl DocViewer {
                 }
             }
         });
-        if let Some((f, crate::spelling::Choice::Replace(with))) = spell
-            && self.replace_word(&f, with, parley, images, rect.height())
-        {
-            out.edited = true;
+        match spell {
+            Some((f, crate::spelling::Choice::Replace(with))) => {
+                if self.replace_word(&f, with, parley, images, rect.height()) {
+                    out.edited = true;
+                }
+            }
+            Some((f, _)) => {
+                self.spelling.forget_word(&f.word);
+                self.source_spelling.forget_word(&f.word);
+            }
+            None => {}
         }
         if let Some(id) = chosen {
             if ASKING_COMMANDS.contains(&id) {
@@ -2094,7 +2101,9 @@ impl DocViewer {
         parley: &mut ParleyText,
         images: &TextureStore,
     ) {
-        self.spelling.begin_frame(self.ed.session.revision().counter);
+        let sel = self.ed.session.selection().primary();
+        let caret = sel.is_caret().then_some(sel.focus.offset);
+        self.spelling.begin_frame(self.ed.session.revision().counter, caret);
         if !self.spelling.is_on() {
             return;
         }
@@ -2112,8 +2121,6 @@ impl DocViewer {
         parley: &mut ParleyText,
         images: &TextureStore,
     ) {
-        let sel = self.ed.session.selection().primary();
-        let caret = sel.is_caret().then_some(sel.focus.offset);
         let model = self.ed.view.model().clone();
         let doc = self.ed.session.doc();
         let lang = doc.language().unwrap_or_default();
@@ -2123,7 +2130,7 @@ impl DocViewer {
             // a segment of a huge block: only its own lines or rows
             let span = model.item_shown_span(v.idx);
             let text = self.ed.session.text();
-            for f in self.spelling.item(doc, text, v.idx, span.start..span.end, &lang, caret) {
+            for f in self.spelling.item(doc, text, v.idx, span.start..span.end, &lang) {
                 flagged.push((v.idx, v.y, f.range));
             }
         }

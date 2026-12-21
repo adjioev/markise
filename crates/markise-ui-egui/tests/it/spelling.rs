@@ -66,6 +66,11 @@ fn flagged(h: &mut H, source: bool, n: usize) -> (Vec<Flagged>, Vec<egui::Rect>)
     h.state().flagged_words(source)
 }
 
+/// A point inside a word's box, away from its ends (a click there puts the caret in the word).
+fn inside(r: egui::Rect) -> Pos2 {
+    egui::pos2(r.left() + r.width() * 0.4, r.center().y)
+}
+
 fn right_click(h: &mut H, p: Pos2) {
     h.hover_at(p);
     h.run_steps(2);
@@ -126,13 +131,20 @@ fn the_word_being_typed_is_flagged_once_it_is_left() {
     typ(&mut h, " ");
     let (f, _) = flagged(&mut h, false, 1);
     assert_eq!(words(&f), ["wrld"]);
+    // a caret moved back to the word's end (no typing) does not hide it
+    {
+        let v = h.state_mut().viewer().unwrap();
+        v.ed.edit(|s| s.set_selection(Selection::range(10, 10)));
+    }
+    common::settle(&mut h);
+    assert_eq!(words(&h.state().flagged_words(false).0), ["wrld"]);
 }
 
 #[test]
 fn a_suggestion_replaces_the_word_as_one_undo_step() {
     let mut h = open("suggest", "Hello wrold here\n", english());
     let (_, boxes) = flagged(&mut h, false, 1);
-    right_click(&mut h, boxes[0].center());
+    right_click(&mut h, inside(boxes[0]));
     common::wait_for_label(&mut h, "world");
     assert!(h.query_by_label("Add to Dictionary").is_some());
     h.get_by_label("world").click();
@@ -161,12 +173,12 @@ fn add_to_dictionary_and_ignore_take_the_word_out_everywhere() {
     let mut h = open("accept", "Hello wrld zorp\n\nwrld again\n", english());
     let (f, boxes) = flagged(&mut h, false, 4);
     assert_eq!(words(&f), ["wrld", "zorp", "wrld", "again"]);
-    right_click(&mut h, boxes[0].center());
+    right_click(&mut h, inside(boxes[0]));
     common::wait_for_label(&mut h, "Ignore");
     h.get_by_label("Ignore").click();
     let (f, boxes) = flagged(&mut h, false, 2);
     assert_eq!(words(&f), ["zorp", "again"], "both copies are ignored");
-    right_click(&mut h, boxes[0].center());
+    right_click(&mut h, inside(boxes[0]));
     common::wait_for_label(&mut h, "Add to Dictionary");
     h.get_by_label("Add to Dictionary").click();
     let (f, _) = flagged(&mut h, false, 1);
@@ -182,7 +194,7 @@ fn source_mode_flags_the_same_words_and_its_menu_replaces_them() {
     h.run_steps(2);
     let (f, boxes) = flagged(&mut h, true, 1);
     assert_eq!(f[0].range, 8..13, "inside the markers, not the code span");
-    right_click(&mut h, boxes[0].center());
+    right_click(&mut h, inside(boxes[0]));
     common::wait_for_label(&mut h, "world");
     h.get_by_label("world").click();
     h.run_steps(3);
