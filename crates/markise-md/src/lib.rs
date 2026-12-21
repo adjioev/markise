@@ -21,6 +21,7 @@ pub mod frontmatter;
 mod html_view;
 pub mod inline;
 mod nested;
+pub mod note_links;
 pub mod ops;
 pub mod options;
 mod owner;

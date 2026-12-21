@@ -249,6 +249,9 @@ struct P<'a> {
     base: usize,
     opts: &'a ParseOptions,
     ctx: &'a InlineContext,
+    /// Bytes reference links may still copy from their definitions (`None`: no limit), shared
+    /// with nested parses ([`parse_inlines_bounded`]).
+    ref_budget: Option<&'a std::cell::Cell<usize>>,
     nodes: Vec<Node>,
     head: u32,
     tail: u32,
@@ -295,7 +298,26 @@ struct P<'a> {
 
 /// Parses inline content `s` (lines joined with `\n`). Spans are offsets into `s`.
 pub fn parse_inlines(s: &str, opts: &ParseOptions, ctx: &InlineContext) -> Vec<Inline> {
-    let mut v = parse_at(s, 0, opts, ctx);
+    parse_inlines_with(s, opts, ctx, None)
+}
+
+/// [`parse_inlines`] copying at most `ref_budget` bytes from reference definitions: every
+/// reference link copies its definition's destination and title, so one long definition
+/// used by many short references would multiply the text's size. A reference whose
+/// definition no longer fits the budget reads as text. For readers of untrusted folders (the
+/// folder index), not for the editor, which shows every link.
+pub fn parse_inlines_bounded(s: &str, opts: &ParseOptions, ctx: &InlineContext, ref_budget: usize) -> Vec<Inline> {
+    let budget = std::cell::Cell::new(ref_budget);
+    parse_inlines_with(s, opts, ctx, Some(&budget))
+}
+
+fn parse_inlines_with(
+    s: &str,
+    opts: &ParseOptions,
+    ctx: &InlineContext,
+    ref_budget: Option<&std::cell::Cell<usize>>,
+) -> Vec<Inline> {
+    let mut v = parse_at(s, 0, opts, ctx, ref_budget);
     if opts.auto_links {
         detect_bare_urls(s, &mut v);
     }
@@ -424,13 +446,20 @@ fn detect_tags(s: &str, nodes: &mut Vec<Inline>) {
     *nodes = out;
 }
 
-fn parse_at(s: &str, base: usize, opts: &ParseOptions, ctx: &InlineContext) -> Vec<Inline> {
+fn parse_at<'a>(
+    s: &'a str,
+    base: usize,
+    opts: &'a ParseOptions,
+    ctx: &'a InlineContext,
+    ref_budget: Option<&'a std::cell::Cell<usize>>,
+) -> Vec<Inline> {
     let mut p = P {
         s,
         b: s.as_bytes(),
         base,
         opts,
         ctx,
+        ref_budget,
         nodes: Vec::new(),
         head: NIL,
         tail: NIL,
@@ -1041,6 +1070,17 @@ impl<'a> P<'a> {
         found
     }
 
+    /// A copy of the definition of reference `key` (destination, title), when there is one and
+    /// it fits the reference budget (which it then uses up).
+    fn ref_def(&self, key: &str) -> Option<(String, Option<String>)> {
+        let (d, t) = self.ctx.link_defs.get(key)?;
+        if let Some(budget) = self.ref_budget {
+            let cost = d.len() + t.as_ref().map_or(0, String::len);
+            budget.set(budget.get().checked_sub(cost)?);
+        }
+        Some((d.clone(), t.clone()))
+    }
+
     /// Inline content `a..b` parsed as the children of a review mark: CriticMarkup itself is
     /// off inside (marks do not nest), trailing spaces are kept as text (the content parse
     /// strips them like at the end of a paragraph).
@@ -1050,7 +1090,7 @@ impl<'a> P<'a> {
             critic_markup: false,
             ..self.opts.clone()
         };
-        let mut v = parse_at(inner, self.base + a, &opts, self.ctx);
+        let mut v = parse_at(inner, self.base + a, &opts, self.ctx, self.ref_budget);
         let kept = inner.trim_end_matches([' ', '\t']).len();
         if kept < inner.len() {
             v.push(Inline {
@@ -1184,17 +1224,17 @@ impl<'a> P<'a> {
                         (label_len_ok(lab).then(|| normalize_label(lab)), LinkKind::Full)
                     };
                     if let Some(key) = key
-                        && let Some((d, t)) = self.ctx.link_defs.get(&key)
+                        && let Some((d, t)) = self.ref_def(&key)
                     {
-                        result = Some((d.clone(), t.clone(), kind, close + 1));
+                        result = Some((d, t, kind, close + 1));
                     }
                 }
             } else if label_len_ok(label_text) {
                 let key = normalize_label(label_text);
                 if !key.is_empty()
-                    && let Some((d, t)) = self.ctx.link_defs.get(&key)
+                    && let Some((d, t)) = self.ref_def(&key)
                 {
-                    result = Some((d.clone(), t.clone(), LinkKind::Shortcut, after));
+                    result = Some((d, t, LinkKind::Shortcut, after));
                 }
             }
         }
