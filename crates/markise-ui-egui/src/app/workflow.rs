@@ -86,11 +86,7 @@ impl MarkiseApp {
     pub(super) fn workflow_poll(&mut self, ctx: &Context) {
         if !self.workflow.started {
             self.workflow.started = true;
-            if let Some(p) = self
-                .themes
-                .settings_file()
-                .and_then(|p| p.parent().map(|p| p.join("recovery")))
-            {
+            if let Some(p) = self.state_dir() {
                 match Worker::new(p, self.wake_handle()) {
                     Ok(w) => self.workflow.worker = Some(w),
                     Err(e) => self.banner = Some(Banner::Error(format!("Cannot start recovery: {e}"))),
@@ -109,7 +105,9 @@ impl MarkiseApp {
                     drafts,
                     recent,
                     recent_files,
+                    session,
                 } => {
+                    self.session_read(session);
                     self.workflow.drafts = drafts;
                     self.workflow.show_recovery = !self.workflow.drafts.is_empty();
                     if self.themes.file_settings().record_recent {
@@ -141,6 +139,8 @@ impl MarkiseApp {
                     }
                 }
                 Event::Error(e) => {
+                    // (a worker that failed before reading the last session never sends it)
+                    self.session_read(None);
                     self.workflow.pending = None;
                     self.banner = Some(Banner::Error(e));
                 }

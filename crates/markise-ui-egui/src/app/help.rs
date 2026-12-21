@@ -23,7 +23,8 @@ impl MarkiseApp {
     /// that it was shown. A launch that opened a file or folder leaves the flag unset, so the
     /// tutorial comes at the next plain launch.
     pub(super) fn first_launch_tutorial(&mut self) {
-        if !self.welcome_pending || !self.themes.settings_loaded() {
+        // (the last session decides first: a start that reopens one shows no tutorial)
+        if !self.welcome_pending || !self.themes.settings_loaded() || self.session_deciding() {
             return;
         }
         self.welcome_pending = false;

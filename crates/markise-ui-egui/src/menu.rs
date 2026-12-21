@@ -289,6 +289,12 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("file.clearRecent", "Clear Items", &[]),
     app("file.recover", "Recover Unsaved Drafts…", &[]),
     app("file.quickOpen", "Quick Open…", &[both("Cmd+P", "Ctrl+P")]),
+    // every menu command, searchable (issue #289; `crate::palette`)
+    app(
+        "view.commandPalette",
+        "Command Palette…",
+        &[both("Shift+Cmd+P", "Ctrl+Shift+P")],
+    ),
     app(
         "file.openFolder",
         "Open Folder…",
@@ -364,6 +370,10 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("view.sideBySide", "Side by Side", &[both("Ctrl+Cmd+/", "Ctrl+Alt+/")]),
     app("view.showRecent", "Show Recent Files", &[]),
     app("view.toolbar", "Toolbar", &[]),
+    // focus mode (issue #290): hides the chrome; Esc or the same chord leaves it
+    app("view.focusMode", "Focus Mode", &[both("Shift+Cmd+J", "Ctrl+Shift+J")]),
+    app("view.typewriter", "Typewriter Scrolling", &[]),
+    app("view.dimOthers", "Dim Other Paragraphs", &[]),
     // toolbar position (spec 04 §3.2): Preferences → Appearance since issue #50; no menu item
     app("view.toolbarTop", "Toolbar at Top", &[]),
     app("view.toolbarBottom", "Toolbar at Bottom", &[]),
@@ -860,27 +870,16 @@ mod tests {
     }
 
     /// Issue #291 review: Ctrl+Alt is AltGr on many layouts (it types `[`, `]`, `{` …), so the
-    /// folding commands' chords elsewhere use none.
+    /// folding commands' chords elsewhere use none. Clashes: `shortcuts`' tests.
     #[test]
     fn folding_chords_are_no_altgr_combinations() {
-        // taken by Focus Mode (#296) and the command palette (#293), which are not on main yet
-        let taken = [
-            ("Ctrl+Shift+J", Platform::Other),
-            ("Shift+Cmd+J", Platform::Mac),
-            ("Ctrl+Shift+P", Platform::Other),
-            ("Shift+Cmd+P", Platform::Mac),
-            ("Ctrl+B", Platform::Other),
-            ("Cmd+B", Platform::Mac),
-        ];
-        for id in ["view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"] {
-            let d = app_command(id).unwrap();
-            let c = descriptor_chord(d, Platform::Other).unwrap();
+        for id in FOLD_COMMANDS {
+            let c = descriptor_chord(app_command(id).unwrap(), Platform::Other).unwrap();
             assert!(!(c.ctrl && c.alt), "{id}: {c:?}");
-            for (t, p) in taken {
-                assert_ne!(descriptor_chord(d, p), Chord::parse(t, p), "{id} takes {t}");
-            }
         }
     }
+
+    const FOLD_COMMANDS: [&str; 4] = ["view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"];
 
     #[test]
     fn app_commands_have_unique_ids_and_parse() {

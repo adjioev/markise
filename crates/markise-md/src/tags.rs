@@ -11,7 +11,8 @@ use std::collections::HashSet;
 
 use crate::Document;
 use crate::block::{Block, BlockKind};
-use crate::inline::{InlineKind, parse_inlines};
+use crate::inline::InlineKind;
+use crate::note_links::REF_EXPANSION_BUDGET;
 
 /// Longest tag body taken (bytes): a guard against pathological input, far above any real tag.
 pub const MAX_TAG_LEN: usize = 256;
@@ -216,23 +217,18 @@ impl Collected {
             }
         }
     }
-
-    /// The tags of a neutral inline tree (a table cell read as the editor reads it).
-    fn neutral(&mut self, nodes: &[markise_doc::InlineNode]) {
-        for n in nodes {
-            match &n.kind {
-                markise_doc::InlineKind::Tag { name } => self.push(name),
-                _ => self.neutral(&n.children),
-            }
-        }
-    }
 }
 
 /// Every tag of a parsed document (spec 06 §6, V10.1–V10.3): front-matter tags first, then the
 /// `#tags` of its text in order, each once (compared without regard to case; the first casing
-/// is kept). Inline tags are found exactly as the editor finds them (the document's own parse
-/// options); front-matter tags are read whatever the options say.
+/// is kept). Inline tags are found as the editor finds them (the document's own parse options),
+/// with one bound for untrusted folders: reference links copy at most
+/// [`REF_EXPANSION_BUDGET`] bytes of definitions per paragraph or cell, and references past it
+/// read as text. Front-matter tags are read whatever the options say.
 pub fn document_tags(doc: &Document) -> Vec<String> {
+    fn bounded(s: &str, opts: &crate::ParseOptions, doc: &Document) -> Vec<crate::inline::Inline> {
+        crate::inline::parse_inlines_bounded(s, opts, &doc.ref_context().inline, REF_EXPANSION_BUDGET)
+    }
     fn visit(doc: &Document, b: &Block, out: &mut Collected) {
         if out.full() {
             return;
@@ -248,21 +244,19 @@ pub fn document_tags(doc: &Document) -> Vec<String> {
             BlockKind::Paragraph | BlockKind::Heading { .. } if opts.tags => {
                 let c = b.content(text);
                 if c.contains('#') {
-                    out.inline(&c, &parse_inlines(&c, opts, &doc.ref_context().inline));
+                    out.inline(&c, &bounded(&c, opts, doc));
                 }
             }
             BlockKind::Table { .. } if opts.tags => {
-                // cell by cell, as the editor reads them (`\|` unescaped, inline Markdown never
-                // spanning cells); a row's cells beyond the header's are not shown, so not read
+                // cell by cell (inline Markdown never spans cells; a `\|` ends a tag as the
+                // unescaped `|` the editor reads does); a row's cells beyond the header's are not
+                // shown, so not read
                 let rows = crate::table::cell_spans(text, b);
                 let columns = rows.first().map_or(0, Vec::len);
                 for cell in rows.iter().flat_map(|r| r.iter().take(columns)) {
-                    if cell.slice(text).contains('#') {
-                        let src = markise_doc::InlineSource::Cell {
-                            span: *cell,
-                            cap: usize::MAX,
-                        };
-                        out.neutral(&markise_doc::FormatDoc::inline(doc, src, cell.start).nodes);
+                    let c = cell.slice(text);
+                    if c.contains('#') {
+                        out.inline(c, &bounded(c, opts, doc));
                     }
                 }
             }

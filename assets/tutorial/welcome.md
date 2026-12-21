@@ -102,7 +102,7 @@ flowchart LR
 
 ## 8. Folders, links and notes
 
-Open a folder with <kbd>⇧⌘O</kbd>. The sidebar shows its files, and <kbd>⌘P</kbd> (Quick Open) finds any file by name. File → Open Recent remembers files and folders.
+Open a folder with <kbd>⇧⌘O</kbd>. The sidebar shows its files, and <kbd>⌘P</kbd> (Quick Open) finds any file by name, and <kbd>⇧⌘P</kbd> (Command Palette) runs any menu command by name. File → Open Recent remembers files and folders.
 
 Link notes to each other with `[[wikilinks]]`, for example [[My first note]]. In an opened folder, <kbd>⌘</kbd>-click a link to follow it; if the note doesn't exist yet, Markise offers to create it next to the note that links to it. <kbd>⌥⌘←</kbd> / <kbd>⌥⌘→</kbd> go back and forward.
 

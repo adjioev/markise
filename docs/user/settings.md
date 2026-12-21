@@ -11,6 +11,7 @@ Source Mode, Files & Images); it asks before resetting.
 
 | Setting | Default | |
 |---|---|---|
+| Reopen the last folder and document at start | on | At quit Markise remembers the open folder and document with the caret, scroll position and view; the next start reopens them. Files given to open (command line, double-click) win. A file that was moved or deleted is skipped with a notice. Only files on disk are reopened: unsaved drafts stay with [crash recovery](saving-and-recovery.md). Off, nothing is remembered. |
 | Custom key bindings | none | Shows your `keyBinding` changes; see [Keyboard shortcuts](shortcuts.md#change-a-shortcut). |
 | Show word count | on | The status bar count; click it to switch between words, characters and characters without spaces. |
 | Check for updates automatically | not set (off) | Asked on first launch; see [Updates and privacy](updates-and-privacy.md). |

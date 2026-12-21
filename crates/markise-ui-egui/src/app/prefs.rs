@@ -239,7 +239,12 @@ impl MarkiseApp {
             Section::Files => {
                 self.themes
                     .set_image_settings(markise_engine::settings::ImageSettings::default());
-                self.themes.set_file_settings(Default::default());
+                // (session restore is a General row: not reset here)
+                let restore_session = self.themes.file_settings().restore_session;
+                self.themes.set_file_settings(markise_engine::settings::FileSettings {
+                    restore_session,
+                    ..Default::default()
+                });
             }
             Section::General | Section::Export => {}
         }

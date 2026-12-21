@@ -1,7 +1,7 @@
 //! Folding (issue #291) at the application's level: the View → Folding commands, and the folds
 //! of each document kept for the session, so a document opened again shows them as it did. They
-//! are view state: never written to the file, and gone when the application quits (a session
-//! restore can take [`FoldMemory::of`] and give it back through [`FoldMemory::keep`]).
+//! are view state: never written to the file. The restored session (issue #290) keeps those of
+//! the document in front with its caret and scroll position, so they come back after a restart.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -81,6 +81,17 @@ impl MarkiseApp {
         if d.partial {
             self.folds.pending = Some((d.id, folds.clone()));
         }
+    }
+
+    /// The folds a restored session kept for the open document: put back, and kept for the
+    /// session as the reader's own.
+    pub(super) fn restore_session_folds(&mut self, s: &markise_engine::last_session::SessionDoc) {
+        if s.folds.is_empty() {
+            return;
+        }
+        let Some(d) = self.doc.as_mut() else { return };
+        d.viewer.ed.view.restore_folds(&s.folds);
+        self.remember_folds();
     }
 
     /// The whole of document `id` is in: the folds kept for it are put back with those made

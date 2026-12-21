@@ -515,6 +515,8 @@ impl MarkiseApp {
             .get("view.sourceMode")
             .map_or("Source Code Mode", |s| s.desc.label);
         let mut entries = vec![
+            self.app_item(crate::palette::PALETTE_COMMAND, true, Check::None),
+            Entry::Separator,
             self.app_item("view.readMode", has_doc, Check::Toggle(self.read_mode_on())),
             Entry::Separator,
             self.app_item("view.rendered", has_doc, Check::Radio(mode == ViewMode::Rendered)),
@@ -548,6 +550,9 @@ impl MarkiseApp {
             self.app_item("view.showRecent", true, Check::Toggle(self.show_recent())),
             self.app_item("view.toolbar", true, Check::Toggle(self.show_toolbar())),
             Entry::Separator,
+            self.app_item("view.focusMode", true, Check::Toggle(self.focus_mode())),
+            self.app_item("view.typewriter", true, Check::Toggle(self.focus_options().typewriter)),
+            self.app_item("view.dimOthers", true, Check::Toggle(self.focus_options().dim_others)),
             Entry::Submenu(self.folding_menu()),
             Entry::Separator,
             self.app_item("view.highlightCode", true, Check::Toggle(self.highlight_code)),
@@ -777,6 +782,7 @@ impl MarkiseApp {
             "view.readMode" => return self.toggle_read_mode(),
             "view.fold" | "view.unfold" | "view.foldAll" | "view.unfoldAll" => return self.fold_command(id),
             "file.quickOpen" => self.open_quick(ctx),
+            crate::palette::PALETTE_COMMAND => self.open_palette(ctx),
             "file.clearRecent" => self.clear_recent_paths(),
             "file.recover" => self.workflow.show_recovery = true,
             "find.open" => self.open_find(false),
@@ -821,6 +827,9 @@ impl MarkiseApp {
             "view.rendered" if self.doc.is_some() => self.set_view_mode(ViewMode::Rendered),
             "view.toggleSidebar" => self.sidebar_visible = !self.sidebar_visible,
             "view.toolbar" => self.set_show_toolbar(!self.show_toolbar()),
+            "view.focusMode" => self.set_focus_mode(!self.focus_mode()),
+            "view.typewriter" => self.toggle_typewriter(),
+            "view.dimOthers" => self.toggle_dim_others(),
             "view.showRecent" => self.set_show_recent(!self.show_recent()),
             "view.toolbarTop" => self.set_toolbar_position(ToolbarPosition::Top),
             "view.toolbarBottom" => self.set_toolbar_position(ToolbarPosition::Bottom),

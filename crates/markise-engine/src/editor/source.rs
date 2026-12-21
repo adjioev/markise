@@ -448,6 +448,16 @@ impl EditorView {
         }
     }
 
+    /// Typewriter scrolling (issue #290): scrolls the source view so that the caret's line is in
+    /// the middle of a viewport `vh` tall.
+    pub fn source_center_caret(&mut self, vh: f32, shaper: &mut dyn TextShaper) {
+        let Some(r) = self.source_caret_rect(shaper) else {
+            return;
+        };
+        let Some(pane) = self.source.as_mut() else { return };
+        pane.view.scroll_to_y((r.center().y - vh * 0.5).max(0.0) as f64);
+    }
+
     /// Sets the source selection (click, drag): a caret jump closes the typing group.
     pub fn source_set_selection(&mut self, sel: Selection) {
         let sel = snap_selection(self.session.text(), &sel);

@@ -157,7 +157,8 @@ document nobody folded holds an empty list and pays one comparison per edit. The
 a callout's choice is: no dirty state, no undo entry, kept through edits, eviction, rebuilds and trips
 to Source mode; the application keeps each document's folds for the session (`FoldMemory`, by path,
 put back when the document is opened again; a document opened in part gets those past the part when
-the rest is in), which a session restore can store as it is.
+the rest is in). The restored session (issue #290) records the folds of the document in front with its
+caret and scroll position (`SessionDoc::folds`, start and kind), and puts them back before scrolling.
 
 - **A section** is a heading of the document's own, top level and in no block, and everything up to
   the next such heading of the same or a higher level, else to the end. A heading in a quote, a list

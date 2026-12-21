@@ -14,6 +14,28 @@ and redo work across views: an edit made in the source is one undo step in the r
 Source Code Mode has its own preferences (line numbers, soft wrap, current-line highlight,
 visible whitespace, font size): see [Settings](settings.md#source-mode).
 
+## Focus mode
+
+**View → Focus Mode** (<kbd>Shift+Cmd+J</kbd>, <kbd>Ctrl+Shift+J</kbd>) hides the sidebar, the
+formatting toolbar and the status bar and keeps the text in a centred column of a comfortable
+width (at most 720 points; a narrower theme column stays as it is). It works in every view and
+in full screen. <kbd>Esc</kbd> or the same command leaves it; while a dialog, the find bar or a
+popup is open, Esc closes that first.
+
+Two separate toggles in the **View** menu change how focus mode looks; they are remembered and
+apply only while focus mode is on:
+
+- **Typewriter Scrolling:** while you type or move the caret with the keyboard, its line stays
+  in the middle of the window. Scrolling with the mouse or the trackpad is not pulled back.
+- **Dim Other Paragraphs:** every paragraph but the caret's is drawn faded. Screen readers read
+  the whole document as before.
+
+## The last session
+
+When Markise quits it remembers the open folder and document with the caret, the scroll
+position and the view (Rendered, Source Code Mode or Side by Side), and reopens them at the next
+start. Turn this off in **Preferences → General → Reopen the last folder and document at start**.
+
 ## Formatting
 
 Select text and use the **Format** menu or a shortcut, or type the Markdown yourself — writing
@@ -106,7 +128,8 @@ changed, and there is nothing to undo.
 - **In Source Code Mode** the same folds hide the same lines, and the same chevrons show in the
   narrow space left of the text while the pointer is over the editor.
 - Folds are kept for each document while Markise runs: open another file and come back, and they
-  are as you left them. Edits move them with the text; a heading you rewrite as text loses its fold.
+  are as you left them. When Markise reopens your last session, the document in front gets its folds
+  back too. Edits move them with the text; a heading you rewrite as text loses its fold.
 
 ## Tables
 
