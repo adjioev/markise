@@ -153,6 +153,8 @@ impl Document {
         // a table row is found without copying the table's lines (huge tables)
         let row = self.table_row_at(a);
         let mut lines: Vec<Span> = Vec::new();
+        // enablement in a block above the exact-query limit: no inline structure is read
+        let mut unparsed = false;
         let (base, rich) = match row {
             // issue #90: within one table cell (header or body), never across cells
             Some(tr) => {
@@ -199,10 +201,11 @@ impl Document {
                 // enablement in a block above the exact-query limit is decided without
                 // inline parsing (issue #302, as format commands, issue #133): enabled in any
                 // paragraph or heading; running it parses the whole block and may still refuse
-                let rich = if exact || content.len() <= super::inline_fmt::EXACT_QUERY_LIMIT {
-                    self.inlines(&leaf)
-                } else {
+                unparsed = !exact && content.len() > super::inline_fmt::EXACT_QUERY_LIMIT;
+                let rich = if unparsed {
                     markise_doc::RichInline::default()
+                } else {
+                    self.inlines(&leaf)
                 };
                 if exact {
                     lines = leaf.lines.clone();
@@ -253,8 +256,10 @@ impl Document {
         }
         // `\{` is a literal brace: a backslash right before the opener would hide the mark
         // (Codex review of #161)
+        // (unparsed: the selection's ends are not widened, so where the opener goes is not
+        // known — the rule is left to running, which never allows less than this)
         let slashes = text.as_bytes()[..a].iter().rev().take_while(|&&c| c == b'\\').count();
-        if slashes % 2 == 1 {
+        if slashes % 2 == 1 && !unparsed {
             return Err(PlanError::NotApplicable(
                 "a backslash right before it would turn the comment into plain text",
             ));

@@ -239,3 +239,19 @@ fn commands_across_segment_borders_keep_whole_paragraph_results() {
         assert!(s.text().contains("[foo]: be{>><<}ta gamma"), "{n}");
     }
 }
+
+/// Codex round 2: above the exact-query limit Add Comment's cheap enablement must still allow
+/// what running allows: a selection that starts inside `**a\b**` is widened to the whole span
+/// before the backslash rule applies, so it is enabled and runs.
+#[test]
+fn add_comment_enablement_allows_a_selection_widened_past_a_backslash() {
+    let reg = registry();
+    let text = paragraph(1200, 63, ["x **a\\b** tail", FILL]);
+    let mut s = session(&text);
+    let from = at(&text, "b** tail", 0);
+    let to = at(&text, "tail", 4);
+    s.set_selection(Selection::range(from, to));
+    assert!(reg.enabled(&s, "review.addComment").is_ok(), "enabled");
+    reg.execute(&mut s, "review.addComment", &Params::new()).unwrap();
+    assert!(s.text().contains("x {==**a\\b** tail==}{>><<}"), "widened");
+}

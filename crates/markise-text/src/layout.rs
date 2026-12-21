@@ -400,11 +400,12 @@ impl TextEngine {
             BaseDir::Ltr => b.set_base_direction(parley::BaseDirection::Ltr),
             BaseDir::Rtl => b.set_base_direction(parley::BaseDirection::Rtl),
         }
-        cap_style_runs(&mut props, MAX_STYLE_RUNS.saturating_sub(2 * tabs.len()));
+        let mut tabs = tabs.to_vec();
+        cap_style_runs(&mut props, &mut tabs, MAX_STYLE_RUNS);
         for (r, p) in coalesce(props) {
             b.push(p, r);
         }
-        for t in tabs {
+        for t in &tabs {
             b.push(StyleProperty::LetterSpacing(t.spacing), t.byte..t.byte + 1);
         }
         for o in &text.inline_objects {
@@ -826,30 +827,106 @@ impl TextLayout {
     }
 }
 
-/// Parley indexes a layout's styles with `u16` and panics past that many style runs (issue
-/// #302: faster shaping let a scaling test reach it). Text past [`MAX_STYLE_RUNS`] runs takes
-/// the style of the last run kept: a paragraph that long (the app lays out segments of a few
-/// KiB) loses those runs' own styling rather than crashing.
+/// Parley indexes a layout's styles with `u16` and panics past that many style spans (issue
+/// #302: faster shaping let a scaling test reach it). Text past [`MAX_STYLE_RUNS`] spans takes
+/// the style of the last span kept, without tab widening: a paragraph that long (the app lays
+/// out segments of a few KiB) loses that part's own styling rather than crashing.
 pub(crate) const MAX_STYLE_RUNS: usize = 60_000;
 
-/// Truncates `props` (ascending, non-overlapping) to the prefix that makes at most `max` style
-/// runs, counting two per change of properties (the run and a gap before it); the last kept
-/// entry then reaches to where the dropped ones ended.
-fn cap_style_runs<P: PartialEq>(props: &mut Vec<(Range<usize>, Vec<P>)>, max: usize) {
-    let mut runs = 0;
-    for i in 0..props.len() {
-        let joins = i > 0 && props[i - 1].0.end == props[i].0.start && props[i - 1].1 == props[i].1;
-        // a new run, and the gap before it (root style) may be one more
-        runs += if joins { 0 } else { 2 };
-        if runs > max && i > 0 {
-            // the rest takes the last kept run's style (its fonts and decorations)
-            let end = props.last().map_or(0, |p| p.0.end);
-            props.truncate(i);
-            if let Some(last) = props.last_mut() {
-                last.0.end = end;
+/// What parley sees over one piece of text: the property entry pushed there (an index into
+/// `props`) and a tab's spacing.
+#[derive(Clone, Copy)]
+struct Piece {
+    start: usize,
+    end: usize,
+    entry: Option<usize>,
+    tab: Option<f32>,
+}
+
+/// The pieces of the text covered by `props` (ascending, non-overlapping) and `tabs` (one
+/// byte each, ascending), in order; bytes outside both are not listed (the default style).
+fn style_pieces<P>(props: &[(Range<usize>, Vec<P>)], tabs: &[TabWidening]) -> Vec<Piece> {
+    let mut out = Vec::with_capacity(props.len() + 2 * tabs.len());
+    let mut t = 0;
+    let mut push_tabs_before = |end: usize, entry: Option<usize>, from: &mut usize, out: &mut Vec<Piece>| {
+        while t < tabs.len() && tabs[t].byte < end {
+            let byte = tabs[t].byte;
+            if entry.is_some() && *from < byte {
+                out.push(Piece {
+                    start: *from,
+                    end: byte,
+                    entry,
+                    tab: None,
+                });
             }
-            return;
+            out.push(Piece {
+                start: byte,
+                end: byte + 1,
+                entry,
+                tab: Some(tabs[t].spacing),
+            });
+            *from = byte + 1;
+            t += 1;
         }
+    };
+    for (i, (r, _)) in props.iter().enumerate() {
+        let mut from = r.start;
+        push_tabs_before(r.start, None, &mut from, &mut out);
+        let mut from = r.start;
+        push_tabs_before(r.end, Some(i), &mut from, &mut out);
+        if from < r.end {
+            out.push(Piece {
+                start: from,
+                end: r.end,
+                entry: Some(i),
+                tab: None,
+            });
+        }
+    }
+    let mut from = usize::MAX;
+    push_tabs_before(usize::MAX, None, &mut from, &mut out);
+    out
+}
+
+/// Where the style spans parley would make from `props` and `tabs` first exceed `max`
+/// (`None`: they fit): adjacent pieces with equal properties and tab merge into one span, as
+/// parley merges equal neighbours; the default style takes no place in its table.
+fn style_overflow<P: PartialEq>(props: &[(Range<usize>, Vec<P>)], tabs: &[TabWidening], max: usize) -> Option<usize> {
+    let same = |a: &Piece, b: &Piece| {
+        let entries = match (a.entry, b.entry) {
+            (None, None) => true,
+            (Some(x), Some(y)) => props[x].1 == props[y].1,
+            _ => false,
+        };
+        a.end == b.start && entries && a.tab == b.tab
+    };
+    let mut spans = 0;
+    let mut prev: Option<Piece> = None;
+    for p in style_pieces(props, tabs) {
+        let styled = p.entry.is_some() || p.tab.is_some();
+        if styled && !prev.is_some_and(|q| same(&q, &p)) {
+            spans += 1;
+            if spans > max {
+                return Some(p.start);
+            }
+        }
+        prev = Some(p);
+    }
+    None
+}
+
+/// Caps `props` and `tabs` so that parley makes at most `max` styled spans: from the first
+/// piece past the limit on, the text takes the last kept entry's properties (extended to where
+/// the dropped entries ended) and its tabs are not widened.
+fn cap_style_runs<P: PartialEq>(props: &mut Vec<(Range<usize>, Vec<P>)>, tabs: &mut Vec<TabWidening>, max: usize) {
+    let Some(cut) = style_overflow(props, tabs, max) else {
+        return;
+    };
+    let end = props.last().map_or(0, |p| p.0.end);
+    tabs.retain(|t| t.byte < cut);
+    props.retain(|p| p.0.start < cut);
+    if let Some(last) = props.last_mut() {
+        last.0.end = last.0.end.max(end);
     }
 }
 
@@ -911,21 +988,24 @@ mod tests {
         );
     }
 
-    /// Alternating properties past the limit are dropped, the prefix kept.
+    /// Spans past the limit are dropped, the prefix kept; gaps (default style) take no place.
     #[test]
     fn style_runs_are_capped_below_parleys_limit() {
+        let n = MAX_STYLE_RUNS + 10;
         let mut props: Vec<(std::ops::Range<usize>, Vec<u8>)> =
-            (0..MAX_STYLE_RUNS).map(|i| (i..i + 1, vec![(i % 2) as u8])).collect();
-        cap_style_runs(&mut props, MAX_STYLE_RUNS);
-        assert_eq!(props.len(), MAX_STYLE_RUNS / 2);
+            (0..n).map(|i| (2 * i..2 * i + 1, vec![(i % 2) as u8])).collect();
+        cap_style_runs(&mut props, &mut Vec::new(), MAX_STYLE_RUNS);
+        assert_eq!(props.len(), MAX_STYLE_RUNS);
         assert_eq!(props[0], (0..1, vec![0]));
-        assert_eq!(
-            props.last().unwrap().0.end,
-            MAX_STYLE_RUNS,
-            "the tail keeps the last style"
-        );
+        assert_eq!(props.last().unwrap().0.end, 2 * n - 1, "the tail keeps the last style");
+        // contiguous alternating entries are one span each, under the limit: all kept
+        let n = MAX_STYLE_RUNS / 2 + 1;
+        let mut adjacent: Vec<(std::ops::Range<usize>, Vec<u8>)> =
+            (0..n).map(|i| (i..i + 1, vec![(i % 2) as u8])).collect();
+        cap_style_runs(&mut adjacent, &mut Vec::new(), MAX_STYLE_RUNS);
+        assert_eq!(adjacent.len(), n, "{n} adjacent spans fit");
         let mut same: Vec<(std::ops::Range<usize>, Vec<u8>)> = (0..100_000).map(|i| (i..i + 1, vec![7])).collect();
-        cap_style_runs(&mut same, MAX_STYLE_RUNS);
+        cap_style_runs(&mut same, &mut Vec::new(), MAX_STYLE_RUNS);
         assert_eq!(same.len(), 100_000, "equal neighbours make one run");
     }
 }
