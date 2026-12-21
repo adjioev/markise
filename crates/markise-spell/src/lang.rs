@@ -16,8 +16,9 @@ pub fn primary(tag: &str) -> String {
     normalize(tag).split('-').next().unwrap_or("").to_string()
 }
 
-/// The dictionary of `available` that suits `tag` best: the same tag, else the same language
-/// with its "home" region (`de-DE`, `fr-FR`, `en-US`), else the same language's first by name.
+/// The dictionary of `available` that suits `tag` best, among those written in `tag`'s script
+/// (`sr-Latn` never gets a Cyrillic `sr_RS`): the same tag, else the same language with its
+/// "home" region (`de-DE`, `fr-FR`, `en-US`), else the same language's first by name.
 pub fn best_match(tag: &str, available: &[String]) -> Option<String> {
     let want = normalize(tag);
     let lang = primary(tag);
@@ -27,7 +28,11 @@ pub fn best_match(tag: &str, available: &[String]) -> Option<String> {
     if let Some(a) = available.iter().find(|a| normalize(a) == want) {
         return Some(a.clone());
     }
-    let mut same: Vec<&String> = available.iter().filter(|a| primary(a) == lang).collect();
+    let script = script_of(tag);
+    let mut same: Vec<&String> = available
+        .iter()
+        .filter(|a| primary(a) == lang && script_of(a) == script)
+        .collect();
     same.sort();
     let home = format!("{lang}-{}", home_region(&lang));
     same.iter()
@@ -187,6 +192,14 @@ mod tests {
         assert_eq!(best_match("ru-RU", &have).as_deref(), Some("ru"));
         assert_eq!(best_match("fr", &have), None);
         assert_eq!(best_match("", &have), None);
+    }
+
+    #[test]
+    fn a_match_is_written_in_the_tag_s_script() {
+        let have = list(&["sr_Latn", "sr_RS"]);
+        assert_eq!(best_match("sr-Latn-RS", &have).as_deref(), Some("sr_Latn"));
+        assert_eq!(best_match("sr", &have).as_deref(), Some("sr_RS"));
+        assert_eq!(best_match("sr-Cyrl", &list(&["sr_Latn"])), None);
     }
 
     #[test]

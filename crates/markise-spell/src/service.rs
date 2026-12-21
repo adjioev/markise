@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crate::backend::{Backend, BackendFactory};
 use icu_properties::props::Script;
 
-use crate::lang::{candidates, preferred_languages, script_of, word_script};
+use crate::lang::{candidates, normalize, script_of, word_script};
 use crate::words::words;
 
 /// Called (from the spell thread) when results were published.
@@ -34,6 +34,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 const MAX_RESULTS: usize = 4096;
 /// Jobs waiting at most; posting one more drops the oldest (asked again if still visible).
 const MAX_JOBS: usize = 64;
+/// (Document language, script) pairs whose dictionary is remembered before that cache starts
+/// over (a language is whatever a front matter says).
+const MAX_DICTS: usize = 256;
 /// Words remembered per language before that cache starts over.
 const MAX_WORDS: usize = 100_000;
 /// Suggestion lists kept before that cache starts over.
@@ -247,8 +250,8 @@ struct Worker {
     backend: Box<dyn Backend>,
     /// The user's preferred languages, read on first need.
     preferred: Option<Vec<String>>,
-    /// Dictionary per document language and word script, resolved on first need: a script
-    /// never on screen loads no dictionary.
+    /// Dictionary per normalised document language and word script, resolved on first need: a
+    /// script never on screen loads no dictionary. At most [`MAX_DICTS`] pairs.
     dicts: HashMap<(String, Script), Option<String>>,
     /// Per dictionary: word → correct.
     known: HashMap<String, HashMap<String, bool>>,
@@ -266,11 +269,14 @@ impl Worker {
 
     /// The dictionary for words in `script` of a document in language `tag` (empty: none set).
     fn dictionary(&mut self, tag: &str, script: Script) -> Option<String> {
-        let key = (tag.to_string(), script);
+        let key = (normalize(tag), script);
         if let Some(d) = self.dicts.get(&key) {
             return d.clone();
         }
-        let d = self.find_dictionary(tag, script);
+        let d = self.find_dictionary(&key.0, script);
+        if self.dicts.len() >= MAX_DICTS {
+            self.dicts.clear();
+        }
         self.dicts.insert(key, d.clone());
         d
     }
@@ -278,7 +284,8 @@ impl Worker {
     /// The first candidate language ([`candidates`]) the backend has a dictionary for, written
     /// in `script`.
     fn find_dictionary(&mut self, tag: &str, script: Script) -> Option<String> {
-        let preferred = self.preferred.get_or_insert_with(preferred_languages);
+        let backend = &mut self.backend;
+        let preferred = self.preferred.get_or_insert_with(|| backend.preferred_languages());
         let tried = candidates(script, tag, preferred);
         tried
             .iter()
@@ -510,9 +517,7 @@ mod tests {
 
     /// A worker of `list` for a user whose only preferred language is `en-US`.
     fn worker(list: WordList) -> Worker {
-        let mut w = Worker::new(Box::new(list));
-        w.preferred = Some(vec!["en-US".to_string()]);
-        w
+        Worker::new(Box::new(list.preferring(&["en-US"])))
     }
 
     fn misses(w: &mut Worker, lang: &str, text: &str) -> Vec<String> {
@@ -582,17 +587,46 @@ mod tests {
         fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
             self.list.suggest(lang, word)
         }
+        fn preferred_languages(&mut self) -> Vec<String> {
+            self.list.preferred_languages()
+        }
+    }
+
+    #[test]
+    fn a_ukrainian_user_checks_cyrillic_in_ukrainian() {
+        let mut w = Worker::new(Box::new(bilingual().preferring(&["uk-UA", "en-US"])));
+        assert_eq!(misses(&mut w, "", "привіт привет wrld"), ["привет", "wrld"]);
+        assert_eq!(misses(&mut w, "ru", "привіт привет"), ["привіт"], "`lang` still wins");
+    }
+
+    #[test]
+    fn a_script_subtag_picks_a_dictionary_in_that_script() {
+        let list = WordList::new("sr_RS", &["здраво"]).and("sr_Latn", &["zdravo"]);
+        let mut w = worker(list);
+        assert_eq!(misses(&mut w, "sr-Latn-RS", "zdravo zdrvo здраво"), ["zdrvo"]);
+        assert_eq!(misses(&mut w, "sr", "здраво здрво zdravo"), ["здрво"]);
+    }
+
+    #[test]
+    fn the_dictionary_cache_is_normalised_and_bounded() {
+        let mut w = worker(bilingual());
+        misses(&mut w, "ru_RU.UTF-8", "мир");
+        misses(&mut w, "RU-ru", "мир");
+        assert_eq!(w.dicts.len(), 1, "one entry for spellings of one tag");
+        for i in 0..2 * MAX_DICTS {
+            misses(&mut w, &format!("x{i}"), "wrld");
+        }
+        assert!(w.dicts.len() <= MAX_DICTS);
     }
 
     #[test]
     fn dictionaries_load_only_for_scripts_on_screen() {
         let loaded = Arc::new(Mutex::new(Vec::new()));
         let rec = Recording {
-            list: bilingual(),
+            list: bilingual().preferring(&["en-US"]),
             loaded: loaded.clone(),
         };
         let mut w = Worker::new(Box::new(rec));
-        w.preferred = Some(vec!["en-US".to_string()]);
         assert!(loaded.lock().unwrap().is_empty(), "nothing before a word comes");
         misses(&mut w, "", "Hello wrld world");
         assert_eq!(*loaded.lock().unwrap(), ["en-US"], "Latin words only: English only");

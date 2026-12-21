@@ -34,8 +34,12 @@ system library to be missing, and is small. It takes UTF-8: a dictionary's files
 the encoding its `SET` line declares (`UTF-8`, `ISO8859-1`, `ISO8859-15`, `KOI8-R`, `KOI8-U`,
 `ISO8859-5`, `microsoft-cp1251`, `TIS620-2533`… — every encoding `encoding_rs` knows, which is
 already in the tree through `lopdf`); a dictionary in an encoding it does not know (`ISCII`) or
-with bytes invalid in it is skipped as missing. Each dictionary is read when a word first needs
-it, not at start. The same backend is the
+with bytes invalid in it is skipped as missing. One-byte affix flags of a legacy dictionary
+(Cyrillic letters in many Russian packages) would become several bytes in UTF-8, which
+`spellbook` reads bytewise, so distinct flags would collapse: such an affix file is given
+`FLAG UTF-8` (a single-byte encoding maps distinct bytes to distinct characters). A legacy
+dictionary with two-byte (`FLAG long`) flags cannot be kept that way and is skipped, with a line
+on standard error. Each dictionary is read when a word first needs it, not at start. The same backend is the
 fallback where the platform checker is unavailable (a Windows without the spell checking API),
 and it is the backend the shared logic is tested with on every OS, with a tiny hand-written test
 dictionary.
@@ -104,13 +108,16 @@ checked in a language written in its script (the ICU Script property of its firs
    are not words.
 
 A language's script comes from its tag (a table: Cyrillic for `ru`, `uk`, `bg`…, Greek for `el`,
-an explicit script subtag such as `sr-Latn` first, Latin otherwise), and a dictionary is used for
-a script only if its own tag is written in it. Tags are matched loosely: `en`, `en-US`, `en_US`
+an explicit script subtag such as `sr-Latn` first, Latin otherwise). A tag is matched only
+against dictionaries written in its script (`sr-Latn-RS` finds `sr_Latn`, never the Cyrillic
+`sr_RS`), and a dictionary is used for a script only if its own tag is written in it. Tags are
+matched loosely: `en`, `en-US`, `en_US`
 all find an English dictionary; a region the system lacks falls back to the language's first
 dictionary.
 
-The spell thread resolves the dictionary of a (document language, script) pair once, when the
-first word of that script arrives in a job, and keeps it: jobs are only the visible items, so a
+The spell thread resolves the dictionary of a (normalised document language, script) pair once,
+when the first word of that script arrives in a job, and keeps it (at most 256 pairs, then the
+cache starts over): jobs are only the visible items, so a
 script never on screen loads no dictionary (Hunspell reads no file, Windows creates no
 `ISpellChecker`; macOS has one checker for all languages and checks each word with its
 language). Suggestions come from the dictionary of the word's script; Add to Dictionary and
@@ -166,7 +173,10 @@ Off: nothing is requested, drawn or kept beyond the spell thread's caches.
 
 **Tests and tools.** `AppOptions::spelling` selects the backend: `None` (default: tests,
 benchmarks that do not opt in, tools) checks nothing; the desktop app passes the system backend;
-tests pass a word-list backend, so no test depends on the machine's dictionaries. Platform
+tests pass a word-list backend, so no test depends on the machine's dictionaries. The preferred
+languages come from the backend (`Backend::preferred_languages`: the system's by default, a
+fixed list for word lists and test wrappers), so no test depends on the machine's language
+settings either. Platform
 backends have smoke tests in `markise-spell` that run on their OS in CI and skip, with the
 reason printed, when the system has no English dictionary (or, for the mixed Russian and
 English smoke, no Russian one).
@@ -180,10 +190,13 @@ English smoke, no Russian one).
 - The keystroke path gains a hash of the visible items' text and one inline parse of the edited
   item per keystroke; the benchmark numbers are in the PR.
 - `encoding_rs` ((Apache-2.0 OR MIT) AND BSD-3-Clause, already in the tree through `lopdf`)
-  decodes legacy Hunspell dictionaries.
+  decodes legacy Hunspell dictionaries. Its BSD-3-Clause text (the WHATWG index data) is in
+  `THIRD_PARTY/encoding_rs/`, shipped in every package; `cargo xtask assets` fails when a
+  `THIRD_PARTY/` text named in NOTICE is missing.
 - Limitations: no grammar checking; one language per script (no language detection: a German
   word in an English sentence is flagged, as is a Ukrainian word in a Russian one unless `lang`
   says `uk`); a word split by inline markup (`**sp**elling`) is checked as two words; front
   matter is never checked; scripts without spaces between words are not checked; Hunspell
-  dictionaries in encodings `encoding_rs` does not know are not read; the user dictionary has
+  dictionaries in encodings `encoding_rs` does not know, or legacy ones with two-byte flags,
+  are not read; the user dictionary has
   no editor yet (it is a plain text file).

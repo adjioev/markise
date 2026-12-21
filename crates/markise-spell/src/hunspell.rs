@@ -147,21 +147,55 @@ fn load(e: &Entry) -> Option<Dictionary> {
     let aff = std::fs::read(&e.aff).ok()?;
     let dic = std::fs::read(&e.dic).ok()?;
     let enc = encoding_of(&aff);
+    let flags = flag_type_of(&aff);
     let aff = decode(&aff, &enc)?;
     let dic = decode(&dic, &enc)?;
+    let aff = keep_flags_distinct(aff, &enc, &flags, e)?;
     Dictionary::new(&aff, &dic).ok()
+}
+
+/// The value of the first `name` line of an affix file, upper case.
+fn directive(aff: &[u8], name: &str) -> Option<String> {
+    aff.split(|&b| b == b'\n').find_map(|line| {
+        let line = String::from_utf8_lossy(line);
+        let mut it = line.split_whitespace();
+        (it.next() == Some(name)).then(|| it.next().unwrap_or("").to_ascii_uppercase())
+    })
 }
 
 /// The `SET` encoding of an affix file, upper case (`UTF-8` when absent).
 fn encoding_of(aff: &[u8]) -> String {
-    for line in aff.split(|&b| b == b'\n') {
-        let line = String::from_utf8_lossy(line);
-        let mut it = line.split_whitespace();
-        if it.next() == Some("SET") {
-            return it.next().unwrap_or("UTF-8").to_ascii_uppercase();
-        }
+    directive(aff, "SET").unwrap_or_else(|| "UTF-8".to_string())
+}
+
+/// The `FLAG` type of an affix file, upper case (empty: one-byte flags).
+fn flag_type_of(aff: &[u8]) -> String {
+    directive(aff, "FLAG").unwrap_or_default()
+}
+
+/// The decoded affix file of a dictionary whose flags keep their meaning in UTF-8.
+///
+/// One-byte flags of a legacy encoding (`А` is 0xE1 in KOI8-R) become several bytes in UTF-8,
+/// and `spellbook` reads one-byte flags bytewise: distinct flags would collapse. Declaring
+/// `FLAG UTF-8` makes every flag one character, and a single-byte encoding maps distinct bytes
+/// to distinct characters. Two-byte (`long`) flags of a legacy dictionary cannot be kept: such
+/// a dictionary is skipped (`None`). Numeric flags are digits in any encoding.
+fn keep_flags_distinct(aff: String, enc: &str, flags: &str, e: &Entry) -> Option<String> {
+    if is_utf8(enc) {
+        return Some(aff);
     }
-    "UTF-8".to_string()
+    match flags {
+        "" => Some(format!("FLAG UTF-8\n{aff}")),
+        "LONG" => {
+            eprintln!("markise-spell: skipped {}: two-byte flags in {enc}", e.aff.display());
+            None
+        }
+        _ => Some(aff),
+    }
+}
+
+fn is_utf8(enc: &str) -> bool {
+    matches!(enc, "UTF-8" | "UTF8")
 }
 
 /// Text in the dictionary's encoding `enc` (a Hunspell `SET` name: `UTF-8`, `ISO8859-1`,
@@ -226,6 +260,34 @@ mod tests {
         assert!(h.check(&ru, "Мир"), "capitalised form of a listed word");
         assert!(!h.check(&ru, "превет"));
         assert!(h.suggest(&ru, "превет").contains(&"привет".to_string()));
+    }
+
+    /// Short flags of a legacy dictionary are single bytes: `А` and `Б` (KOI8-R 0xE1, 0xE2) stay
+    /// two flags once the files are UTF-8, so each word takes only its own suffix.
+    #[test]
+    fn non_ascii_flags_of_a_legacy_dictionary_stay_distinct() {
+        let mut h = Hunspell::with_dirs(vec![test_dir()]);
+        let ru = h.resolve("ru").unwrap();
+        assert!(h.check(&ru, "миры"), "мир/А takes -ы");
+        assert!(h.check(&ru, "стола"), "стол/Б takes -а");
+        assert!(!h.check(&ru, "мира"), "not the suffix of flag Б");
+        assert!(!h.check(&ru, "столы"), "not the suffix of flag А");
+    }
+
+    #[test]
+    fn a_legacy_dictionary_with_two_byte_flags_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ru_LONG.aff"), b"SET KOI8-R\nFLAG long\n").unwrap();
+        std::fs::write(dir.path().join("ru_LONG.dic"), b"1\n\xCD\xC9\xD2\n").unwrap();
+        std::fs::write(dir.path().join("en_LONG.aff"), b"SET UTF-8\nFLAG long\n").unwrap();
+        std::fs::write(dir.path().join("en_LONG.dic"), b"1\nword\n").unwrap();
+        let mut h = Hunspell::with_dirs(vec![dir.path().to_path_buf()]);
+        assert_eq!(h.resolve("ru"), None);
+        assert_eq!(
+            h.resolve("en").as_deref(),
+            Some("en_LONG"),
+            "UTF-8 two-byte flags are fine"
+        );
     }
 
     #[test]

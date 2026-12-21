@@ -214,6 +214,24 @@ fn git_paths(stdout: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// The `THIRD_PARTY/…` files NOTICE names that are not in the checkout (`files`): packages ship
+/// that folder, so a licence text promised there must exist.
+pub fn missing_licence_texts(notice: &str, files: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = notice
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';' | '`'))
+        .map(|w| w.trim_end_matches('.'))
+        .filter(|w| w.starts_with("THIRD_PARTY/") && w.len() > "THIRD_PARTY/".len())
+        .filter(|w| {
+            !files
+                .iter()
+                .any(|f| f == w || f.starts_with(&format!("{}/", w.trim_end_matches('/'))))
+        })
+        .map(str::to_string)
+        .collect();
+    out.dedup();
+    out
+}
+
 pub fn run(root: &Path) -> Result<(), String> {
     let out = Command::new("git")
         .current_dir(root)
@@ -238,6 +256,13 @@ pub fn run(root: &Path) -> Result<(), String> {
         let text = std::fs::read_to_string(root.join(f)).map_err(|e| format!("{f}: {e}"))?;
         let dir = &f[..f.len() - file_name(f).len()];
         records.entry(dir.to_owned()).or_default().push_str(&text);
+    }
+    let unshipped = missing_licence_texts(&notice, &files);
+    if !unshipped.is_empty() {
+        return Err(format!(
+            "NOTICE names licence text(s) missing from THIRD_PARTY/ (shipped in every package):\n  {}",
+            unshipped.join("\n  ")
+        ));
     }
     let count = files.iter().filter(|f| is_asset(f)).count();
     let miss = missing(&files, &notice, &records);
@@ -425,6 +450,14 @@ mod tests {
             vec!["assets/é b.png".to_string(), "docs/images/x.svg".into()]
         );
         assert!(git_paths(b"").is_empty());
+    }
+
+    #[test]
+    fn licence_texts_named_in_notice_must_exist() {
+        let files = vec!["THIRD_PARTY/encoding_rs/LICENSE-WHATWG.txt".to_string()];
+        let notice = "full text in THIRD_PARTY/encoding_rs/LICENSE-WHATWG.txt, shipped; \
+                      see (THIRD_PARTY/encoding_rs/) and THIRD_PARTY/gone.txt.";
+        assert_eq!(missing_licence_texts(notice, &files), ["THIRD_PARTY/gone.txt"]);
     }
 
     #[test]

@@ -28,7 +28,7 @@
 #
 # Output (prints the archive path on stdout), each with README.md, LICENSE-MIT, LICENSE-APACHE,
 # NOTICE, THIRD_PARTY/ (full license texts of bundled third-party data, e.g. syntax
-# definitions) and BUILD-INFO.txt (commit, toolchain, runner image):
+# definitions, fonts, encoding_rs's WHATWG data) and BUILD-INFO.txt (commit, toolchain, runner image):
 #   macOS    markise-<label>-<platform>.dmg: Markise.app (icon, .md/.markdown document types,
 #            licences also in Contents/Resources, markise-web-helper next to the app's executable
 #            in Contents/MacOS), an /Applications link, markise-cli

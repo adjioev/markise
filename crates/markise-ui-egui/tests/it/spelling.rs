@@ -219,8 +219,9 @@ fn bilingual() -> WordList {
         .and("uk", &["привіт", "світ"])
 }
 
-/// No `lang`: Latin words are checked in English, Cyrillic ones in Russian, and a Russian
-/// word's menu offers Russian corrections.
+/// No `lang` (and no preferred languages: word lists ignore the machine's): Latin words are
+/// checked in English, Cyrillic ones in Russian, and a Russian word's menu offers Russian
+/// corrections.
 #[test]
 fn a_mixed_paragraph_is_checked_in_english_and_russian() {
     let mut h = open("mixed", "Hello wrld и привет мирр here\n", bilingual());
@@ -269,6 +270,9 @@ impl markise_spell::Backend for Recording {
     }
     fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
         self.list.suggest(lang, word)
+    }
+    fn preferred_languages(&mut self) -> Vec<String> {
+        self.list.preferred_languages()
     }
 }
 

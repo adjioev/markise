@@ -13,6 +13,11 @@ pub trait Backend {
     fn check(&mut self, lang: &str, word: &str) -> bool;
     /// Corrections for `word`, best first.
     fn suggest(&mut self, lang: &str, word: &str) -> Vec<String>;
+    /// The user's preferred languages, most preferred first, that pick the dictionary of a
+    /// script (ADR 0028 §2). The system's by default; fixed for test backends.
+    fn preferred_languages(&mut self) -> Vec<String> {
+        crate::lang::preferred_languages()
+    }
 }
 
 /// Creates the backend on the spell thread.
@@ -44,16 +49,28 @@ fn platform_backend() -> Box<dyn Backend> {
 
 /// Fixed word lists, one per language (tests, tools): a word is correct when it is in its
 /// language's list, as written or in small letters; suggestions are the listed words of the
-/// same length.
+/// same length. Its preferred languages are fixed too (none unless [`WordList::preferring`]),
+/// so results never depend on the machine.
 #[derive(Clone, Debug)]
 pub struct WordList {
     langs: Vec<(String, HashSet<String>)>,
+    preferred: Vec<String>,
 }
 
 impl WordList {
     /// A list for language `lang`.
     pub fn new(lang: &str, words: &[&str]) -> Self {
-        WordList { langs: Vec::new() }.and(lang, words)
+        WordList {
+            langs: Vec::new(),
+            preferred: Vec::new(),
+        }
+        .and(lang, words)
+    }
+
+    /// Sets the preferred languages the lists stand in for the system's with.
+    pub fn preferring(mut self, tags: &[&str]) -> Self {
+        self.preferred = tags.iter().map(|t| t.to_string()).collect();
+        self
     }
 
     /// Adds a list for another language.
@@ -92,5 +109,9 @@ impl Backend for WordList {
         let mut v: Vec<String> = words.iter().filter(|w| w.chars().count() == n).cloned().collect();
         v.sort();
         v
+    }
+
+    fn preferred_languages(&mut self) -> Vec<String> {
+        self.preferred.clone()
     }
 }
