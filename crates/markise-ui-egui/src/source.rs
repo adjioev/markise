@@ -76,6 +76,9 @@ pub struct SourceEditor {
     center_line: Option<f32>,
     /// Scroll so that the viewport top is at this content y on the next frame.
     scroll_px: Option<f64>,
+    /// Scroll so that this physical line is at the top on the next frame, placed once the
+    /// pane's real width is known (session restore: wrapped lines move with the width).
+    top_line: Option<usize>,
     focus_next: bool,
     hscroll: f32,
     widget: Option<egui::Id>,
@@ -83,6 +86,8 @@ pub struct SourceEditor {
     text_left: f32,
     /// Wheel / trackpad smoothing (issue #86).
     smooth: SmoothScroll,
+    /// Focus mode's typewriter scrolling and dimming (issue #290), set by the app per frame.
+    pub focus_look: crate::viewer::FocusLook,
 }
 
 impl Default for SourceEditor {
@@ -97,6 +102,80 @@ fn source_anchor(viewer: &DocViewer) -> Option<(usize, usize, f32)> {
         let (i, off) = p.view.anchor();
         (i, 0, off)
     })
+}
+
+/// How far around the caret a paragraph's ends are looked for (focus mode dimming): a longer
+/// paragraph is cut there, so a huge file costs no full scan per frame.
+const PARAGRAPH_SCAN: usize = 64 * 1024;
+
+/// The paragraph around byte `at`: its lines from after the previous blank line to before the
+/// next one (a blank line holds only whitespace; `\n` and `\r\n` endings). On a blank line,
+/// that line alone.
+pub fn paragraph_around(text: &str, at: usize) -> std::ops::Range<usize> {
+    let at = text.floor_char_boundary(at.min(text.len()));
+    let lo = text.floor_char_boundary(at.saturating_sub(PARAGRAPH_SCAN));
+    let hi = text.ceil_char_boundary((at + PARAGRAPH_SCAN).min(text.len()));
+    let first = line_start(text, lo, at);
+    let last_end = line_end(text, at, hi);
+    if is_blank(&text[first..last_end]) {
+        return first..last_end;
+    }
+    let mut start = first;
+    while start > lo {
+        let prev = line_start(text, lo, start - 1);
+        if is_blank(&text[prev..start]) {
+            break;
+        }
+        start = prev;
+    }
+    let mut end = last_end;
+    while end < hi {
+        let next = line_end(text, end, hi);
+        if is_blank(&text[end..next]) {
+            break;
+        }
+        end = next;
+    }
+    start..end
+}
+
+/// The start of the line holding byte `i`, not before `lo`.
+fn line_start(text: &str, lo: usize, i: usize) -> usize {
+    text[lo..i].rfind('\n').map_or(lo, |p| lo + p + 1)
+}
+
+/// The end of the line holding byte `i` (after its line break), not after `hi`.
+fn line_end(text: &str, i: usize, hi: usize) -> usize {
+    text[i..hi].find('\n').map_or(hi, |p| i + p + 1)
+}
+
+/// A line of whitespace only (its line break included).
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// Document y of the top and bottom of the caret's paragraph in the source view.
+fn caret_paragraph_y(viewer: &DocViewer) -> Option<(f32, f32)> {
+    let p = viewer.ed.source.as_ref()?;
+    let text = viewer.ed.session.text();
+    let para = paragraph_around(text, p.sel.primary().focus.offset);
+    let first = p.view.line_of(text, para.start);
+    let last = p.view.line_of(text, para.end.saturating_sub(1).max(para.start));
+    let top = p.view.y_of_line(text, first as f32) as f32;
+    let bottom = p.view.y_of_line(text, (last + 1) as f32) as f32;
+    Some((top, bottom))
+}
+
+/// Covers what is above `top` and below `bottom` (screen y) with the page colour.
+fn dim_outside(painter: &egui::Painter, clip: Rect, top: f32, bottom: f32, theme: &Theme) {
+    let veil = color(theme.page_bg).gamma_multiply(crate::viewer::DIM_ALPHA);
+    let above = Rect::from_min_max(clip.min, pos2(clip.right(), top.clamp(clip.top(), clip.bottom())));
+    let below = Rect::from_min_max(pos2(clip.left(), bottom.clamp(clip.top(), clip.bottom())), clip.max);
+    for r in [above, below] {
+        if r.height() > 0.0 {
+            painter.rect_filled(r, 0.0, veil);
+        }
+    }
 }
 
 /// The source view parameters for the display preferences.
@@ -117,6 +196,7 @@ impl SourceEditor {
             pending_copy: None,
             center_line: None,
             scroll_px: None,
+            top_line: None,
             find_reveal: false,
             focus_next: false,
             hscroll: 0.0,
@@ -124,6 +204,7 @@ impl SourceEditor {
             last_rect: None,
             text_left: 0.0,
             smooth: SmoothScroll::default(),
+            focus_look: Default::default(),
         }
     }
 
@@ -152,17 +233,27 @@ impl SourceEditor {
     pub fn center_line(&mut self, line: f32) {
         self.center_line = Some(line);
         self.scroll_px = None;
+        self.top_line = None;
     }
 
     /// Puts the viewport top at content y `y` on the next frame (Side by Side sync).
     pub fn scroll_to_px(&mut self, y: f64) {
         self.scroll_px = Some(y.max(0.0));
         self.center_line = None;
+        self.top_line = None;
+    }
+
+    /// Puts physical line `line` at the viewport top on the next frame, laid out at the pane's
+    /// real width (session restore).
+    pub fn top_line(&mut self, line: usize) {
+        self.top_line = Some(line);
+        self.center_line = None;
+        self.scroll_px = None;
     }
 
     /// A programmatic scroll is waiting for the next frame.
     pub fn scroll_pending(&self) -> bool {
-        self.center_line.is_some() || self.scroll_px.is_some()
+        self.center_line.is_some() || self.scroll_px.is_some() || self.top_line.is_some()
     }
 
     /// Lays out and runs the editor in the space left in `ui`. `editable`: edits are accepted
@@ -263,6 +354,13 @@ impl SourceEditor {
             && let Some(p) = viewer.ed.source.as_mut()
         {
             p.view.scroll_to_y(y);
+        }
+        if let Some(l) = self.top_line.take() {
+            let text = viewer.ed.session.text();
+            if let Some(p) = viewer.ed.source.as_mut() {
+                let y = p.view.y_of_line(text, l as f32);
+                p.view.scroll_to_y(y);
+            }
         }
 
         // ---- wheel / trackpad (smooth scrolling, issue #86)
@@ -418,7 +516,14 @@ impl SourceEditor {
         }
 
         if follow || std::mem::take(&mut self.find_reveal) {
-            with_shaper(parley, |sh| viewer.ed.source_scroll_to_caret(vh, sh));
+            let typewriter = self.focus_look.typewriter;
+            with_shaper(parley, |sh| {
+                if typewriter {
+                    viewer.ed.source_center_caret(vh, sh)
+                } else {
+                    viewer.ed.source_scroll_to_caret(vh, sh)
+                }
+            });
         }
         out.edited = viewer.ed.session.revision().counter != rev0;
         out.moved = out.edited || viewer.ed.source.as_ref().map(|p| p.sel.clone()) != sel0;
@@ -532,6 +637,11 @@ impl SourceEditor {
             theme,
             prefs.whitespace_marks,
         );
+        if self.focus_look.dim_others
+            && let Some((top, bottom)) = caret_paragraph_y(viewer)
+        {
+            dim_outside(&painter, text_clip, place(top), place(bottom), theme);
+        }
         if prefs.line_numbers {
             self.paint_gutter(&painter, viewer, &visible, rect, gutter, size, theme);
         }

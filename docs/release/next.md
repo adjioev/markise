@@ -13,6 +13,17 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
 - The palette and Quick Open find names typed in Cyrillic or with the Russian keyboard layout on
   (`zametki` finds `заметки.md`, `ыекщтп` finds Strong).
 
+## Session and focus
+
+- Markise reopens the last folder and document at start, with the caret, scroll position and
+  view mode. Files given to open win; a moved or deleted file is skipped with a notice; unsaved
+  drafts stay with crash recovery. Preferences → General → **Reopen the last folder and document
+  at start** (setting `files.restoreSession`, on by default) turns it off.
+- **View → Focus Mode** (Shift+Cmd+J, Ctrl+Shift+J) hides the sidebar, toolbar and status bar
+  and centres the text column; Esc or the same command leaves it, also in full screen.
+  **Typewriter Scrolling** and **Dim Other Paragraphs** are separate View menu toggles
+  (setting `focus`).
+
 ## Text
 
 - Document text is now shaped and drawn by a new text engine (parley), for every document and

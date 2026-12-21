@@ -594,6 +594,16 @@ impl EditorView {
         }
     }
 
+    /// Typewriter scrolling (issue #290): scrolls so that the caret's line is in the middle of
+    /// a viewport `vh` tall.
+    pub fn center_caret(&mut self, vh: f32, shaper: &mut dyn TextShaper, images: &dyn Images) {
+        self.pin_caret();
+        let Some(r) = self.caret_rect(shaper, images) else {
+            return;
+        };
+        self.view.scroll_to_y((r.center().y - vh * 0.5).max(0.0) as f64);
+    }
+
     /// Places the caret (click), or extends the selection to `pos` (shift-click, drag).
     pub fn set_caret(&mut self, pos: DocPos, extend: bool) {
         let sel = if extend {

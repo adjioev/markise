@@ -48,6 +48,9 @@ pub enum Event {
         drafts: Vec<PathBuf>,
         recent: Vec<PathBuf>,
         recent_files: Vec<PathBuf>,
+        /// The last session (`session.json`, issue #290) with what of it is gone on disk;
+        /// `None` without one.
+        session: Option<(crate::last_session::LastSession, Vec<PathBuf>)>,
     },
     BackedUp(u64),
     Error(String),
@@ -98,10 +101,13 @@ impl Worker {
                         .unwrap_or_default();
                     recent.truncate(30);
                     let recent_files = recent.iter().filter(|p| p.is_file()).cloned().collect();
+                    let last =
+                        crate::last_session::load(&crate::last_session::session_path(&root)).map(|s| s.checked(&root));
                     let _ = events.send(Event::Ready {
                         drafts,
                         recent: recent.clone(),
                         recent_files,
+                        session: last,
                     });
                     wake();
                     let mut backups = std::collections::HashMap::new();
@@ -244,7 +250,7 @@ fn claim_session(root: &Path) -> std::io::Result<(PathBuf, File)> {
     }
     Err(std::io::Error::other("could not claim a session directory"))
 }
-fn atomic_write(p: &Path, b: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(p: &Path, b: &[u8]) -> std::io::Result<()> {
     let dir = p.parent().unwrap();
     let mut t = tempfile::NamedTempFile::new_in(dir)?;
     t.write_all(b)?;

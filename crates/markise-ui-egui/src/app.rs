@@ -59,6 +59,7 @@ mod block_library;
 mod dialect;
 mod files;
 mod find;
+mod focus;
 mod full_view;
 mod help;
 mod image_edit;
@@ -71,6 +72,7 @@ mod progressive;
 mod quick_open;
 mod review;
 mod section_form;
+mod session;
 mod tags;
 mod updates;
 mod vault;
@@ -155,6 +157,10 @@ pub struct AppOptions {
     /// What draws blocks by their site's code (ADR 0023). `None`: nothing does, and they stay cards.
     /// The app passes [`crate::viewer::system_web_helpers`]; tests pass a helper of their own or none.
     pub web_helpers: Option<crate::viewer::HelperSource>,
+    /// Record the open folder and document at quit and reopen them at the next start
+    /// (issue #290; the setting `files.restoreSession` turns it off). The desktop app sets
+    /// it; tests opt in.
+    pub session: bool,
 }
 
 impl Default for AppOptions {
@@ -180,6 +186,7 @@ impl Default for AppOptions {
             watch: true,
             block_image_picker: None,
             web_helpers: None,
+            session: false,
         }
     }
 }
@@ -635,6 +642,10 @@ pub struct MarkiseApp {
     /// The form of a block in the side panel (ADR 0020).
     block_form: block_form::BlockFormState,
     block_library: block_library::BlockLibraryState,
+    /// Session restore (issue #290).
+    session: session::SessionRestore,
+    /// Focus mode (issue #290).
+    focus: focus::FocusMode,
 }
 
 impl MarkiseApp {
@@ -650,6 +661,7 @@ impl MarkiseApp {
         dialect::apply_settings(&mut opts.parse, &themes);
         opts.parse.wikilinks &= themes.wikilinks();
         let review = review::ReviewState::new(opts.parse.critic_markup);
+        let session = session::SessionRestore::new(opts.session, opts.open.is_empty());
         opts.parse.critic_markup &= themes.critic_markup();
         MarkiseApp {
             host_keymap: markise_engine::editor::keymap::Keymap::new(
@@ -757,6 +769,8 @@ impl MarkiseApp {
             package,
             block_form: block_form::BlockFormState::new(opts_picker),
             block_library: Default::default(),
+            session,
+            focus: Default::default(),
         }
     }
 
@@ -1036,6 +1050,7 @@ impl MarkiseApp {
             && !self.export.is_running()
             && self.updates.running.is_none()
             && self.package.is_idle()
+            && self.session_settled()
             && self.block_form.is_idle()
             && self.word_count.as_ref().is_none_or(|(_, w)| w.settled())
             && self.doc.as_ref().is_none_or(|d| d.viewer.comments_settled())
@@ -1071,9 +1086,11 @@ impl MarkiseApp {
         self.themes.set_appearance(c);
     }
 
-    /// Orderly shutdown: writes pending settings.
+    /// Orderly shutdown: writes pending settings and the session to restore.
     pub fn on_exit(&mut self) {
         self.themes.flush();
+        // after the flush: the record follows the setting as saved, by whichever instance
+        self.session_write();
     }
 
     /// Selects a style, keeping the colors (menu, tests).
@@ -1172,15 +1189,11 @@ impl MarkiseApp {
     /// Opens a file (background load) or mounts a folder; asks first if the current
     /// document has unsaved edits.
     pub fn open(&mut self, path: PathBuf) {
+        // what the user opens wins over the last session
+        self.session_cancel();
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         if path.is_dir() {
-            if let Some(w) = self.watcher.as_mut() {
-                w.watch_folder(&path);
-            }
-            self.remember_path(&path);
-            self.tree = Some(FileTree::new(path));
-            self.tab = Tab::Files;
-            self.sidebar_visible = true;
+            self.mount_folder(path);
             return;
         }
         if self.doc.as_ref().is_some_and(|d| d.file() == Some(path.as_path())) {
@@ -1195,12 +1208,24 @@ impl MarkiseApp {
     /// entry, a note just created): no file-system calls on the UI thread; the loader reports
     /// a file that vanished meanwhile.
     pub(crate) fn open_known_file(&mut self, path: PathBuf) {
+        self.session_cancel();
         if self.doc.as_ref().is_some_and(|d| d.file() == Some(path.as_path())) {
             return;
         }
         if let Some(then) = self.ask_before_leaving(Then::Open(path)) {
             self.perform_open(then);
         }
+    }
+
+    /// Shows `path` (a folder) in the sidebar's file tree and watches it.
+    fn mount_folder(&mut self, path: PathBuf) {
+        if let Some(w) = self.watcher.as_mut() {
+            w.watch_folder(&path);
+        }
+        self.remember_path(&path);
+        self.tree = Some(FileTree::new(path));
+        self.tab = Tab::Files;
+        self.sidebar_visible = true;
     }
 
     /// Continues an open nobody has to be asked about.
@@ -1501,7 +1526,7 @@ impl MarkiseApp {
     /// The toolbar is drawn this frame: enabled, a document is open and the rendered document
     /// is visible (not in source mode).
     fn toolbar_visible(&self) -> bool {
-        self.show_toolbar() && self.doc.is_some() && !self.source_visible
+        self.show_toolbar() && self.doc.is_some() && !self.source_visible && self.chrome_shown()
     }
 
     /// Whether code highlighting is on.
@@ -2526,6 +2551,7 @@ impl MarkiseApp {
         self.poll_watcher();
         self.poll_themes(ctx);
         self.workflow_poll(ctx);
+        self.session_poll();
         self.first_launch_tutorial();
         self.launch_update_check();
         self.poll_update_check();
@@ -2607,16 +2633,19 @@ impl MarkiseApp {
             }
         }
         self.full_view_keys(ctx);
+        self.focus_before_widgets(ctx);
 
         self.find_update(ctx);
         self.drag_holds_the_keyboard(ctx);
         self.menus_ui(ui);
         self.find_ui(ui);
-        self.status_bar(ui);
+        if self.chrome_shown() {
+            self.status_bar(ui);
+        }
         if let Some(r) = self.files.rename.as_mut() {
             r.drawn = false;
         }
-        if self.sidebar_visible {
+        if self.sidebar_visible && self.chrome_shown() {
             self.sidebar(ui);
         } else if self.files.rename.is_some() {
             self.tree_action(ctx, TreeAction::EndRename(EditEnd::CommitOrCancel));
@@ -2647,6 +2676,7 @@ impl MarkiseApp {
         self.update_card(ctx);
         self.package_card(ctx);
         self.dialogs(ctx);
+        self.focus_after_widgets(ctx);
         self.update_title(ctx);
         self.sync_native_menu();
         self.after_frame(ctx);
@@ -3300,7 +3330,7 @@ impl MarkiseApp {
 
     fn central(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
-        let t = self.theme.clone();
+        let t = self.focus_theme(self.theme.clone());
         // formatting toolbar (spec 04 §3.2): its drop-down keys are taken before the document
         // surface sees them; the bar itself is drawn on top afterwards
         let toolbar = self.toolbar_visible().then(|| self.toolbar_model(!self.side_by_side));
@@ -3337,6 +3367,9 @@ impl MarkiseApp {
                     } else {
                         body_rect.min.y = body_rect.max.y - room;
                     }
+                }
+                if self.source_visible {
+                    body_rect = self.focus_source_rect(body_rect);
                 }
                 let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect).id_salt("markise-doc-area"));
                 let ui = &mut body;

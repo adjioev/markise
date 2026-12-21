@@ -173,6 +173,7 @@ While the keyboard is in the form. Other document commands wait until it closes.
 | Source Code Mode | Cmd+/ | Ctrl+/ |
 | Side by Side | Ctrl+Cmd+/ | Ctrl+Alt+/ |
 | Toggle Sidebar | Shift+Cmd+L | Ctrl+Shift+L |
+| Focus Mode (Esc also leaves it) | Shift+Cmd+J | Ctrl+Shift+J |
 | Zoom In / Zoom Out | Shift+Cmd+= / Shift+Cmd+- | Ctrl+Shift+= / Ctrl+Shift+- |
 | Actual Size | Shift+Cmd+0 | Ctrl+Shift+0 |
 | Full Screen | Ctrl+Cmd+F | F11 |

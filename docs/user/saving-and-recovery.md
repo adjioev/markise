@@ -21,6 +21,10 @@ at the next launch. Each draft opens as an unsaved copy; save it where you like.
 be opened again from **File → Recover Unsaved Drafts…**. Several running Markise windows never
 offer each other's drafts.
 
+The last session (the folder and document reopened at start, see
+[Editing](editing.md#the-last-session)) never reopens a draft: it names files on disk only and is
+kept as `session.json` in the same folder.
+
 Drafts are stored in the `recovery` folder next to the settings file:
 
 | System | Recovery folder |

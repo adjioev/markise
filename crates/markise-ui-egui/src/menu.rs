@@ -370,6 +370,10 @@ pub static APP_COMMANDS: &[CommandDescriptor] = &[
     app("view.sideBySide", "Side by Side", &[both("Ctrl+Cmd+/", "Ctrl+Alt+/")]),
     app("view.showRecent", "Show Recent Files", &[]),
     app("view.toolbar", "Toolbar", &[]),
+    // focus mode (issue #290): hides the chrome; Esc or the same chord leaves it
+    app("view.focusMode", "Focus Mode", &[both("Shift+Cmd+J", "Ctrl+Shift+J")]),
+    app("view.typewriter", "Typewriter Scrolling", &[]),
+    app("view.dimOthers", "Dim Other Paragraphs", &[]),
     // toolbar position (spec 04 §3.2): Preferences → Appearance since issue #50; no menu item
     app("view.toolbarTop", "Toolbar at Top", &[]),
     app("view.toolbarBottom", "Toolbar at Bottom", &[]),
