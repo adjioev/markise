@@ -211,7 +211,11 @@ mod tests {
         let segs = segments(&text, &lines);
         for (k, seg) in segs.iter().enumerate() {
             for at in [seg[0].start, seg[3].start + 2, seg.last().unwrap().end] {
-                assert_eq!(segment_window(&text, &lines, at, at).as_ref(), Some(seg), "segment {k} at {at}");
+                assert_eq!(
+                    segment_window(&text, &lines, at, at).as_ref(),
+                    Some(seg),
+                    "segment {k} at {at}"
+                );
             }
         }
     }
@@ -233,7 +237,10 @@ mod tests {
         let segs = segments(&text, &lines);
         assert!(segs.len() > 2);
         let at = words.len() + 1 + 50_000;
-        let seg = segs.iter().find(|s| s[0].start <= at && at < s.last().unwrap().end).unwrap();
+        let seg = segs
+            .iter()
+            .find(|s| s[0].start <= at && at < s.last().unwrap().end)
+            .unwrap();
         assert_eq!(segment_window(&text, &lines, at, at).as_ref(), Some(seg));
     }
 }

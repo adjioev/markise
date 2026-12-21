@@ -1659,6 +1659,51 @@ typed.
   `markise-ui-egui` `block_gaps` (click between tables and between rules, arrows, file
   byte-identical when leaving, saved file after typing, Side by Side).
 
+## 18. Implementation notes: typing in a huge paragraph (issue #302, 2026-12-21)
+
+A single 10 MB paragraph (soft line breaks only) cost 200–500 ms per keystroke while the
+10 MB corpus stayed under 7 ms p99. Profile (macOS `sample` of the viewer bench, main
+`ef5bb19`): about 96 % of each keystroke was **menu enablement**, not the edit. Every
+selection change re-asks every command (`Registry::enabled`, memoised per state, issue #133),
+and `can_plan` ran planners that did whole-paragraph work: Select / Delete Styled Scope and
+Add Comment inline-parsed the whole 10 MB leaf (three parses ≈ 200 ms), the list and quote
+toggles built one edit per line (≈ 13 ms), Move Up/Down copied the block. The edit itself
+(intra-line fast path, §7.2.1; one re-segmented item, §14) was already bounded.
+
+- **Inline scope = the layout segment.** Inline markup does not cross a segment border of a
+  paragraph drawn in segments (ADR 0002's approximation). Planners now use the same scope:
+  `Document::inline_scope` parses only the segments holding the selection
+  (`markise_doc::segment::segment_window`), for Styled Scope, Add Comment (enablement and the
+  verifying parse), the Enter split and the format parts of Bold/Italic/… . The segment rule
+  (units, over-long line pieces, grouping, thresholds) moved from `markise-layout` to
+  `markise-doc::segment`, so drawing and editing cut identically (test
+  `the_inline_scope_of_a_position_is_its_layout_segment`). Paragraphs below the segment
+  threshold keep whole-leaf parsing: nothing changes for them.
+- **Enablement probes.** `PlanRequest::probe` (set by Markdown's `can_plan`): a planner that
+  knows it applies may return an empty plan instead of building patches proportional to its
+  block (list and quote toggles of a paragraph, Move Up/Down of top-level blocks; Styled Scope
+  decides from the block candidate, which qualifies whenever an inline one does).
+- **Shared leaf view.** The caret's leaf view is built once per document state and shared by
+  the planners (`Document::leaf` memo, cleared with the absolute-block cache on every tree or
+  hint change); it was rebuilt — a span per line — a dozen times per keystroke.
+- **Fewer style pushes.** `markise-text` merges each style property into the previous push of
+  the same kind when they meet with equal values; parley merges equal neighbours anyway (same
+  layout), but resolves the family list on every push, and a long paragraph with theme fonts
+  alternates faces per word (≈ 23 000 → 3 300 pushes per 4 KB segment).
+- **Regression guard (work, not time).** `markise_md::work` counts inline-parsed bytes, built
+  edits and copied leaf lines per thread; `markise-engine` `huge_paragraph` asserts that menu
+  enablement, a letter, Backspace, Enter and Select Styled Scope in a 1.3 MB paragraph stay
+  within a few segments. The viewer bench keeps the 10 MB one-paragraph case at 1000 keystrokes
+  (`cargo bench -p markise-ui-egui --bench viewer -- paragraph`).
+
+**Remaining per-keystroke cost** in the huge paragraph (profile after the fix): laying out and
+shaping the edited ~4 KB segment (≈ 40 % of the frame; a 4 KB ordinary paragraph costs the
+same), the 5 MB `String` memmove of an edit in the middle (G1, accepted), re-keying the
+paragraph's ~2 500 segment items (`refresh_segment` clones and re-hashes their spans), and
+`Block::stretch` over the paragraph's line spans. Enter splits the paragraph: block re-parse of
+the tail and a re-flatten of both halves (≈ 12 ms p50, §7.2.5's accepted block-local cost).
+Numbers: PR for issue #302.
+
 ## Consequences
 
 - One new L1 crate (`markise-doc`) and one Testkit crate (`markise-testfmt`); new third-party

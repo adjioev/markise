@@ -2,6 +2,7 @@
 //! lines, metrics and glyph runs, and implements grapheme-correct carets, hit testing in both
 //! directions and selection rectangles on top of parley's cluster geometry.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -399,10 +400,8 @@ impl TextEngine {
             BaseDir::Ltr => b.set_base_direction(parley::BaseDirection::Ltr),
             BaseDir::Rtl => b.set_base_direction(parley::BaseDirection::Rtl),
         }
-        for (r, v) in props {
-            for p in v {
-                b.push(p, r.clone());
-            }
+        for (r, p) in coalesce(props) {
+            b.push(p, r);
         }
         for t in tabs {
             b.push(StyleProperty::LetterSpacing(t.spacing), t.byte..t.byte + 1);
@@ -823,5 +822,64 @@ impl TextLayout {
     pub fn cost(&self) -> usize {
         // parley keeps per-char, per-cluster and per-glyph records; measured ~ (see bench)
         self.text.len() * 48 + self.graphemes.len() * 8 + 256
+    }
+}
+
+/// The pushes of `props` (ascending, non-overlapping ranges) with each property merged into
+/// the previous push of the same kind when that one ends where it starts with an equal value.
+/// Parley merges equal neighbouring styles anyway, so the layout is the same; but every push
+/// costs parley a resolution (a font-family lookup by name for the family list), and a long
+/// paragraph has runs alternating per line (issue #302).
+fn coalesce<P: PartialEq>(props: Vec<(Range<usize>, Vec<P>)>) -> Vec<(Range<usize>, P)> {
+    let mut out: Vec<(Range<usize>, P)> = Vec::new();
+    let mut last_of_kind: HashMap<std::mem::Discriminant<P>, usize> = HashMap::new();
+    for (r, v) in props {
+        for p in v {
+            let kind = std::mem::discriminant(&p);
+            if let Some(&i) = last_of_kind.get(&kind)
+                && out[i].0.end == r.start
+                && out[i].1 == p
+            {
+                out[i].0.end = r.end;
+                continue;
+            }
+            last_of_kind.insert(kind, out.len());
+            out.push((r.clone(), p));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coalesce;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum P {
+        Family(u8),
+        Brush(u8),
+    }
+
+    /// Each kind of property merges with its own previous push; alternating values stay apart.
+    #[test]
+    fn coalescing_merges_each_property_kind_separately() {
+        let props = vec![
+            (0..2, vec![P::Family(1), P::Brush(1)]),
+            (2..3, vec![P::Family(1), P::Brush(2)]),
+            (3..5, vec![P::Family(1), P::Brush(1)]),
+            (6..7, vec![P::Family(1), P::Brush(1)]),
+        ];
+        let out = coalesce(props);
+        assert_eq!(
+            out,
+            vec![
+                (0..5, P::Family(1)),
+                (0..2, P::Brush(1)),
+                (2..3, P::Brush(2)),
+                (3..5, P::Brush(1)),
+                (6..7, P::Family(1)),
+                (6..7, P::Brush(1)),
+            ]
+        );
     }
 }

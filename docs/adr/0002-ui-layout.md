@@ -61,7 +61,8 @@ therefore not the bottleneck for M1's budgets; window/GPU start-up is (see "Meas
   widths from the header and the first 64 body rows, so every segment agrees), `[toc]` by
   entry groups — so layout, caching and painting stay bounded per item even for a single
   10 MB block. Inline markup spanning a segment border of a huge paragraph is not matched
-  (documented approximation). Within an item, code and TOC galleys are further chunked by
+  (documented approximation; the editing planners scope their inline parsing the same way,
+  the rule lives in `markise_doc::segment`, ADR 0006 §18). Within an item, code and TOC galleys are further chunked by
   48 lines for paint culling.
 - **Revisit before or during M2** (owner: whoever starts M2 layout): move to custom shaping
   (`harfrust` + `skrifa`/`swash`, UAX #14 breaking, own atlas painted as egui meshes) when any

@@ -357,7 +357,11 @@ impl Document {
         // wrap: `> ` after each line's container prefix
         let first = leaf.lines[0];
         for (k, l) in leaf.lines.iter().enumerate() {
-            let content = if k == 0 { leaf.span.start.min(first.start) } else { l.start };
+            let content = if k == 0 {
+                leaf.span.start.min(first.start)
+            } else {
+                l.start
+            };
             ed.insert(content, "> ");
         }
         let ps = ed.build().ok_or(PlanError::NotApplicable("overlap"))?;

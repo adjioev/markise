@@ -2,7 +2,9 @@
 //! `markise_doc::owner`): answered from the block tree — a binary search over the top-level
 //! blocks, then over each level's children — never by scanning lines across blocks.
 
-use markise_doc::{Adjacent, BlockLeaf, BlockOwner, ContainerAt, FormatDoc, LeafView};
+use std::sync::{Arc, Mutex};
+
+use markise_doc::{Adjacent, BlockLeaf, BlockOwner, ContainerAt, LeafView};
 
 use crate::Document;
 use crate::block::Block;
@@ -19,7 +21,50 @@ pub(crate) struct TableRowAt {
     pub index: usize,
 }
 
+/// The last leaf view asked for: the planners behind menu enablement ask for
+/// the caret's leaf a dozen times per state, and a huge paragraph's view holds a span per
+/// line (issue #302). Cleared whenever the tree or the hints change
+/// ([`Document::tree_changed`]).
+#[derive(Debug, Default)]
+pub(crate) struct LeafMemo(Mutex<Option<(usize, Arc<LeafView>)>>);
+
+impl Clone for LeafMemo {
+    fn clone(&self) -> Self {
+        LeafMemo(Mutex::new(self.lock().clone()))
+    }
+}
+
+impl LeafMemo {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(usize, Arc<LeafView>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 impl Document {
+    /// The leaf view at `at` (`markise_doc::FormatDoc::leaf`), shared: asked again at the
+    /// same position before the document changes, it is not rebuilt.
+    pub(crate) fn leaf(&self, at: usize) -> Option<Arc<LeafView>> {
+        // the same leaf: asked at the same position, or inside its span (no other leaf
+        // starts there)
+        if let Some((pos, view)) = self.leaf_memo.lock().as_ref()
+            && (*pos == at || view.span.start <= at && at < view.span.end)
+        {
+            return Some(view.clone());
+        }
+        let view = Arc::new(self.leaf_uncached(at)?);
+        *self.leaf_memo.lock() = Some((at, view.clone()));
+        Some(view)
+    }
+
+    fn leaf_uncached(&self, at: usize) -> Option<LeafView> {
+        let path = self.block_path_at(at);
+        let depth = (1..=path.len()).find(|&d| {
+            self.block_at_path_rel(&path[..d])
+                .is_some_and(|(b, _)| !b.is_container())
+        })?;
+        self.leaf_view_at_path(&path[..depth])
+    }
+
     /// The leaf at block path `path` (which must end at a leaf) without its lines, with the
     /// block (spans relative to the returned origin). O(depth); the block's lines are not
     /// copied (small allocations: the container kinds, a code block's info string).
@@ -106,6 +151,7 @@ impl Document {
     /// lines copied: O(lines)).
     pub(crate) fn leaf_view_at_path(&self, path: &[usize]) -> Option<LeafView> {
         let (head, b, origin) = self.leaf_head_at_path(path)?;
+        crate::work::leaf_copied(b.lines.len());
         Some(LeafView {
             kind: head.kind,
             span: head.span,
@@ -252,7 +298,7 @@ impl Document {
     /// `bias` side of a gap: for planners that work on the leaf's lines.
     pub(crate) fn owner_leaf_view(&self, at: usize, bias: markise_doc::Affinity) -> Option<LeafView> {
         let o = self.owner_biased_from_tree(at, bias)?;
-        self.leaf(o.leaf.span.start)
+        self.leaf(o.leaf.span.start).map(Arc::unwrap_or_clone)
     }
 
     /// `markise_doc::FormatDoc::containers_at` from the tree.

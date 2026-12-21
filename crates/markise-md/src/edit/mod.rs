@@ -67,6 +67,7 @@ impl Edits {
     }
     /// The patch set (`None` when edits overlap).
     pub(crate) fn build(mut self) -> Option<PatchSet> {
+        crate::work::edits_built(self.items.len());
         self.items
             .sort_by_key(|(r, rank, n, _)| (r.start, !r.is_empty(), r.end, *rank, *n));
         let mut out: Vec<Patch> = Vec::new();

@@ -7,8 +7,8 @@
 //! empty list item, or an empty line at the top level. Never on a soft-broken line (C9).
 
 use markise_doc::{
-    DocPos, EditPrefs, FormatDoc, HintOrigin, LeafKind, LiteralHint, PatchSet, Plan, PlanRequest, PlanStep, RulePlan,
-    Selection, SmartDashes, SmartPunctuation, TypingPlan, plain_typing,
+    DocPos, EditPrefs, HintOrigin, LeafKind, LiteralHint, PatchSet, Plan, PlanRequest, PlanStep, RulePlan, Selection,
+    SmartDashes, SmartPunctuation, TypingPlan, plain_typing,
 };
 
 use super::Edits;
@@ -469,7 +469,7 @@ impl Document {
     /// on its line (backtick parity, a cheap bounded approximation).
     fn in_code_text(&self, at: usize) -> CodeCtx {
         let text = self.text();
-        match self.leaf(at).map(|l| l.kind) {
+        match self.leaf(at).map(|l| l.kind.clone()) {
             Some(LeafKind::Paragraph | LeafKind::Heading { .. }) | None => {}
             Some(LeafKind::Table { .. }) => {}
             Some(_) => return CodeCtx::Block,
