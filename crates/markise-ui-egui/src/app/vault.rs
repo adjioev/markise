@@ -12,6 +12,7 @@ use std::sync::mpsc::Receiver;
 
 use egui::{Context, Key};
 use markise_doc::{FormatDoc, Selection};
+use markise_engine::vault::links::ReadOptions;
 use markise_engine::vault::{VaultIndex, VaultScanner};
 use markise_layout::{DocModel, LinkTargets};
 use markise_md::wikilink::WikiParts;
@@ -91,6 +92,8 @@ struct Reparse {
 pub(crate) struct VaultState {
     scanner: Option<VaultScanner>,
     scanner_failed: bool,
+    /// How the scanner was told to read notes.
+    read: Option<ReadOptions>,
     index: Option<Arc<VaultIndex>>,
     /// The root the scanner was last asked to scan.
     mounted: Option<PathBuf>,
@@ -285,6 +288,7 @@ impl MarkiseApp {
         self.review_poll_setting();
         self.poll_reparse();
         self.poll_create();
+        self.backlinks_poll();
         let root = self.vault_root();
         if root != self.vault.mounted {
             self.vault.mounted = root.clone();
@@ -303,16 +307,33 @@ impl MarkiseApp {
                         }
                     }
                 }
+                // notes are read with the user's dialect from the first mount on
+                self.sync_read_options();
                 if let Some(s) = &self.vault.scanner {
                     s.mount(r);
                 }
             }
         }
+        self.sync_read_options();
         if let Some(ix) = self.vault.scanner.as_ref().and_then(VaultScanner::try_recv)
             && Some(ix.root()) == self.vault.mounted.as_deref()
         {
             self.vault.index = Some(ix);
             self.set_doc_links();
+        }
+    }
+
+    /// Tells the scanner how to read notes when that changed (the Wikilinks setting): with
+    /// wikilinks off, `[[…]]` is no link in the index either.
+    fn sync_read_options(&mut self) {
+        let read = ReadOptions {
+            wikilinks: self.parse.wikilinks,
+        };
+        if let Some(s) = &self.vault.scanner
+            && self.vault.read != Some(read)
+        {
+            s.set_read_options(read);
+            self.vault.read = Some(read);
         }
     }
 
@@ -701,6 +722,7 @@ impl MarkiseApp {
         {
             self.scroll_to_heading(&segs);
         }
+        self.backlinks_installed(&path);
         if let Some(t) = self.tree.as_mut() {
             t.reveal(&path);
         }

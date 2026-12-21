@@ -53,6 +53,7 @@ use crate::themes::{ConfigDir, InstallDone, ThemeEvent, ThemeManager};
 use crate::viewer::DocViewer;
 
 mod attach;
+mod backlinks;
 mod block_form;
 mod block_library;
 mod dialect;
@@ -65,6 +66,7 @@ mod image_edit;
 mod insert_table;
 mod menus;
 mod package;
+mod palette;
 mod prefs;
 mod progressive;
 mod quick_open;
@@ -522,11 +524,15 @@ pub struct MarkiseApp {
     sidebar_visible: bool,
     /// The sidebar's Tags view (ADR 0027).
     tags_view: tags::TagsView,
+    /// The sidebar's Backlinks view (issue #288).
+    backlinks_view: backlinks::BacklinksView,
     /// Formatting toolbar state (spec 04 §3.2; shown per the `showToolbar` setting).
     toolbar: crate::toolbar::Toolbar,
     find: find::FindState,
     workflow: workflow::Workflow,
     quick: quick_open::QuickOpen,
+    /// The command palette (issue #289).
+    palette: palette::Palette,
     tab: Tab,
     /// Recent files of the session and the sidebar's collapsed sections.
     side: crate::sidebar::SideState,
@@ -689,10 +695,12 @@ impl MarkiseApp {
             source_input_ms: Vec::new(),
             sidebar_visible: true,
             tags_view: Default::default(),
+            backlinks_view: Default::default(),
             toolbar: Default::default(),
             find: Default::default(),
             workflow: Default::default(),
             quick: Default::default(),
+            palette: Default::default(),
             tab: Tab::Outline,
             side: Default::default(),
             tree: None,
@@ -2007,6 +2015,11 @@ impl MarkiseApp {
                     if !self.is_dirty() {
                         self.forget_backup();
                     }
+                    // the folder index reads the saved note again (tags, backlinks), also when
+                    // the watcher is off or slow
+                    if let Some(p) = self.document_path().map(Path::to_path_buf) {
+                        self.vault_changed(&p);
+                    }
                     self.finish_then(s.then);
                 }
                 Err(SaveError::Conflict { found }) => {
@@ -2643,6 +2656,7 @@ impl MarkiseApp {
         self.attach_pre_input(ctx);
         self.image_edit_frame(ctx);
         self.quick_window(ctx);
+        self.palette_window(ctx);
         self.block_library_window(ctx);
         self.shortcuts_window(ctx);
         self.central(ui);
@@ -3233,6 +3247,12 @@ impl MarkiseApp {
                             self.tree_action(ui.ctx(), TreeAction::EndRename(EditEnd::CommitOrCancel));
                         }
                         self.tags_panel(ui, &look);
+                    }
+                    Tab::Backlinks => {
+                        if self.files.rename.is_some() {
+                            self.tree_action(ui.ctx(), TreeAction::EndRename(EditEnd::CommitOrCancel));
+                        }
+                        self.backlinks_panel(ui, &look);
                     }
                     Tab::Outline => {
                         // switched away from the Files tab while a name was being edited:

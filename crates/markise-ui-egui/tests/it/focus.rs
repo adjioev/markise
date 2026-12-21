@@ -266,3 +266,29 @@ fn document_text(h: &H) -> String {
         .document_range()
         .text()
 }
+
+/// The focus mode commands are in the command palette (it lists the menu registry), with the
+/// focus chord and no clash with the palette's own.
+#[test]
+fn the_palette_lists_the_focus_commands() {
+    let h = open("palette", "# Title\n");
+    let commands = markise_ui_egui::palette::commands(&h.state().menu_model());
+    let find = |id: &'static str| {
+        commands
+            .iter()
+            .find(|c| c.action == MenuAction::Command(id))
+            .unwrap_or_else(|| panic!("{id} listed"))
+    };
+    for id in ["view.focusMode", "view.typewriter", "view.dimOthers"] {
+        assert!(find(id).path.starts_with("View"), "{id} under View");
+    }
+    let focus = find("view.focusMode").shortcut.clone().expect("a shortcut");
+    assert!(focus.contains('J'), "{focus}");
+    // (the palette does not list itself: its chord comes from the registry)
+    use markise_ui_egui::menu::{Platform, app_command, descriptor_chord};
+    for platform in [Platform::Mac, Platform::Other] {
+        let chord = |id| descriptor_chord(app_command(id).unwrap(), platform);
+        assert_ne!(chord("view.focusMode"), chord("view.commandPalette"), "{platform:?}");
+        assert!(chord("view.focusMode").is_some());
+    }
+}

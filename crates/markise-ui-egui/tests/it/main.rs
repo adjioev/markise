@@ -4,6 +4,7 @@
 //! links its own executable.
 
 mod accessibility;
+mod backlinks;
 mod block_form;
 mod block_gaps;
 mod block_ids;
@@ -12,6 +13,7 @@ mod block_packages;
 mod block_views;
 mod callouts;
 mod code_tools;
+mod command_palette;
 mod common;
 mod common_html;
 mod diagrams;

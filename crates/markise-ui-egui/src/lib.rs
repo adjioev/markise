@@ -18,6 +18,7 @@ pub mod images;
 pub mod menu;
 pub mod menu_sync;
 pub mod package_ui;
+pub mod palette;
 pub mod prefs;
 pub mod section_panel;
 pub mod shortcuts;
