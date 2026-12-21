@@ -296,9 +296,9 @@ impl Document {
 
     /// The full view (lines included, O(lines)) of the leaf owning `at`, or of the leaf on the
     /// `bias` side of a gap: for planners that work on the leaf's lines.
-    pub(crate) fn owner_leaf_view(&self, at: usize, bias: markise_doc::Affinity) -> Option<LeafView> {
+    pub(crate) fn owner_leaf_view(&self, at: usize, bias: markise_doc::Affinity) -> Option<Arc<LeafView>> {
         let o = self.owner_biased_from_tree(at, bias)?;
-        self.leaf(o.leaf.span.start).map(Arc::unwrap_or_clone)
+        self.leaf(o.leaf.span.start)
     }
 
     /// `markise_doc::FormatDoc::containers_at` from the tree.

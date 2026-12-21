@@ -153,7 +153,7 @@ pub fn all_marks(doc: &dyn FormatDoc) -> Vec<ReviewMark> {
         if at < done_to {
             continue;
         }
-        let Some(leaf) = doc.leaf(at) else { continue };
+        let Some(leaf) = doc.leaf_shared(at) else { continue };
         done_to = leaf.span.end.max(at + 1);
         if inline_leaf(&leaf.kind) {
             leaf_marks(doc, &leaf, &mut out);
@@ -178,7 +178,7 @@ pub fn first_mark_from(doc: &dyn FormatDoc, from: usize, want: impl Fn(&ReviewMa
         if at < done_to {
             continue;
         }
-        let Some(leaf) = doc.leaf(at) else { continue };
+        let Some(leaf) = doc.leaf_shared(at) else { continue };
         done_to = leaf.span.end.max(at + 1);
         if !inline_leaf(&leaf.kind) {
             continue;
@@ -195,7 +195,7 @@ pub fn first_mark_from(doc: &dyn FormatDoc, from: usize, want: impl Fn(&ReviewMa
 /// The marks of the leaf at `at` (none when it holds no opener).
 pub fn marks_near(doc: &dyn FormatDoc, at: usize) -> Vec<ReviewMark> {
     let mut out = Vec::new();
-    let Some(leaf) = doc.leaf(at) else { return out };
+    let Some(leaf) = doc.leaf_shared(at) else { return out };
     if !inline_leaf(&leaf.kind) {
         return out;
     }

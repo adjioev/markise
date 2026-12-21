@@ -106,9 +106,16 @@ pub enum Gap {
     Normal,
 }
 
-/// Segment sizes (ADR 0002), shared with the formats' inline scoping (issue #302).
-pub use markise_doc::segment::{MAX_UNIT_BYTES, SEG_BYTES, SEG_MIN_BYTES, SEG_MIN_UNITS, SEG_UNITS};
-use markise_doc::segment::{group_units, is_segmented, split_units};
+/// Units (lines / rows / TOC entries) per segment of a large block.
+pub const SEG_UNITS: usize = 64;
+/// Bytes per segment (soft cap: a segment ends after the unit that crosses it).
+pub const SEG_BYTES: usize = 16 * 1024;
+/// Lines longer than this are split into pieces (each piece renders on its own row; cut
+/// positions: [`pieces`], ADR 0005 §4.2).
+pub const MAX_UNIT_BYTES: usize = 4 * 1024;
+/// Blocks with more units or bytes than this are split into segments.
+pub const SEG_MIN_UNITS: usize = 2 * SEG_UNITS;
+pub const SEG_MIN_BYTES: usize = 2 * SEG_BYTES;
 
 /// Part of a large block. Large code/math/HTML blocks, paragraphs, tables and `[toc]`s are
 /// split into several items so that layout, caching and painting stay bounded per item
@@ -1249,7 +1256,7 @@ impl DocModel {
         // and the block stays segmented
         let units: usize = (a..b).map(|i| self.items[i].est_lines as usize).sum();
         let total = (a..b).map(|i| self.items[i].est_chars as usize).sum::<usize>() as isize + delta;
-        if !is_segmented(units, total as usize) {
+        if units <= SEG_MIN_UNITS && total as usize <= SEG_MIN_BYTES {
             return None;
         }
         let text = doc.text();
@@ -1933,7 +1940,7 @@ impl Flattener<'_> {
                     ItemKind::Diagram { lang } => Some(lang.clone()),
                     _ => None,
                 };
-                if !is_segmented(units.len(), bytes) {
+                if units.len() <= SEG_MIN_UNITS && bytes <= SEG_MIN_BYTES {
                     let code = lang.map(|lang| code_ref(self.text, &lang, lines));
                     self.push(kind, span, None);
                     self.items.last_mut().expect("pushed").code = code.map(Box::new);
@@ -2152,6 +2159,16 @@ fn item_kind(k: &LeafKind) -> ItemKind {
     }
 }
 
+/// Content lines of a leaf, with over-long lines split into pieces of at most
+/// [`MAX_UNIT_BYTES`] (at char boundaries, preferring a space).
+fn split_units(text: &str, lines: &[Span]) -> Vec<Span> {
+    let mut out = Vec::with_capacity(lines.len());
+    for l in lines {
+        pieces::line_pieces(text, *l, &mut out);
+    }
+    out
+}
+
 /// The stored base direction of segmented items (`None`: no line segments).
 fn segments_rtl(items: &[Item]) -> Option<bool> {
     match items.first()?.segment.as_ref()? {
@@ -2252,6 +2269,25 @@ pub fn cap_cell(s: &str) -> (&str, bool) {
         cut -= 1;
     }
     (&s[..cut], true)
+}
+
+/// Groups consecutive units into segments of at most [`SEG_UNITS`] units / ~[`SEG_BYTES`].
+fn group_units<T>(units: &[T], len: impl Fn(&T) -> usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0;
+    for (i, u) in units.iter().enumerate() {
+        bytes += len(u);
+        if i + 1 - start >= SEG_UNITS || bytes >= SEG_BYTES {
+            out.push(start..i + 1);
+            start = i + 1;
+            bytes = 0;
+        }
+    }
+    if start < units.len() {
+        out.push(start..units.len());
+    }
+    out
 }
 
 fn may_have_math(s: &str) -> bool {

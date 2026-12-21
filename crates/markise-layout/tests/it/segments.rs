@@ -138,37 +138,3 @@ fn item_record_stays_small() {
         std::mem::size_of::<ItemKind>()
     );
 }
-
-/// Issue #302: a format scopes inline parsing of a position in a segmented paragraph to the
-/// segment the layout draws it in (`markise_doc::segment::segment_window`), over-long lines
-/// cut into the same pieces.
-#[test]
-fn the_inline_scope_of_a_position_is_its_layout_segment() {
-    let long = "word ".repeat(3_000);
-    let mut src = String::new();
-    for i in 0..600 {
-        if i % 97 == 50 {
-            src.push_str(&long);
-            src.push('\n');
-        } else {
-            src.push_str("the quick brown fox jumps over the lazy dog\n");
-        }
-    }
-    let m = model(&src);
-    let text = m.doc.text();
-    let leaf = m.doc.leaf(0).unwrap();
-    let mut seen = 0;
-    for j in 0..m.items.len() {
-        if !matches!(m.items[j].segment, Some(Segment::Lines { .. })) {
-            continue;
-        }
-        seen += 1;
-        let pieces = m.item_lines(&*m.doc, j);
-        let (first, last) = (pieces[0], *pieces.last().unwrap());
-        for at in [first.start + 1, last.end - 1] {
-            let window = markise_doc::segment::segment_window(text, &leaf.lines, at, at);
-            assert_eq!(window.as_ref(), Some(&pieces), "segment item {j} at {at}");
-        }
-    }
-    assert!(seen > 10, "{seen} segments");
-}

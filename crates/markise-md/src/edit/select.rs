@@ -31,11 +31,19 @@ fn text_leaf(l: &LeafView) -> bool {
     matches!(l.kind, LeafKind::Paragraph | LeafKind::Heading { .. })
 }
 
+/// The content line of `leaf` holding `at` when it is longer than
+/// [`EXACT_QUERY_LIMIT`](super::inline_fmt::EXACT_QUERY_LIMIT).
+fn huge_line(leaf: &LeafView, at: usize) -> Option<markise_doc::Span> {
+    let line = *leaf.lines.iter().find(|l| l.start <= at && at <= l.end)?;
+    (line.len() > super::inline_fmt::EXACT_QUERY_LIMIT).then_some(line)
+}
+
 impl Document {
     /// The word range at `at` inside the block's content line, if any.
     fn word_at(&self, leaf: &LeafView, at: usize) -> Option<(usize, usize)> {
         let line = leaf.lines.iter().find(|l| l.start <= at && at <= l.end)?;
         let s = &self.text()[line.start..line.end];
+        crate::work::words_segmented(s.len());
         let rel = at - line.start;
         let mut best = None;
         for (i, w) in s.split_word_bound_indices() {
@@ -60,10 +68,8 @@ impl Document {
         best
     }
 
-    /// Styled spans (content, then whole) around `a..b` (the inline scope, issue #302).
-    fn scope_ranges(&self, leaf: &LeafView, a: usize, b: usize) -> Vec<(usize, usize)> {
-        let scope = self.inline_scope(&leaf.kind, &leaf.lines, a, b);
-        let rich = self.inline(InlineSource::Lines(&scope), 0);
+    fn scope_ranges(&self, leaf: &LeafView) -> Vec<(usize, usize)> {
+        let rich = self.inline(InlineSource::Lines(&leaf.lines), 0);
         let mut out = Vec::new();
         fn walk(ns: &[InlineNode], out: &mut Vec<(usize, usize)>) {
             for n in ns {
@@ -91,6 +97,13 @@ impl Document {
                 }
                 if !sel.is_caret() {
                     return Some((r.start, r.end)); // C8: repeat is a no-op
+                }
+                if req.probe
+                    && let Some(line) = huge_line(&leaf, sel.focus.offset)
+                {
+                    // enablement: no word segmentation of a huge line (issue #302); running the
+                    // command segments it and may find no word
+                    return Some((line.start, line.end));
                 }
                 self.word_at(&leaf, sel.focus.offset)
             }
@@ -122,7 +135,7 @@ impl Document {
                 // enablement: a styled span qualifies only inside the block, which then
                 // qualifies as well — no inline parse needed (issue #302)
                 let mut cands: Vec<(usize, usize)> = if text_leaf(&leaf) && !req.probe {
-                    self.scope_ranges(&leaf, r.start, r.end)
+                    self.scope_ranges(&leaf)
                 } else {
                     Vec::new()
                 };

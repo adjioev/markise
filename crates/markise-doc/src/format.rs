@@ -234,6 +234,11 @@ pub trait FormatDoc: EditBehavior + Send + Sync {
     fn set_hints(&mut self, hints: &HintSet) -> EditSummary;
     /// The leaf block containing (or nearest before) byte offset `at`.
     fn leaf(&self, at: usize) -> Option<LeafView>;
+    /// [`FormatDoc::leaf`], shared: a format that keeps the caret's view answers repeated
+    /// questions without copying its lines (issue #302). Default: a fresh `leaf`.
+    fn leaf_shared(&self, at: usize) -> Option<std::sync::Arc<LeafView>> {
+        self.leaf(at).map(std::sync::Arc::new)
+    }
     /// [`FormatDoc::leaf`] in outline: no line copied where the format can. Default: from `leaf`.
     fn leaf_outline(&self, at: usize) -> Option<LeafOutline> {
         self.leaf(at).as_ref().map(LeafOutline::of)

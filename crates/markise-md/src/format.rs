@@ -432,7 +432,13 @@ impl FormatDoc for Document {
         summary(r, changed, 0)
     }
     fn leaf(&self, at: usize) -> Option<LeafView> {
-        Document::leaf(self, at).map(Arc::unwrap_or_clone)
+        // an owned copy for other crates; the planners share the memo's view (issue #302)
+        let view = Document::leaf(self, at)?;
+        crate::work::leaf_copied(view.lines.len());
+        Some(Arc::unwrap_or_clone(view))
+    }
+    fn leaf_shared(&self, at: usize) -> Option<Arc<LeafView>> {
+        Document::leaf(self, at)
     }
     fn leaf_outline(&self, at: usize) -> Option<markise_doc::LeafOutline> {
         self.leaf_outline_at(at)
@@ -1885,8 +1891,7 @@ impl Document {
                 a -= 1;
             }
         }
-        let scope = self.inline_scope(&leaf.kind, &leaf.lines, a, z);
-        let rich = self.inline(InlineSource::Lines(&scope), 0);
+        let rich = self.inline(InlineSource::Lines(&leaf.lines), 0);
         // inline spans the split crosses, outermost first
         let mut spans: Vec<&InlineNode> = Vec::new();
         fn crossing<'r>(nodes: &'r [InlineNode], a: u32, z: u32, out: &mut Vec<&'r InlineNode>) {

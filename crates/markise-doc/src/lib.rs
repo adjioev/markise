@@ -11,7 +11,6 @@
 //! - [`source`]: source-mode token classes ([`SourceTok`]);
 //! - [`chunked`]: [`chunked::RelChunks`], relative-offset storage (gate G1);
 //! - [`resource`]: resource path resolution;
-//! - [`segment`]: segments of large blocks and the inline scope of a huge paragraph;
 //! - [`review`]: review marks (comments and suggestions, ADR 0012) through the inline views;
 //! - [`command`]: pure-data [`CommandDescriptor`]s with [`PlannerId`]s;
 //! - [`plan`]: [`Plan`], [`PlanRequest`], [`TypingPlan`];
@@ -28,7 +27,6 @@ pub mod plan;
 pub mod pos;
 pub mod resource;
 pub mod review;
-pub mod segment;
 pub mod source;
 pub mod text;
 pub mod view;
