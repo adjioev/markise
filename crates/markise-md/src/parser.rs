@@ -775,10 +775,13 @@ impl<'a> Parser<'a> {
                             c.col += width;
                             c.advance_cols(b, spaces);
                         }
+                        container = top;
                         if let Some((_, box_span)) = task {
                             c.advance_to(b, box_span.end);
+                            if self.opts.literal_task_text {
+                                break; // GFM: the rest of the line is the item's paragraph
+                            }
                         }
-                        container = top;
                         continue;
                     }
                 }
@@ -1490,7 +1493,11 @@ pub(crate) fn prepare_nested(text: &str, opts: &ParseOptions, plan: &NestedPlan<
                             if c.col < target {
                                 c.advance_cols(p.b, target - c.col);
                             }
-                            // a task box is consumed as the full parse does (MD-INC-1)
+                            // a task box is consumed as the full parse does (MD-INC-1); with
+                            // literal task text the full parse decides the rest of that line
+                            if task.is_some() && opts.literal_task_text {
+                                return None;
+                            }
                             if let Some((_, bs)) = task
                                 && bs.end > c.pos
                             {

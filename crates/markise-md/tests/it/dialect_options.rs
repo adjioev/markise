@@ -80,12 +80,14 @@ fn gfm_preset() {
     let g = ParseOptions::gfm();
     assert!(g.tables && g.task_lists && g.strikethrough && g.auto_links);
     assert!(g.ordered_task_lists && g.single_tilde_strikethrough && !g.table_pipes_in_code);
+    assert!(g.literal_task_text);
     let rest = ParseOptions {
         tables: false,
         task_lists: false,
         ordered_task_lists: false,
         strikethrough: false,
         single_tilde_strikethrough: false,
+        literal_task_text: false,
         auto_links: false,
         ..g
     };
@@ -217,4 +219,23 @@ fn enter_rules_follow_the_switches() {
         ..ParseOptions::default()
     };
     assert_eq!(enter(":::box", dir_off), ":::box");
+}
+
+/// GFM: after a task box the rest of the line is paragraph text (`1. [x] # hello` is not a
+/// heading); Markise's dialect reads block syntax there, and keeps doing so.
+#[test]
+fn task_text_is_literal_in_gfm_only() {
+    let md = "- [x] # hello\n- [ ] > q\n";
+    let gfm = "ul\n  li[x]\n    para \"# hello\"\n  li[ ]\n    para \"> q\"\n";
+    assert_eq!(tree(md, ParseOptions::gfm()), gfm);
+    assert_eq!(
+        tree("1. [x] # h\n", ParseOptions::gfm()),
+        "ol\n  li[x]\n    para \"# h\"\n"
+    );
+    let markise = tree(md, ParseOptions::default());
+    assert!(markise.starts_with("ul\n  li[x]\n    h1 \"hello\"\n"), "{markise}");
+    // an edit inside such an item re-parses to what a full parse gives
+    let mut d = Document::parse(md, ParseOptions::gfm());
+    d.edit(9..9, "x");
+    assert_eq!(d.blocks(), Document::parse(d.text(), ParseOptions::gfm()).blocks());
 }

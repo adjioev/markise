@@ -311,6 +311,17 @@ pub fn parse_inlines_bounded(s: &str, opts: &ParseOptions, ctx: &InlineContext, 
     parse_inlines_with(s, opts, ctx, Some(&budget))
 }
 
+/// [`parse_inlines_bounded`] with a budget shared by several calls: what one call copies is
+/// gone for the next, so a whole document can be held to one budget.
+pub fn parse_inlines_shared_budget(
+    s: &str,
+    opts: &ParseOptions,
+    ctx: &InlineContext,
+    budget: &std::cell::Cell<usize>,
+) -> Vec<Inline> {
+    parse_inlines_with(s, opts, ctx, Some(budget))
+}
+
 fn parse_inlines_with(
     s: &str,
     opts: &ParseOptions,

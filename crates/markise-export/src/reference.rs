@@ -13,10 +13,11 @@
 //! non-image `data:` URL becomes an empty attribute. Trusted output keeps both, as
 //! `cmark --unsafe` does.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 
 use markise_md::inline::{
-    Inline, InlineContext, InlineKind, decode_entity, decode_refs, parse_inlines_bounded, unescape,
+    Inline, InlineContext, InlineKind, decode_entity, decode_refs, parse_inlines_shared_budget, unescape,
 };
 use markise_md::{Align, Block, BlockKind, Document};
 
@@ -47,10 +48,11 @@ const RAW_HTML_OMITTED: &str = "<!-- raw HTML omitted -->";
 /// `data:image/pngfoo,…`, which this does not.
 const SAFE_DATA_TYPES: [&str; 4] = ["image/png", "image/gif", "image/jpeg", "image/webp"];
 
-/// Bytes of reference definitions one paragraph, heading or cell may copy into its links
-/// (each reference link copies its definition's destination and title). References past it
-/// are written as text, so a long definition used thousands of times cannot exhaust memory.
-pub const REF_COPY_BUDGET: usize = 16 << 20;
+/// Bytes of reference definitions a whole document may copy into its links (each reference
+/// link copies its definition's destination and title), at least; a document larger than this
+/// may copy its own size. References past the budget are written as text, so a long
+/// definition used thousands of times cannot exhaust memory.
+pub const REF_COPY_BUDGET: usize = 64 << 20;
 
 /// Why [`render_reference_limited`] wrote nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +69,9 @@ pub fn render_reference(doc: &Document, opts: &ReferenceOptions) -> String {
     render_reference_up_to(doc, opts, None).unwrap_or_default()
 }
 
-/// [`render_reference`], unless the output passes `limit` bytes: rendering stops at the first
-/// top-level block past it, so memory stays near `limit` plus that block.
+/// [`render_reference`], unless the output passes `limit` bytes: rendering stops as soon as
+/// it does (checked after every block and inline node, at any depth), so memory stays near
+/// `limit` plus one node's output.
 pub fn render_reference_limited(
     doc: &Document,
     opts: &ReferenceOptions,
@@ -91,15 +94,22 @@ fn render_reference_up_to(
         },
         opts: *opts,
         out: String::with_capacity(doc.text().len() * 5 / 4),
+        ref_budget: Cell::new(REF_COPY_BUDGET.max(doc.text().len())),
+        limit: limit.unwrap_or(u64::MAX),
+        over: Cell::new(false),
     };
     let tree = doc.export_tree();
     let blocks = tree.as_deref().unwrap_or_else(|| doc.blocks());
     for b in blocks {
         r.block(b, false);
-        let written = r.out.len() as u64;
-        if limit.is_some_and(|l| written > l) {
-            return Err(ReferenceTooLarge { at_least: written });
+        if r.over.get() {
+            break;
         }
+    }
+    if r.over.get() {
+        return Err(ReferenceTooLarge {
+            at_least: r.out.len() as u64,
+        });
     }
     Ok(r.out)
 }
@@ -110,9 +120,24 @@ struct Renderer<'a> {
     inline_ctx: InlineContext,
     opts: ReferenceOptions,
     out: String,
+    /// Reference-definition bytes the rest of the document may still copy.
+    ref_budget: Cell<usize>,
+    /// Output size limit (`u64::MAX`: none).
+    limit: u64,
+    /// The output passed `limit`: nothing more is written.
+    over: Cell<bool>,
 }
 
 impl Renderer<'_> {
+    /// `true` once `out` (the whole output so far) is past the limit; from then on every
+    /// writer stops.
+    fn past_limit(&self, out: &str) -> bool {
+        if out.len() as u64 > self.limit {
+            self.over.set(true);
+        }
+        self.over.get()
+    }
+
     /// A line break unless the output is empty or already ends with one (the reference's `cr`).
     fn cr(&mut self) {
         if !self.out.is_empty() && !self.out.ends_with('\n') {
@@ -126,6 +151,9 @@ impl Renderer<'_> {
 
     /// `tight`: the block is a direct child of an item of a tight list.
     fn block(&mut self, b: &Block, tight: bool) {
+        if self.past_limit(&self.out) {
+            return;
+        }
         match &b.kind {
             BlockKind::Paragraph => self.paragraph(b, tight),
             BlockKind::Heading { level, .. } => {
@@ -285,7 +313,8 @@ impl Renderer<'_> {
     }
 
     fn inline_content(&mut self, content: &str) {
-        let nodes = parse_inlines_bounded(content, self.doc.options(), &self.inline_ctx, REF_COPY_BUDGET);
+        let opts = self.doc.options();
+        let nodes = parse_inlines_shared_budget(content, opts, &self.inline_ctx, &self.ref_budget);
         let mut out = std::mem::take(&mut self.out);
         self.inlines(content, &nodes, &mut out);
         self.out = out;
@@ -293,6 +322,9 @@ impl Renderer<'_> {
 
     fn inlines(&self, s: &str, nodes: &[Inline], out: &mut String) {
         for n in nodes {
+            if self.past_limit(out) {
+                return;
+            }
             self.inline(s, n, out);
         }
     }
@@ -553,19 +585,19 @@ mod tests {
         assert_eq!(got, want);
     }
 
-    /// A long definition used by many references copies at most [`REF_COPY_BUDGET`] bytes
-    /// per paragraph; the references past it are text.
+    /// A long definition used by many references copies at most [`REF_COPY_BUDGET`] bytes;
+    /// the references past it are text.
     #[test]
     fn reference_copies_are_bounded() {
         let url = "u".repeat(1 << 20);
-        let refs = "[a] ".repeat(64);
+        let refs = "[a] ".repeat(100);
         let md = format!("{refs}\n\n[a]: {url}\n");
         let got = cm(&md, true);
         assert!(got.len() < 2 * REF_COPY_BUDGET, "{} bytes", got.len());
         assert!(got.contains("<a href=\"uuu") && got.contains("[a]"));
     }
 
-    /// The limited render stops after the first top-level block past the limit.
+    /// The limited render stops as soon as the output passes the limit.
     #[test]
     fn limited_render_stops_past_the_limit() {
         let doc = Document::parse("one\n\ntwo\n\nthree\n", ParseOptions::commonmark());
@@ -574,6 +606,36 @@ mod tests {
         assert_eq!(render_reference_limited(&doc, &opts, full.len() as u64), Ok(full));
         let err = render_reference_limited(&doc, &opts, 5).unwrap_err();
         assert_eq!(err.at_least, "<p>one</p>\n".len() as u64);
+    }
+
+    /// The limit holds inside one top-level block: a list whose items expand a long
+    /// definition stops being written as soon as the output passes it.
+    #[test]
+    fn limit_is_checked_inside_nested_blocks() {
+        let url = "u".repeat(1 << 16);
+        let items = "- [a] [a] [a] [a]\n".repeat(200);
+        let md = format!("{items}\n[a]: {url}\n");
+        let doc = Document::parse(md.as_str(), ParseOptions::commonmark());
+        let limit = 1 << 20;
+        let err = render_reference_limited(&doc, &ReferenceOptions::default(), limit).unwrap_err();
+        // stopped within one inline node of the limit, not after the whole list (~50 MB)
+        assert!(
+            err.at_least > limit && err.at_least < limit + (1 << 18),
+            "{}",
+            err.at_least
+        );
+    }
+
+    /// The reference-copy budget is shared by the whole document, not reset per paragraph.
+    #[test]
+    fn reference_budget_is_per_document() {
+        let url = "u".repeat(1 << 20);
+        let paragraphs = "[a] [a] [a] [a]\n\n".repeat(40);
+        let md = format!("{paragraphs}[a]: {url}\n");
+        let got = cm(&md, true);
+        // 160 references of 1 MiB would be about 320 MB; the budget keeps it near 2 x 64 MiB
+        assert!(got.len() < 3 * REF_COPY_BUDGET, "{} bytes", got.len());
+        assert!(got.ends_with("[a] [a] [a] [a]</p>\n"), "the last references are text");
     }
 
     #[test]

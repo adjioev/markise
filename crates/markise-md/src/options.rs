@@ -81,6 +81,9 @@ pub struct ParseOptions {
     /// `~x~` is strikethrough as well as `~~x~~`, as in GFM. Default off. Only while
     /// [`ParseOptions::subscript`] is off: with it on, a single `~` stays subscript.
     pub single_tilde_strikethrough: bool,
+    /// The rest of a task item's first line, after the box, is paragraph text, as in GFM
+    /// (`- [x] # a` is the text `# a`). Default off: Markise reads block syntax there.
+    pub literal_task_text: bool,
 }
 
 impl Default for ParseOptions {
@@ -117,6 +120,7 @@ impl Default for ParseOptions {
             table_pipes_in_code: true,
             ordered_task_lists: false,
             single_tilde_strikethrough: false,
+            literal_task_text: false,
         }
     }
 }
@@ -158,12 +162,14 @@ impl ParseOptions {
             table_pipes_in_code: false,
             ordered_task_lists: false,
             single_tilde_strikethrough: false,
+            literal_task_text: false,
         }
     }
 
     /// GitHub Flavored Markdown: [`ParseOptions::commonmark`] plus tables, task lists (also in
     /// ordered lists), strikethrough (also with single tildes) and bare-URL autolinks
-    /// (`markise-cli html --gfm`). Pipes in code spans end table cells, as in GFM.
+    /// (`markise-cli html --gfm`). Pipes in code spans end table cells, and the text after a
+    /// task box is paragraph text, as in GFM.
     pub fn gfm() -> Self {
         ParseOptions {
             tables: true,
@@ -171,6 +177,7 @@ impl ParseOptions {
             ordered_task_lists: true,
             strikethrough: true,
             single_tilde_strikethrough: true,
+            literal_task_text: true,
             auto_links: true,
             ..ParseOptions::commonmark()
         }
