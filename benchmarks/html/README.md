@@ -8,31 +8,40 @@ HTML is byte-identical to cmark's. No file, script or document of that project i
 
 ## Summary
 
-- **Markise's HTML is never byte-identical to cmark's (0 of 11 documents), so Markise has no
-  counted wins.** This is by design, not a parser bug found here: `markise-cli html` writes a
-  complete page (`<!doctype html>`, an inline stylesheet, a wrapper `<div>`), gives headings
-  `id`s and always parses Markise's dialect, so GFM tables, task lists, autolinks, `$math$`,
-  `~sub~`, `^sup^`, `==highlight==`, emoji, wikilinks, CriticMarkup and `#tags` are on. The
-  difference starts at the very beginning of the file. The timing columns below are marked † for this reason.
-- **Small and medium real documents (3 KB to 300 KB): Markise takes about 1.7–2.0× cmark's
-  time per process.** Most of that is process startup: on the 3 KB Rust README, parse + render
-  takes 0.06 ms in-process, while one `markise-cli` process takes 5.4 ms (cmark: 2.9 ms). The
-  Markise binary is 12 MB and links the whole export stack.
-- **Large real documents: Rust RELEASES (958 KB) takes 28 ms vs 18 ms for cmark.** In-process,
-  parse + render is 21 ms, so here the parser and renderer themselves are slower than cmark's
-  complete process, and about 2× slower than MD4C and pulldown-cmark.
-- **The generated `markise-corpus` documents are much slower (45 ms / 317 ms / 3.2 s vs
-  6 / 27 / 253 ms for cmark).** These documents contain math, and Markise typesets every math
-  block to inline SVG; the CLI has no flag to turn that off. On the 1 MiB file 89% of the
-  30 MB of HTML is SVG. This is a different amount of work, not a like-for-like comparison.
-- **Default settings (`markise-cli html` without flags) add syntax highlighting and diagrams.**
-  Documents with fenced code pay a one-time highlighter setup of roughly 25–55 ms per process
-  (pandas README: 29.8 ms per process vs 0.19 ms in-process).
+- **With `markise-cli html --commonmark`, Markise's HTML is byte-identical to cmark's on 4 of
+  the 11 documents** (the CommonMark spec, the Rust and pandas READMEs, the React CHANGELOG;
+  before this mode: 0 of 11). The mode turns every Markise and GFM extension off and writes an
+  HTML fragment in cmark's conventions (no page, stylesheet, classes, heading ids or
+  highlighting). Of the 652 examples of the CommonMark 0.31.2 spec, 622 come out identical to
+  `cmark --unsafe`.
+- **Every remaining difference is a parser dialect decision of Markise, not the renderer**, and
+  all of them are documented deviations from CommonMark: a lone tag such as `<summary>`,
+  `<Listing>` or `<br>` on its own line does not start an HTML block (decision C27: Rust book,
+  Node.js README, Awesome list), a line indented four spaces interrupts a paragraph (R6.1:
+  Rust RELEASES, also in the generated corpus), and only a smaller set of characters can be
+  backslash-escaped (C33: `\,` in the generated corpus's TeX). The 30 spec examples that differ
+  are the same decisions, plus two blank lines ending a list (C24) and three examples of a tab
+  partly used as indentation inside code (spans cannot hold the expanded columns, ADR 0001).
+- **Still no counted wins.** On the 4 identical documents cmark is faster on every one: 5.5 vs
+  7.8 ms on the spec, 6.8 vs 9.3 ms on the React CHANGELOG, 3.0 vs 5.4–5.6 ms on the two small
+  READMEs; cmark-gfm also wins all 4, pulldown-cmark the one it matches (pandas, 3.2 vs 5.6 ms).
+- **Most of Markise's time on these files is process startup.** In-process, `--commonmark`
+  parse + render takes 1.9 ms on the 206 KB spec and 0.04 ms on the 3 KB Rust README, while one
+  `markise-cli` process takes 7.8 ms and 5.4 ms (cmark: 5.5 and 3.0 ms). The Markise binary is
+  12 MB and links the whole export stack; starting it costs about 5 ms here vs about 3 ms for
+  cmark.
+- **Large input, outputs not identical (so not counted):** per process the CommonMark mode is
+  slower than cmark on Rust RELEASES (958 KB: 22.5 vs 18.7 ms) and faster on the 1 MiB and
+  10 MiB generated documents (25.1 vs 26.8 ms, 204 vs 263 ms; load rose to 13.5 during the
+  10 MiB run). MD4C and pulldown-cmark are about twice as fast as Markise on all three.
+- **Default settings (`markise-cli html` without flags) are unchanged**: a styled page in
+  Markise's dialect with math typeset to SVG and syntax highlighting, 4.9 s on the 10 MiB
+  corpus file (most of whose output is SVG) and 30–65 ms on documents with fenced code because of
+  the highlighter's one-time setup. That is a different amount of work, not a like-for-like
+  comparison.
 - **Why the design costs this:** Markise is an editor engine. Its parser builds a lossless,
-  position-tracking document model for incremental editing and round-trip serialization, and
-  the exporter produces a styled, self-contained page. A streaming CommonMark-to-HTML converter
-  does strictly less. Byte-identical CommonMark output would need a dedicated fragment mode
-  with the dialect switched off, which the CLI does not offer today.
+  position-tracking document model for incremental editing and round-trip serialization; a
+  streaming CommonMark-to-HTML converter does strictly less.
 
 ## Running it
 
@@ -78,7 +87,7 @@ for every document, for inspecting differences).
 | Table | Program | Command |
 | --- | --- | --- |
 | CommonMark | cmark (reference) | `cmark --unsafe FILE` |
-| CommonMark | Markise | `markise-cli html --trusted --no-highlight --no-diagrams FILE` |
+| CommonMark | Markise | `markise-cli html --commonmark --trusted FILE` |
 | CommonMark | cmark-gfm | `cmark-gfm --unsafe FILE` |
 | CommonMark | MD4C | `md2html FILE` |
 | CommonMark | pulldown-cmark | `pulldown-cmark FILE` |
@@ -87,10 +96,9 @@ for every document, for inspecting differences).
 | Extensions | MD4C (--github) | `md2html --github FILE` |
 | Extensions | pulldown-cmark (-TSLF) | `pulldown-cmark -T -S -L -F FILE` |
 
-`markise-cli html` has no dialect flags: its parser always runs with Markise's extensions on.
-For the CommonMark table the closest settings are used: `--trusted` keeps raw HTML (as
-`--unsafe` does), `--no-highlight` and `--no-diagrams` skip the two optional render steps.
-Math typesetting cannot be switched off. The "Extensions" table shows each program with its own
+`--commonmark` parses plain CommonMark (every Markise and GFM extension off) and writes the
+HTML as cmark does; `--trusted` keeps raw HTML as `--unsafe` does (without it, raw HTML is
+omitted as cmark does by default). The "Extensions" table shows each program with its own
 extensions; the dialects differ, so its outputs are not compared and it has no wins.
 
 ## Environment
@@ -99,10 +107,10 @@ extensions; the dialects differ, so its outputs are not compared and it has no w
 machine:   Apple M1 Max, 10 cores, 64 GiB
 os:        macOS 26.6.2 (Darwin 25.6.0 arm64)
 rustc:     rustc 1.99.1 (58cf8f9c3 2026-10-13)
-commit:    de69ea1a2cf0cd7e135dc653a847722f372d93bf (markise-cli 0.1.0-beta.2, release profile)
+commit:    bced8090fc79335e27415d8cab73b2cd945d6f11 (markise-cli 0.1.0-beta.2, release profile)
 runs:      21 timed processes per program and document
 programs:  cmark 0.31.2, cmark-gfm 0.29.0.gfm.14, md2html (MD4C) 0.5.2, pulldown-cmark 0.13.6
-date:      2026-12-22; 1-minute load average 6.7–9.2 during the runs (see the Load column)
+date:      2026-12-22; 1-minute load average 6.6–13.5 during the runs (see the Load column)
 ```
 
 Process startup on macOS is several milliseconds for every program here, so absolute numbers
@@ -130,36 +138,36 @@ for small files are higher than on Linux; the ratios are what to compare.
 
 | Document | Bytes | cmark | Markise | cmark-gfm | MD4C | pulldown-cmark | Load |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| CommonMark spec 0.31.2 | 206,234 | **5.432** / 5.948 | 9.220† / 9.886 | 5.501 / 5.929 | 4.531† / 6.543 | 4.273† / 4.820 | 7.1→7.1 |
-| Rust README | 3,304 | **2.856** / 3.092 | 5.388† / 5.832 | 3.464 / 3.902 | 3.251† / 3.840 | 3.212† / 3.575 | 7.1→7.1 |
-| Rust RELEASES | 958,428 | 18.431 / 18.678 | 28.122† / 28.502 | **16.508** / 16.678 | 11.345† / 12.208 | 10.833† / 11.678 | 7.1→7.2 |
-| Rust book, ch. 8.2 | 17,635 | **3.050** / 3.201 | 6.122† / 6.423 | 3.756 / 4.089 | 3.551 / 3.944 | 3.475† / 3.934 | 7.2→7.5 |
-| Node.js README | 44,010 | **3.933** / 4.124 | 7.084† / 7.674 | 4.363 / 4.915 | 3.836† / 4.196 | 3.681† / 4.000 | 7.5→7.5 |
-| pandas README | 3,045 | **3.028** / 3.246 | 5.643† / 6.135 | 3.652 / 4.353 | 3.588† / 4.648 | 3.307 / 3.810 | 7.5→7.5 |
-| React CHANGELOG | 293,193 | 6.772 / 7.016 | 12.050† / 12.817 | **6.249** / 6.772 | 5.126† / 5.588 | 5.126† / 5.304 | 7.5→7.2 |
-| Awesome list README | 78,330 | **3.951** / 4.425 | 7.058† / 8.301 | 4.156 / 4.902 | 3.730† / 5.008 | 3.814† / 5.030 | 7.2→7.2 |
-| markise-corpus 128 KiB | 131,106 | 6.086 / 6.926 | 45.358† / 46.202 | **5.526** / 6.238 | 4.595† / 4.964 | 4.438† / 4.935 | 7.2→9.2 |
-| markise-corpus 1 MiB | 1,048,734 | 26.826 / 27.655 | 317.320† / 324.776 | **19.437** / 21.518 | 12.672† / 13.038 | 13.214† / 13.871 | 7.5→7.9 |
-| markise-corpus 10 MiB | 10,485,800 | **252.575** / 259.433 | 3247.647† / 3373.136 | 167.745† / 173.125 | 94.371† / 98.185 | 102.181† / 111.059 | 7.9→6.7 |
+| CommonMark spec 0.31.2 | 206,234 | 5.481 / 5.822 | 7.777 / 8.211 | **5.362** / 5.835 | 4.501† / 5.222 | 4.465† / 4.695 | 7.7→7.3 |
+| Rust README | 3,304 | **3.028** / 3.289 | 5.418 / 5.771 | 3.595 / 3.918 | 3.396† / 3.805 | 3.357† / 3.602 | 7.3→7.3 |
+| Rust RELEASES | 958,428 | 18.675 / 19.126 | 22.549† / 22.953 | **16.607** / 17.496 | 11.355† / 11.952 | 10.903† / 12.212 | 7.3→7.1 |
+| Rust book, ch. 8.2 | 17,635 | **3.236** / 3.565 | 5.872† / 6.691 | 3.779 / 4.366 | 3.677 / 4.470 | 3.402† / 4.068 | 7.1→7.1 |
+| Node.js README | 44,010 | **3.978** / 4.372 | 6.547† / 7.493 | 4.302 / 4.602 | 3.897† / 4.277 | 3.772† / 4.495 | 7.1→6.8 |
+| pandas README | 3,045 | **2.970** / 3.326 | 5.605 / 5.894 | 3.652 / 4.187 | 3.418† / 4.035 | 3.240 / 3.875 | 6.8→6.8 |
+| React CHANGELOG | 293,193 | 6.784 / 7.507 | 9.278 / 10.411 | **6.330** / 6.698 | 5.112† / 5.578 | 4.854† / 5.276 | 6.8→6.8 |
+| Awesome list README | 78,330 | **4.031** / 4.330 | 6.601† / 7.371 | 4.364 / 4.897 | 3.923† / 4.427 | 3.768† / 4.574 | 6.8→6.8 |
+| markise-corpus 128 KiB | 131,106 | 6.083 / 6.558 | 8.027† / 8.810 | **5.678** / 6.365 | 4.560† / 5.237 | 4.453† / 4.950 | 6.8→6.6 |
+| markise-corpus 1 MiB | 1,048,734 | 26.780 / 30.434 | 25.096† / 26.765 | **19.457** / 20.696 | 12.660† / 13.760 | 13.884† / 14.977 | 6.6→9.3 |
+| markise-corpus 10 MiB | 10,485,800 | **262.557** / 299.855 | 203.801† / 229.471 | 176.288† / 249.387 | 94.643† / 120.973 | 103.509† / 124.407 | 7.8→13.5 |
 
 ### Byte identity with `cmark --unsafe`
 
 "identical", or the offset of the first differing byte and the size of that program's HTML.
 
-| Document | Bytes | Markise | cmark-gfm | MD4C | pulldown-cmark |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| CommonMark spec 0.31.2 | 206,234 | byte 1 of 276,664 | identical | byte 3 of 229,712 | byte 3,848 of 225,747 |
-| Rust README | 3,304 | byte 1 of 6,141 | identical | byte 1,148 of 3,526 | byte 2,060 of 3,509 |
-| Rust RELEASES | 958,428 | byte 1 of 1,134,708 | identical | byte 15,745 of 1,108,606 | byte 974 of 1,106,727 |
-| Rust book, ch. 8.2 | 17,635 | byte 1 of 25,250 | identical | identical | byte 10,653 of 20,604 |
-| Node.js README | 44,010 | byte 1 of 74,273 | identical | byte 1,022 of 71,127 | byte 6,346 of 71,055 |
-| pandas README | 3,045 | byte 1 of 6,423 | identical | byte 230 of 3,606 | identical |
-| React CHANGELOG | 293,193 | byte 1 of 374,534 | identical | byte 8,509 of 359,778 | byte 14,418 of 359,475 |
-| Awesome list README | 78,330 | byte 1 of 94,747 | identical | byte 21 of 92,088 | byte 16,927 of 91,793 |
-| markise-corpus 128 KiB | 131,106 | byte 1 of 3,546,254 | identical | byte 3 of 160,847 | byte 24,185 of 161,590 |
-| markise-corpus 1 MiB | 1,048,734 | byte 1 of 30,363,799 | identical | byte 3 of 1,281,316 | byte 24,238 of 1,287,808 |
-| markise-corpus 10 MiB | 10,485,800 | byte 1 of 457,510,849 | byte 3,980,651 of 13,563,545 | byte 3 of 13,496,538 | byte 25,547 of 13,562,232 |
-| **Identical** | | **0/11** | 10/11 | 1/11 | 1/11 |
+| Document | Bytes | cmark | Markise | cmark-gfm | MD4C | pulldown-cmark |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| CommonMark spec 0.31.2 | 206,234 | identical | identical | identical | byte 3 of 229,712 | byte 3,848 of 225,747 |
+| Rust README | 3,304 | identical | identical | identical | byte 1,148 of 3,526 | byte 2,060 of 3,509 |
+| Rust RELEASES | 958,428 | identical | byte 1,104,958 of 1,108,885 | identical | byte 15,745 of 1,108,606 | byte 974 of 1,106,727 |
+| Rust book, ch. 8.2 | 17,635 | identical | byte 2,695 of 20,855 | identical | identical | byte 10,653 of 20,604 |
+| Node.js README | 44,010 | identical | byte 12,607 of 71,156 | identical | byte 1,022 of 71,127 | byte 6,346 of 71,055 |
+| pandas README | 3,045 | identical | identical | identical | byte 230 of 3,606 | identical |
+| React CHANGELOG | 293,193 | identical | identical | identical | byte 8,509 of 359,778 | byte 14,418 of 359,475 |
+| Awesome list README | 78,330 | identical | byte 20,286 of 91,820 | identical | byte 21 of 92,088 | byte 16,927 of 91,793 |
+| markise-corpus 128 KiB | 131,106 | identical | byte 34,502 of 161,626 | identical | byte 3 of 160,847 | byte 24,185 of 161,590 |
+| markise-corpus 1 MiB | 1,048,734 | identical | byte 34,555 of 1,287,939 | identical | byte 3 of 1,281,316 | byte 24,238 of 1,287,808 |
+| markise-corpus 10 MiB | 10,485,800 | identical | byte 36,221 of 13,563,237 | byte 3,980,651 of 13,563,545 | byte 3 of 13,496,538 | byte 25,547 of 13,562,232 |
+| **Identical** | | 11/11 | 4/11 | 10/11 | 1/11 | 1/11 |
 
 The differences of the other programs were not analysed; they include older spec versions and
 different escaping choices. They are listed so the win counts can be checked.
@@ -168,48 +176,48 @@ different escaping choices. They are listed so the win counts can be checked.
 
 | Compared with | Markise faster | Comparable documents |
 | --- | ---: | ---: |
-| cmark | 0 | 0 |
-| cmark-gfm | 0 | 0 |
+| cmark | 0 | 4 |
+| cmark-gfm | 0 | 4 |
 | MD4C | 0 | 0 |
-| pulldown-cmark | 0 | 0 |
+| pulldown-cmark | 0 | 1 |
 
 ### Extensions on: median / p90 ms per process (not compared)
 
 | Document | Bytes | Markise (defaults) | cmark-gfm (GFM) | MD4C (--github) | pulldown-cmark (-TSLF) | Load |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| CommonMark spec 0.31.2 | 206,234 | 65.272 / 66.849 | 6.135 / 6.606 | 4.689 / 5.026 | 4.369 / 4.721 | 7.1→7.1 |
-| Rust README | 3,304 | 5.547 / 5.937 | 3.525 / 3.825 | 3.279 / 4.100 | 3.186 / 3.753 | 7.1→7.1 |
-| Rust RELEASES | 958,428 | 120.412 / 128.041 | 19.435 / 20.222 | 12.339 / 12.657 | 10.854 / 11.660 | 7.1→7.2 |
-| Rust book, ch. 8.2 | 17,635 | 49.753 / 51.243 | 4.085 / 4.568 | 3.701 / 4.374 | 3.406 / 3.677 | 7.2→7.5 |
-| Node.js README | 44,010 | 33.791 / 34.329 | 4.731 / 5.128 | 3.906 / 4.330 | 3.769 / 4.437 | 7.5→7.5 |
-| pandas README | 3,045 | 29.791 / 33.539 | 3.940 / 4.362 | 3.536 / 3.780 | 3.426 / 3.565 | 7.5→7.5 |
-| React CHANGELOG | 293,193 | 14.840 / 15.520 | 7.393 / 7.865 | 5.485 / 5.897 | 5.254 / 5.583 | 7.5→7.2 |
-| Awesome list README | 78,330 | 7.160 / 9.269 | 4.450 / 6.260 | 4.127 / 5.201 | 3.644 / 4.164 | 7.2→7.2 |
-| markise-corpus 128 KiB | 131,106 | 152.804 / 153.762 | 7.342 / 7.838 | 5.105 / 5.782 | 4.716 / 5.295 | 7.2→9.2 |
-| markise-corpus 1 MiB | 1,048,734 | 561.594 / 569.052 | 33.795 / 35.659 | 15.521 / 16.071 | 14.563 / 15.790 | 7.5→7.9 |
-| markise-corpus 10 MiB | 10,485,800 | 4844.802 / 4890.822 | 318.943 / 338.273 | 120.579 / 126.443 | 111.338 / 116.850 | 7.9→6.7 |
+| CommonMark spec 0.31.2 | 206,234 | 65.432 / 66.240 | 6.312 / 6.753 | 4.691 / 5.455 | 4.417 / 4.742 | 7.7→7.3 |
+| Rust README | 3,304 | 5.671 / 6.047 | 3.575 / 3.931 | 3.479 / 3.658 | 3.267 / 3.517 | 7.3→7.3 |
+| Rust RELEASES | 958,428 | 120.416 / 122.653 | 19.662 / 20.345 | 12.359 / 12.956 | 11.103 / 11.922 | 7.3→7.1 |
+| Rust book, ch. 8.2 | 17,635 | 50.067 / 52.246 | 4.076 / 4.532 | 3.671 / 4.343 | 3.537 / 3.821 | 7.1→7.1 |
+| Node.js README | 44,010 | 33.638 / 34.633 | 4.655 / 5.072 | 4.034 / 4.251 | 3.677 / 4.067 | 7.1→6.8 |
+| pandas README | 3,045 | 30.078 / 31.239 | 3.825 / 4.269 | 3.538 / 4.090 | 3.338 / 3.757 | 6.8→6.8 |
+| React CHANGELOG | 293,193 | 14.764 / 15.313 | 7.370 / 8.112 | 5.417 / 5.747 | 4.828 / 5.511 | 6.8→6.8 |
+| Awesome list README | 78,330 | 7.477 / 8.653 | 4.604 / 5.399 | 3.968 / 4.692 | 3.795 / 4.125 | 6.8→6.8 |
+| markise-corpus 128 KiB | 131,106 | 153.077 / 158.738 | 7.521 / 8.921 | 5.190 / 5.803 | 4.906 / 5.294 | 6.8→6.6 |
+| markise-corpus 1 MiB | 1,048,734 | 560.154 / 589.267 | 33.753 / 38.676 | 15.604 / 24.238 | 15.015 / 19.633 | 6.6→9.3 |
+| markise-corpus 10 MiB | 10,485,800 | 4920.915 / 5593.622 | 330.417 / 343.090 | 121.168 / 126.682 | 115.535 / 137.950 | 7.8→13.5 |
 
 ### In-process: parse + render without process startup
 
 `cargo bench -p markise-export --bench html_export` (criterion, 10 samples, point estimate),
-same machine and commit, right after the run above. "comparable" = the CommonMark-table flags,
-"defaults" = no flags. No other program is measured in-process here, so these numbers show how
-much of Markise's per-process time is startup and one-time setup; they are not comparable with
-the per-process columns of the other programs.
+same machine and commit, right after the run above. "commonmark" = the CommonMark-table
+setting (`--commonmark --trusted`), "defaults" = no flags. No other program is measured
+in-process here, so these numbers show how much of Markise's per-process time is startup and
+one-time setup; they are not comparable with the per-process columns of the other programs.
 
-| Document | comparable, in-process | comparable, per process | defaults, in-process | defaults, per process |
+| Document | commonmark, in-process | commonmark, per process | defaults, in-process | defaults, per process |
 | --- | ---: | ---: | ---: | ---: |
-| CommonMark spec 0.31.2 | 3.423 ms | 9.220 ms | 6.976 ms | 65.272 ms |
-| Rust README | 0.061 ms | 5.388 ms | 0.068 ms | 5.547 ms |
-| Rust RELEASES | 20.805 ms | 28.122 ms | 33.334 ms | 120.412 ms |
-| Rust book, ch. 8.2 | 0.305 ms | 6.122 ms | 4.312 ms | 49.753 ms |
-| Node.js README | 1.333 ms | 7.084 ms | 3.051 ms | 33.791 ms |
-| pandas README | 0.051 ms | 5.643 ms | 0.190 ms | 29.791 ms |
-| React CHANGELOG | 6.017 ms | 12.050 ms | 6.679 ms | 14.840 ms |
-| Awesome list README | 1.498 ms | 7.058 ms | 1.700 ms | 7.160 ms |
-| markise-corpus 128 KiB | 39.213 ms | 45.358 ms | 49.064 ms | 152.804 ms |
-| markise-corpus 1 MiB | 307.60 ms | 317.320 ms | 454.94 ms | 561.594 ms |
-| markise-corpus 10 MiB | 3245.5 ms | 3247.647 ms | not run | 4844.802 ms |
+| CommonMark spec 0.31.2 | 1.917 ms | 7.777 ms | 7.102 ms | 65.432 ms |
+| Rust README | 0.039 ms | 5.418 ms | 0.068 ms | 5.671 ms |
+| Rust RELEASES | 15.997 ms | 22.549 ms | 33.917 ms | 120.416 ms |
+| Rust book, ch. 8.2 | 0.144 ms | 5.872 ms | 4.592 ms | 50.067 ms |
+| Node.js README | 0.854 ms | 6.547 ms | 3.027 ms | 33.638 ms |
+| pandas README | 0.032 ms | 5.605 ms | 0.189 ms | 30.078 ms |
+| React CHANGELOG | 3.625 ms | 9.278 ms | 6.721 ms | 14.764 ms |
+| Awesome list README | 0.937 ms | 6.601 ms | 1.690 ms | 7.477 ms |
+| markise-corpus 128 KiB | 2.276 ms | 8.027 ms | 50.084 ms | 153.077 ms |
+| markise-corpus 1 MiB | 17.510 ms | 25.096 ms | 456.68 ms | 560.154 ms |
+| markise-corpus 10 MiB | 182.69 ms | 203.801 ms | not run | 4920.915 ms |
 
 The defaults setting is measured in-process only up to the 1 MiB file (math SVG makes the
 10 MiB file take seconds per iteration). In-process numbers repeat the export in one process,
@@ -218,16 +226,18 @@ time.
 
 ## Where Markise wins and loses
 
-- **No counted wins.** None of Markise's outputs is cmark's HTML, so by this benchmark's rule
-  nothing is comparable. Reporting a "win" on different output would be meaningless.
+- **No counted wins.** Four documents are now comparable (Markise and cmark write the same
+  bytes); cmark and cmark-gfm are faster on all four, pulldown-cmark on the one it matches.
 - **Startup:** about 5 ms per `markise-cli` process on this machine vs about 3 ms for cmark;
-  on files below ~50 KB startup is almost all of Markise's time.
-- **Parsing and rendering:** on the largest real document (Rust RELEASES, 958 KB) Markise's
-  in-process time (21 ms) is above cmark's whole process (18 ms) and about twice MD4C's and
-  pulldown-cmark's. Markise's parser keeps a lossless model with source positions for the
-  editor (incremental reparse, round-trip), which a one-shot converter does not need.
-- **Math and highlighting:** typesetting math to SVG and setting up syntax highlighting are
-  most of the cost on documents that use them; the CLI cannot turn math off.
-- **What would make a like-for-like comparison possible:** a fragment mode without the page
-  wrapper and heading ids, with the dialect switchable to plain CommonMark. That is a product
-  decision and is not part of this change.
+  on files below ~300 KB startup is most of Markise's time (the 206 KB spec: 1.9 ms of 7.8 ms
+  is parse + render).
+- **Parsing and rendering:** in the CommonMark mode, Markise's in-process time on Rust RELEASES
+  (958 KB) is 16 ms, below cmark's whole process (18.7 ms) but above MD4C's and
+  pulldown-cmark's (about 11 ms each, startup included). Markise's parser keeps a lossless
+  model with source positions for the editor (incremental reparse, round-trip), which a
+  one-shot converter does not need.
+- **Dialect:** the documents that still differ do so where Markise's parser reads Markdown its
+  own way on purpose (C27, R6.1, C33 above). Changing those decisions, or offering a strictly
+  CommonMark block parser for `--commonmark`, is a separate product decision.
+- **Math and highlighting:** in the default mode, typesetting math to SVG and setting up syntax
+  highlighting are most of the cost on documents that use them.
