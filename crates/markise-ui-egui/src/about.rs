@@ -33,7 +33,7 @@ macro_rules! doc {
 /// Every licence text the repository ships (NOTICE, the project licences, THIRD_PARTY and the
 /// licence files of vendored assets referenced from NOTICE); the test
 /// `licence_viewer_embeds_every_shipped_licence_file` fails when one is missing.
-pub const DOCUMENTS: [Document; 16] = [
+pub const DOCUMENTS: [Document; 18] = [
     doc!("Third-party notices (NOTICE)", "NOTICE"),
     doc!("Markise: MIT licence", "LICENSE-MIT"),
     doc!("Markise: Apache licence 2.0", "LICENSE-APACHE"),
@@ -65,6 +65,14 @@ pub const DOCUMENTS: [Document; 16] = [
         "THIRD_PARTY/fonts/emoji-icon-font-MIT.txt"
     ),
     doc!("egui-icons: subset description", "THIRD_PARTY/fonts/egui-icons.txt"),
+    doc!(
+        "encoding_rs: WHATWG data (overview)",
+        "THIRD_PARTY/encoding_rs/README.md"
+    ),
+    doc!(
+        "encoding_rs: WHATWG data, BSD 3-Clause licence",
+        "THIRD_PARTY/encoding_rs/LICENSE-WHATWG.txt"
+    ),
 ];
 
 /// App icon on dark and light backgrounds (assets/brand/png, see assets/brand/README.md).

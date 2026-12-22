@@ -151,8 +151,9 @@ impl Spelling {
         }
     }
 
-    /// The flagged words of item `idx` whose source is `span` of `text` (`doc`'s text), in
-    /// language `lang` (empty: the system's); not the word being typed.
+    /// The flagged words of item `idx` whose source is `span` of `text` (`doc`'s text), of a
+    /// document in language `lang` (empty: none set; each word's script picks its dictionary,
+    /// ADR 0028 §2); not the word being typed.
     pub fn item(
         &mut self,
         doc: &dyn FormatDoc,
@@ -303,8 +304,9 @@ pub fn paint_squiggle(painter: &egui::Painter, sp: &InkSpan) {
     painter.add(Shape::line(pts, Stroke::new(sp.stroke.clamp(0.9, 1.4), SQUIGGLE)));
 }
 
-/// The spelling items of a right-click menu for `word` in `lang`: suggestions, Add to
-/// Dictionary, Ignore. Returns what was chosen (the caller closes the menu).
+/// The spelling items of a right-click menu for `word` of a document in `lang`: suggestions
+/// (from the dictionary of the word's script), Add to Dictionary, Ignore. Returns what was
+/// chosen (the caller closes the menu).
 pub fn menu_items(ui: &mut egui::Ui, sp: &Speller, lang: &str, word: &str) -> Option<Choice> {
     let mut chosen = None;
     match sp.suggestions(lang, word) {

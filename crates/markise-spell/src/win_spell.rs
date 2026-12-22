@@ -158,6 +158,14 @@ mod tests {
             assert!(w.check(&lang, "spelling"));
             assert!(!w.check(&lang, "speling"));
             assert!(w.suggest(&lang, "speling").iter().any(|s| s == "spelling"));
+            // a second language next to the first, as for a mixed note
+            let Some(ru) = w.resolve("ru") else {
+                eprintln!("skipped Russian: the system has no Russian dictionary");
+                return;
+            };
+            assert!(w.check(&ru, "проверка"));
+            assert!(!w.check(&ru, "праверка"));
+            assert!(w.check(&lang, "spelling"), "the English checker stays usable");
         })
         .join();
         assert!(r.is_ok());

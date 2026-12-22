@@ -4,8 +4,10 @@
 //! [`Speller::lookup`]) and posts a job on a miss ([`Speller::request`]); it never waits. Jobs
 //! wait in a queue of at most [`MAX_JOBS`]: posting another drops the oldest (a fast scroll
 //! does not queue the whole document; a dropped block is asked for again if still visible).
-//! The thread takes jobs newest first, asks the backend once per word and language,
-//! publishes each block's misspelled words and wakes the UI.
+//! The thread takes jobs newest first, picks each word's dictionary by its script (the
+//! document's language for its own script, else the user's preferred languages, else a default
+//! per script; resolved, and so loaded, only when a word of that script comes), asks the backend
+//! once per word and dictionary, publishes each block's misspelled words and wakes the UI.
 //!
 //! Words the user added to the dictionary ([`Speller::add_to_dictionary`], kept in a text
 //! file, one word per line) or ignored for the session ([`Speller::ignore`]) are taken out of
@@ -20,7 +22,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::backend::{Backend, BackendFactory};
-use crate::lang::{script_of, system_language};
+use icu_properties::props::Script;
+
+use crate::lang::{candidates, normalize, script_of, word_script};
 use crate::words::words;
 
 /// Called (from the spell thread) when results were published.
@@ -30,6 +34,9 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 const MAX_RESULTS: usize = 4096;
 /// Jobs waiting at most; posting one more drops the oldest (asked again if still visible).
 const MAX_JOBS: usize = 64;
+/// (Document language, script) pairs whose dictionary is remembered before that cache starts
+/// over (a language is whatever a front matter says).
+const MAX_DICTS: usize = 256;
 /// Words remembered per language before that cache starts over.
 const MAX_WORDS: usize = 100_000;
 /// Suggestion lists kept before that cache starts over.
@@ -173,8 +180,10 @@ impl Speller {
         }
     }
 
-    /// Asks for the misspelled words of `text` within `prose` in language `lang` (a tag; empty:
-    /// the system language), published under `key`. Nothing happens when `key` is known.
+    /// Asks for the misspelled words of `text` within `prose` of a document in language `lang`
+    /// (a tag, used for the words of its script; empty: none set), published under `key`. Words
+    /// of other scripts are checked in a language of theirs (ADR 0028 §2). Nothing happens when
+    /// `key` is known.
     pub fn request(&self, key: u64, lang: &str, text: String, prose: Vec<Range<usize>>) {
         if self.tx.is_none() {
             return;
@@ -205,7 +214,8 @@ impl Speller {
         self.shared().pending.len()
     }
 
-    /// Corrections for `word` in `lang`, once the spell thread has them (asked on first call).
+    /// Corrections for `word` of a document in language `lang`, from the dictionary its script
+    /// picks, once the spell thread has them (asked on first call).
     pub fn suggestions(&self, lang: &str, word: &str) -> Option<Vec<String>> {
         let k = (lang.to_string(), word.to_string());
         {
@@ -238,28 +248,49 @@ impl Speller {
 /// The spell thread's state.
 struct Worker {
     backend: Box<dyn Backend>,
-    /// Resolved dictionary per requested tag.
-    langs: HashMap<String, Option<String>>,
+    /// The user's preferred languages, read on first need.
+    preferred: Option<Vec<String>>,
+    /// Dictionary per normalised document language and word script, resolved on first need: a
+    /// script never on screen loads no dictionary. At most [`MAX_DICTS`] pairs.
+    dicts: HashMap<(String, Script), Option<String>>,
     /// Per dictionary: word → correct.
     known: HashMap<String, HashMap<String, bool>>,
 }
 
 impl Worker {
-    fn resolve(&mut self, tag: &str) -> Option<String> {
-        if let Some(r) = self.langs.get(tag) {
-            return r.clone();
+    fn new(backend: Box<dyn Backend>) -> Self {
+        Worker {
+            backend,
+            preferred: None,
+            dicts: HashMap::new(),
+            known: HashMap::new(),
         }
-        // a document's own language without a dictionary is not checked (in another
-        // language every word would be flagged); no language: the system's, else English
-        let r = if tag.is_empty() {
-            system_language()
-                .and_then(|s| self.backend.resolve(&s))
-                .or_else(|| self.backend.resolve("en"))
-        } else {
-            self.backend.resolve(tag)
-        };
-        self.langs.insert(tag.to_string(), r.clone());
-        r
+    }
+
+    /// The dictionary for words in `script` of a document in language `tag` (empty: none set).
+    fn dictionary(&mut self, tag: &str, script: Script) -> Option<String> {
+        let key = (normalize(tag), script);
+        if let Some(d) = self.dicts.get(&key) {
+            return d.clone();
+        }
+        let d = self.find_dictionary(&key.0, script);
+        if self.dicts.len() >= MAX_DICTS {
+            self.dicts.clear();
+        }
+        self.dicts.insert(key, d.clone());
+        d
+    }
+
+    /// The first candidate language ([`candidates`]) the backend has a dictionary for, written
+    /// in `script`.
+    fn find_dictionary(&mut self, tag: &str, script: Script) -> Option<String> {
+        let backend = &mut self.backend;
+        let preferred = self.preferred.get_or_insert_with(|| backend.preferred_languages());
+        let tried = candidates(script, tag, preferred);
+        tried
+            .iter()
+            .filter_map(|t| self.backend.resolve(t))
+            .find(|d| script_of(d) == Some(script))
     }
 
     fn correct(&mut self, lang: &str, word: &str) -> bool {
@@ -275,17 +306,20 @@ impl Worker {
         ok
     }
 
+    /// The dictionary for `word` of a document in language `tag`.
+    fn dictionary_of_word(&mut self, tag: &str, word: &str) -> Option<String> {
+        let script = word_script(word)?;
+        self.dictionary(tag, script)
+    }
+
     fn check(&mut self, job: &Job) -> Vec<Miss> {
-        let Some(lang) = self.resolve(&job.lang) else {
-            return Vec::new();
-        };
-        let Some(script) = script_of(&lang) else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for range in words(&job.text, &job.prose, script) {
+        for range in words(&job.text, &job.prose) {
             let word = &job.text[range.clone()];
-            if !self.correct(&lang, word) {
+            let Some(dict) = self.dictionary_of_word(&job.lang, word) else {
+                continue;
+            };
+            if !self.correct(&dict, word) {
                 out.push(Miss {
                     range,
                     word: word.to_string(),
@@ -296,8 +330,8 @@ impl Worker {
     }
 
     fn suggest(&mut self, tag: &str, word: &str) -> Vec<String> {
-        match self.resolve(tag) {
-            Some(lang) => self.backend.suggest(&lang, word),
+        match self.dictionary_of_word(tag, word) {
+            Some(dict) => self.backend.suggest(&dict, word),
             None => Vec::new(),
         }
     }
@@ -312,11 +346,7 @@ fn run(rx: &Receiver<Msg>, shared: &Mutex<Shared>, factory: &BackendFactory, wak
         let words = read_user_dictionary(p);
         lock(shared).accepted.extend(words);
     }
-    let mut w = Worker {
-        backend: factory(),
-        langs: HashMap::new(),
-        known: HashMap::new(),
-    };
+    let mut w = Worker::new(factory());
     while let Ok(m) = rx.recv() {
         match m {
             Msg::Jobs => check_queue(&mut w, shared, wake),
@@ -477,6 +507,133 @@ mod tests {
             1,
             "no language: the system's, else English (the list)"
         );
+    }
+
+    fn bilingual() -> WordList {
+        WordList::new("en-US", &["hello", "world"])
+            .and("ru", &["привет", "мир"])
+            .and("uk", &["привіт", "світ"])
+    }
+
+    /// A worker of `list` for a user whose only preferred language is `en-US`.
+    fn worker(list: WordList) -> Worker {
+        Worker::new(Box::new(list.preferring(&["en-US"])))
+    }
+
+    fn misses(w: &mut Worker, lang: &str, text: &str) -> Vec<String> {
+        let job = Job {
+            key: 0,
+            lang: lang.to_string(),
+            text: text.to_string(),
+            prose: vec![0..text.len()],
+        };
+        w.check(&job).into_iter().map(|m| m.word).collect()
+    }
+
+    #[test]
+    fn a_mixed_paragraph_is_checked_in_each_script_s_language() {
+        let s = Speller::spawn(bilingual().factory(), Arc::new(|| {}), None);
+        let text = "Hello wrld, привет миир, world и мир";
+        s.request(1, "", text.to_string(), vec![0..text.len()]);
+        let got: Vec<String> = ready(&s, 1).iter().map(|m| m.word.clone()).collect();
+        assert_eq!(got, ["wrld", "миир"], "no `lang`: English and Russian");
+    }
+
+    #[test]
+    fn the_document_language_stays_primary_for_its_script() {
+        let mut w = worker(bilingual());
+        assert_eq!(misses(&mut w, "uk", "привіт привет wrld"), ["привет", "wrld"]);
+        assert_eq!(misses(&mut w, "", "привіт привет wrld"), ["привіт", "wrld"]);
+        assert_eq!(misses(&mut w, "ru", "привет миир wrld"), ["миир", "wrld"]);
+        assert_eq!(
+            misses(&mut w, "de", "wrld миир"),
+            ["миир"],
+            "a `lang` with no dictionary leaves its script unchecked, not the others"
+        );
+    }
+
+    #[test]
+    fn a_script_without_a_dictionary_is_not_flagged() {
+        let mut w = worker(bilingual());
+        assert_eq!(misses(&mut w, "", "γεια σου wrld שלום 你好"), ["wrld"]);
+        assert_eq!(misses(&mut w, "el", "γεια σου wrld"), ["wrld"]);
+    }
+
+    #[test]
+    fn suggestions_come_from_the_word_s_language() {
+        let mut w = worker(bilingual());
+        assert_eq!(w.suggest("", "мирр"), Vec::<String>::new(), "no 4-letter Russian word");
+        assert_eq!(w.suggest("", "мор"), ["мир"]);
+        assert_eq!(w.suggest("uk", "свiт"), ["світ"]);
+        assert_eq!(w.suggest("", "wrld"), Vec::<String>::new());
+        assert_eq!(w.suggest("", "hullo"), ["hello", "world"]);
+    }
+
+    /// A word list that records the dictionaries it was asked to load.
+    struct Recording {
+        list: WordList,
+        loaded: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Backend for Recording {
+        fn resolve(&mut self, tag: &str) -> Option<String> {
+            let d = self.list.resolve(tag)?;
+            self.loaded.lock().unwrap().push(d.clone());
+            Some(d)
+        }
+        fn check(&mut self, lang: &str, word: &str) -> bool {
+            self.list.check(lang, word)
+        }
+        fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
+            self.list.suggest(lang, word)
+        }
+        fn preferred_languages(&mut self) -> Vec<String> {
+            self.list.preferred_languages()
+        }
+    }
+
+    #[test]
+    fn a_ukrainian_user_checks_cyrillic_in_ukrainian() {
+        let mut w = Worker::new(Box::new(bilingual().preferring(&["uk-UA", "en-US"])));
+        assert_eq!(misses(&mut w, "", "привіт привет wrld"), ["привет", "wrld"]);
+        assert_eq!(misses(&mut w, "ru", "привіт привет"), ["привіт"], "`lang` still wins");
+    }
+
+    #[test]
+    fn a_script_subtag_picks_a_dictionary_in_that_script() {
+        let list = WordList::new("sr_RS", &["здраво"]).and("sr_Latn", &["zdravo"]);
+        let mut w = worker(list);
+        assert_eq!(misses(&mut w, "sr-Latn-RS", "zdravo zdrvo здраво"), ["zdrvo"]);
+        assert_eq!(misses(&mut w, "sr", "здраво здрво zdravo"), ["здрво"]);
+    }
+
+    #[test]
+    fn the_dictionary_cache_is_normalised_and_bounded() {
+        let mut w = worker(bilingual());
+        misses(&mut w, "ru_RU.UTF-8", "мир");
+        misses(&mut w, "RU-ru", "мир");
+        assert_eq!(w.dicts.len(), 1, "one entry for spellings of one tag");
+        for i in 0..2 * MAX_DICTS {
+            misses(&mut w, &format!("x{i}"), "wrld");
+        }
+        assert!(w.dicts.len() <= MAX_DICTS);
+    }
+
+    #[test]
+    fn dictionaries_load_only_for_scripts_on_screen() {
+        let loaded = Arc::new(Mutex::new(Vec::new()));
+        let rec = Recording {
+            list: bilingual().preferring(&["en-US"]),
+            loaded: loaded.clone(),
+        };
+        let mut w = Worker::new(Box::new(rec));
+        assert!(loaded.lock().unwrap().is_empty(), "nothing before a word comes");
+        misses(&mut w, "", "Hello wrld world");
+        assert_eq!(*loaded.lock().unwrap(), ["en-US"], "Latin words only: English only");
+        misses(&mut w, "", "Hello again");
+        assert_eq!(loaded.lock().unwrap().len(), 1, "resolved once");
+        misses(&mut w, "", "привет");
+        assert_eq!(*loaded.lock().unwrap(), ["en-US", "ru"]);
     }
 
     /// A backend that takes a while per word (a busy spell thread).

@@ -270,13 +270,25 @@ only (acronyms) and words like `iPhone` are skipped.
 **Dictionaries.** Markise uses your system's spell checker and its dictionaries: on macOS the
 system's languages, on Windows the installed language packs, on Linux the Hunspell dictionaries in
 `/usr/share/hunspell` and the other usual folders (for example the `hunspell-en-us` package) or in
-`$DICPATH`. Markise ships no dictionaries; a language with no dictionary on your system is not
-checked.
+`$DICPATH` (in UTF-8 or an older encoding such as KOI8-R). Markise ships no dictionaries; a
+language with no dictionary on your system is not checked. A dictionary is loaded only when a
+word in its alphabet is on screen.
 
-**Language.** A document is checked in the language of its front matter `lang` (`lang: de`,
-`lang: en-GB`), else in your system's language. A document whose language has no dictionary on
-your system is not checked. Words in another
-script than the dictionary's — Cyrillic words in an English document, Greek, Arabic, Chinese… —
-are never flagged; words of another language in the same script are.
+**Languages.** Each word is checked in a language written in its alphabet, so notes that mix
+languages — Russian and English in one paragraph — need no setup:
+
+- Latin letters: your system's language if it is written in Latin letters (one of your preferred
+  languages in the system settings), else English;
+- Cyrillic: your system's Cyrillic language (Ukrainian, Bulgarian, Serbian…) if you have one
+  among your preferred languages, else Russian;
+- Greek, Arabic, Hebrew, Georgian, Armenian, Devanagari, Korean and other alphabets: the first of
+  your preferred languages written in it, else its main language (Greek, Arabic, Hebrew…).
+
+The front matter `lang` (`lang: de`, `lang: en-GB`, `lang: uk`) sets the language of the words in
+its alphabet; words in other alphabets are still checked as above. If that language has no
+dictionary on your system, the words in its alphabet are not checked. An alphabet with no
+dictionary on your system is not checked, and Chinese, Japanese and Thai are never checked.
+Suggestions come from the word's own language. Words of another language in the same alphabet —
+a German word in an English sentence — are flagged.
 
 Turn spelling off in **Preferences → Editor → Check spelling as you type**.

@@ -1,6 +1,7 @@
 //! Hunspell dictionaries (`*.aff` + `*.dic`) read by `spellbook` (ADR 0028 §1): the backend on
 //! Linux and other Unix systems, the fallback on Windows, and the backend the shared logic is
-//! tested with everywhere.
+//! tested with everywhere. A dictionary is read when a word of its language's script first
+//! needs it; its file encoding (`SET`) may be UTF-8 or a legacy one (`KOI8-R`, `ISO8859-5`…).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -146,49 +147,83 @@ fn load(e: &Entry) -> Option<Dictionary> {
     let aff = std::fs::read(&e.aff).ok()?;
     let dic = std::fs::read(&e.dic).ok()?;
     let enc = encoding_of(&aff);
+    let flags = flag_type_of(&aff);
     let aff = decode(&aff, &enc)?;
     let dic = decode(&dic, &enc)?;
+    let aff = keep_flags_distinct(aff, &enc, &flags, e)?;
     Dictionary::new(&aff, &dic).ok()
+}
+
+/// The value of the first `name` line of an affix file, upper case.
+fn directive(aff: &[u8], name: &str) -> Option<String> {
+    aff.split(|&b| b == b'\n').find_map(|line| {
+        let line = String::from_utf8_lossy(line);
+        let mut it = line.split_whitespace();
+        (it.next() == Some(name)).then(|| it.next().unwrap_or("").to_ascii_uppercase())
+    })
 }
 
 /// The `SET` encoding of an affix file, upper case (`UTF-8` when absent).
 fn encoding_of(aff: &[u8]) -> String {
-    for line in aff.split(|&b| b == b'\n') {
-        let line = String::from_utf8_lossy(line);
-        let mut it = line.split_whitespace();
-        if it.next() == Some("SET") {
-            return it.next().unwrap_or("UTF-8").to_ascii_uppercase();
-        }
-    }
-    "UTF-8".to_string()
+    directive(aff, "SET").unwrap_or_else(|| "UTF-8".to_string())
 }
 
-/// Text in UTF-8, ISO 8859-1 or ISO 8859-15 to a string (a UTF-8 byte order mark dropped).
+/// The `FLAG` type of an affix file, upper case (empty: one-byte flags).
+fn flag_type_of(aff: &[u8]) -> String {
+    directive(aff, "FLAG").unwrap_or_default()
+}
+
+/// The decoded affix file of a dictionary whose flags keep their meaning in UTF-8.
+///
+/// One-byte flags of a legacy encoding (`А` is 0xE1 in KOI8-R) become several bytes in UTF-8,
+/// and `spellbook` reads one-byte flags bytewise: distinct flags would collapse. Declaring
+/// `FLAG UTF-8` makes every flag one character, and a single-byte encoding maps distinct bytes
+/// to distinct characters. Two-byte (`long`) flags of a legacy dictionary cannot be kept: such
+/// a dictionary is skipped (`None`). Numeric flags are digits in any encoding.
+fn keep_flags_distinct(aff: String, enc: &str, flags: &str, e: &Entry) -> Option<String> {
+    if is_utf8(enc) {
+        return Some(aff);
+    }
+    match flags {
+        "" => Some(format!("FLAG UTF-8\n{aff}")),
+        "LONG" => {
+            eprintln!("markise-spell: skipped {}: two-byte flags in {enc}", e.aff.display());
+            None
+        }
+        _ => Some(aff),
+    }
+}
+
+fn is_utf8(enc: &str) -> bool {
+    matches!(enc, "UTF-8" | "UTF8")
+}
+
+/// Text in the dictionary's encoding `enc` (a Hunspell `SET` name: `UTF-8`, `ISO8859-1`,
+/// `KOI8-R`, `microsoft-cp1251`, `TIS620-2533`…) to a string; `None` for an unknown encoding or
+/// bytes that are not valid in it.
 fn decode(bytes: &[u8], enc: &str) -> Option<String> {
-    match enc {
-        "UTF-8" | "UTF8" => {
-            let b = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-            String::from_utf8(b.to_vec()).ok()
-        }
-        "ISO8859-1" | "ISO-8859-1" | "LATIN1" => Some(bytes.iter().map(|&b| b as char).collect()),
-        "ISO8859-15" | "ISO-8859-15" => Some(bytes.iter().map(|&b| latin9(b)).collect()),
-        _ => None,
+    let encoding = encoding_rs::Encoding::for_label(encoding_label(enc).as_bytes())?;
+    let bytes = strip_utf8_bom(bytes, encoding);
+    let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
+    Some(text.into_owned())
+}
+
+/// A Hunspell encoding name as a WHATWG encoding label.
+fn encoding_label(enc: &str) -> String {
+    let lower = enc.to_ascii_lowercase();
+    match lower.as_str() {
+        "utf8" => "utf-8".to_string(),
+        "tis620-2533" => "tis-620".to_string(),
+        _ => lower.strip_prefix("microsoft-").unwrap_or(&lower).to_string(),
     }
 }
 
-/// An ISO 8859-15 byte: ISO 8859-1 except eight positions.
-fn latin9(b: u8) -> char {
-    match b {
-        0xA4 => '€',
-        0xA6 => 'Š',
-        0xA8 => 'š',
-        0xB4 => 'Ž',
-        0xB8 => 'ž',
-        0xBC => 'Œ',
-        0xBD => 'œ',
-        0xBE => 'Ÿ',
-        _ => b as char,
+/// `bytes` without a leading UTF-8 byte order mark when the encoding is UTF-8.
+fn strip_utf8_bom<'a>(bytes: &'a [u8], encoding: &encoding_rs::Encoding) -> &'a [u8] {
+    if encoding == encoding_rs::UTF_8 {
+        return bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     }
+    bytes
 }
 
 #[cfg(test)]
@@ -202,7 +237,7 @@ mod tests {
     #[test]
     fn test_dictionary_checks_and_suggests() {
         let mut h = Hunspell::with_dirs(vec![test_dir()]);
-        assert_eq!(h.available(), ["en_TEST"]);
+        assert_eq!(h.available(), ["en_TEST", "ru_TEST"]);
         let lang = h.resolve("en-US").expect("the test dictionary matches English");
         assert!(h.check(&lang, "hello"));
         assert!(h.check(&lang, "Hello"), "capitalised form of a listed word");
@@ -210,7 +245,49 @@ mod tests {
         assert!(h.check(&lang, "don\u{2019}t"), "typographic apostrophe");
         assert!(!h.check(&lang, "wrold"));
         assert!(h.suggest(&lang, "wrold").contains(&"world".to_string()));
+        assert_eq!(h.resolve("de"), None);
+    }
+
+    #[test]
+    fn dictionaries_are_read_when_first_needed() {
+        let mut h = Hunspell::with_dirs(vec![test_dir()]);
+        assert!(h.loaded.is_empty(), "nothing is read up front");
+        let en = h.resolve("en").unwrap();
+        assert!(h.check(&en, "hello"));
+        assert_eq!(h.loaded.keys().collect::<Vec<_>>(), ["en_TEST"], "Russian not read");
+        let ru = h.resolve("ru-RU").expect("the KOI8-R dictionary is read");
+        assert!(h.check(&ru, "привет"));
+        assert!(h.check(&ru, "Мир"), "capitalised form of a listed word");
+        assert!(!h.check(&ru, "превет"));
+        assert!(h.suggest(&ru, "превет").contains(&"привет".to_string()));
+    }
+
+    /// Short flags of a legacy dictionary are single bytes: `А` and `Б` (KOI8-R 0xE1, 0xE2) stay
+    /// two flags once the files are UTF-8, so each word takes only its own suffix.
+    #[test]
+    fn non_ascii_flags_of_a_legacy_dictionary_stay_distinct() {
+        let mut h = Hunspell::with_dirs(vec![test_dir()]);
+        let ru = h.resolve("ru").unwrap();
+        assert!(h.check(&ru, "миры"), "мир/А takes -ы");
+        assert!(h.check(&ru, "стола"), "стол/Б takes -а");
+        assert!(!h.check(&ru, "мира"), "not the suffix of flag Б");
+        assert!(!h.check(&ru, "столы"), "not the suffix of flag А");
+    }
+
+    #[test]
+    fn a_legacy_dictionary_with_two_byte_flags_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ru_LONG.aff"), b"SET KOI8-R\nFLAG long\n").unwrap();
+        std::fs::write(dir.path().join("ru_LONG.dic"), b"1\n\xCD\xC9\xD2\n").unwrap();
+        std::fs::write(dir.path().join("en_LONG.aff"), b"SET UTF-8\nFLAG long\n").unwrap();
+        std::fs::write(dir.path().join("en_LONG.dic"), b"1\nword\n").unwrap();
+        let mut h = Hunspell::with_dirs(vec![dir.path().to_path_buf()]);
         assert_eq!(h.resolve("ru"), None);
+        assert_eq!(
+            h.resolve("en").as_deref(),
+            Some("en_LONG"),
+            "UTF-8 two-byte flags are fine"
+        );
     }
 
     #[test]
@@ -218,7 +295,12 @@ mod tests {
         assert_eq!(encoding_of(b"# x\nSET ISO8859-15\nTRY a"), "ISO8859-15");
         assert_eq!(decode(b"caf\xE9", "ISO8859-1").as_deref(), Some("café"));
         assert_eq!(decode(b"\xBDuvre", "ISO8859-15").as_deref(), Some("œuvre"));
-        assert_eq!(decode(b"x", "KOI8-R"), None);
+        assert_eq!(decode(b"\xF0\xD2\xC9", "KOI8-R").as_deref(), Some("При"));
+        assert_eq!(decode(b"\xCF\xF0", "microsoft-cp1251").as_deref(), Some("Пр"));
+        assert_eq!(decode(b"\xBF\xE0", "ISO8859-5").as_deref(), Some("Пр"));
+        assert_eq!(decode(b"\xEF\xBB\xBFok", "UTF-8").as_deref(), Some("ok"));
+        assert_eq!(decode(b"\xFF", "UTF-8"), None);
+        assert_eq!(decode(b"x", "ISCII-DEVANAGARI"), None, "unknown encoding");
     }
 
     /// Smoke test of the system's dictionaries (ADR 0028: Linux CI installs `hunspell-en-us`).

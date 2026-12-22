@@ -47,8 +47,13 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   system's spell checker and dictionaries (macOS, Windows; Hunspell dictionaries on Linux).
   Right-click a word for suggestions, **Add to Dictionary** or **Ignore**.
 - Only prose is checked — not code, math, web addresses, wikilinks, tags, HTML or front matter.
-  The front matter `lang` chooses the language, else the system's; words in other scripts are
-  never flagged.
+- Each word is checked in a language of its alphabet, so mixed Russian and English notes are
+  both checked with no setup (issue #301): Latin letters in the system's language (else
+  English), Cyrillic in Russian (or the system's Cyrillic language, such as Ukrainian), other
+  alphabets in a preferred language written in them or their main language. The front matter
+  `lang` sets the language of its own alphabet. Dictionaries load only when their alphabet is on
+  screen; an alphabet with no dictionary is not checked.
+- On Linux, Hunspell dictionaries in older encodings (KOI8-R and others) are read.
 - **Preferences → Editor → Check spelling as you type** (setting `editing.spellcheck`, on by
   default) turns it off.
 

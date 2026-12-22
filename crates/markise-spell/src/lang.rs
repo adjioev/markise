@@ -16,8 +16,9 @@ pub fn primary(tag: &str) -> String {
     normalize(tag).split('-').next().unwrap_or("").to_string()
 }
 
-/// The dictionary of `available` that suits `tag` best: the same tag, else the same language
-/// with its "home" region (`de-DE`, `fr-FR`, `en-US`), else the same language's first by name.
+/// The dictionary of `available` that suits `tag` best, among those written in `tag`'s script
+/// (`sr-Latn` never gets a Cyrillic `sr_RS`): the same tag, else the same language with its
+/// "home" region (`de-DE`, `fr-FR`, `en-US`), else the same language's first by name.
 pub fn best_match(tag: &str, available: &[String]) -> Option<String> {
     let want = normalize(tag);
     let lang = primary(tag);
@@ -27,7 +28,11 @@ pub fn best_match(tag: &str, available: &[String]) -> Option<String> {
     if let Some(a) = available.iter().find(|a| normalize(a) == want) {
         return Some(a.clone());
     }
-    let mut same: Vec<&String> = available.iter().filter(|a| primary(a) == lang).collect();
+    let script = script_of(tag);
+    let mut same: Vec<&String> = available
+        .iter()
+        .filter(|a| primary(a) == lang && script_of(a) == script)
+        .collect();
     same.sort();
     let home = format!("{lang}-{}", home_region(&lang));
     same.iter()
@@ -114,9 +119,58 @@ pub fn word_script(word: &str) -> Option<Script> {
         .find(|s| !matches!(*s, Script::Common | Script::Inherited | Script::Unknown))
 }
 
-/// The system's language (`en-US`), if the platform says.
-pub fn system_language() -> Option<String> {
-    sys_locale::get_locale()
+/// The user's preferred languages, most preferred first (`en-US`, `ru-RU`): macOS's preferred
+/// languages, Windows' user languages, `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` elsewhere.
+pub fn preferred_languages() -> Vec<String> {
+    sys_locale::get_locales().collect()
+}
+
+/// The language a word in `script` is checked in when neither the document nor the system names
+/// one written in it. `None`: no default (scripts written without spaces between words, or
+/// rare ones).
+pub fn default_language(script: Script) -> Option<&'static str> {
+    let tag = match script {
+        Script::Latin => "en",
+        Script::Cyrillic => "ru",
+        Script::Greek => "el",
+        Script::Arabic => "ar",
+        Script::Hebrew => "he",
+        Script::Georgian => "ka",
+        Script::Armenian => "hy",
+        Script::Devanagari => "hi",
+        Script::Hangul => "ko",
+        Script::Bengali => "bn",
+        Script::Tamil => "ta",
+        Script::Telugu => "te",
+        Script::Kannada => "kn",
+        Script::Malayalam => "ml",
+        Script::Gujarati => "gu",
+        Script::Gurmukhi => "pa",
+        Script::Sinhala => "si",
+        Script::Ethiopic => "am",
+        _ => return None,
+    };
+    Some(tag)
+}
+
+/// The languages to try, in order, for a word in `script` of a document in language `primary`
+/// (empty: none set), with the user's `preferred` languages (ADR 0028 §2).
+///
+/// A word in the document language's script is checked in that language only (no dictionary:
+/// not checked). Any other word: the first preferred language written in its script, then the
+/// script's default ([`default_language`]).
+pub fn candidates(script: Script, primary: &str, preferred: &[String]) -> Vec<String> {
+    if !primary.is_empty() && script_of(primary) == Some(script) {
+        return vec![primary.to_string()];
+    }
+    let mut out: Vec<String> = preferred
+        .iter()
+        .filter(|t| script_of(t) == Some(script))
+        .cloned()
+        .collect();
+    out.extend(default_language(script).map(str::to_string));
+    out.dedup();
+    out
 }
 
 #[cfg(test)]
@@ -141,6 +195,14 @@ mod tests {
     }
 
     #[test]
+    fn a_match_is_written_in_the_tag_s_script() {
+        let have = list(&["sr_Latn", "sr_RS"]);
+        assert_eq!(best_match("sr-Latn-RS", &have).as_deref(), Some("sr_Latn"));
+        assert_eq!(best_match("sr", &have).as_deref(), Some("sr_RS"));
+        assert_eq!(best_match("sr-Cyrl", &list(&["sr_Latn"])), None);
+    }
+
+    #[test]
     fn languages_have_scripts() {
         assert_eq!(script_of("en-US"), Some(Script::Latin));
         assert_eq!(script_of("ru"), Some(Script::Cyrillic));
@@ -150,5 +212,32 @@ mod tests {
         assert_eq!(word_script("слово"), Some(Script::Cyrillic));
         assert_eq!(word_script("'tis"), Some(Script::Latin));
         assert_eq!(word_script("123"), None);
+    }
+
+    #[test]
+    fn the_document_language_comes_first_for_its_script() {
+        let pref = list(&["en-US"]);
+        assert_eq!(candidates(Script::Cyrillic, "ru", &pref), ["ru"]);
+        assert_eq!(
+            candidates(Script::Latin, "de", &pref),
+            ["de"],
+            "no fallback in its script"
+        );
+        assert_eq!(candidates(Script::Latin, "ru", &pref), ["en-US", "en"]);
+        assert_eq!(candidates(Script::Cyrillic, "", &pref), ["ru"]);
+    }
+
+    #[test]
+    fn preferred_languages_pick_the_dictionary_of_a_script() {
+        let pref = list(&["de-DE", "uk-UA", "en-GB"]);
+        assert_eq!(candidates(Script::Latin, "", &pref), ["de-DE", "en-GB", "en"]);
+        assert_eq!(candidates(Script::Cyrillic, "", &pref), ["uk-UA", "ru"]);
+        assert_eq!(candidates(Script::Greek, "", &pref), ["el"]);
+        assert_eq!(candidates(Script::Hebrew, "en", &pref), ["he"]);
+        assert!(candidates(Script::Han, "", &pref).is_empty(), "not checked");
+        assert!(
+            candidates(Script::Thai, "", &list(&["th"])).is_empty(),
+            "no spaces: not checked"
+        );
     }
 }

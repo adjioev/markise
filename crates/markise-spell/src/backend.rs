@@ -13,6 +13,11 @@ pub trait Backend {
     fn check(&mut self, lang: &str, word: &str) -> bool;
     /// Corrections for `word`, best first.
     fn suggest(&mut self, lang: &str, word: &str) -> Vec<String>;
+    /// The user's preferred languages, most preferred first, that pick the dictionary of a
+    /// script (ADR 0028 §2). The system's by default; fixed for test backends.
+    fn preferred_languages(&mut self) -> Vec<String> {
+        crate::lang::preferred_languages()
+    }
 }
 
 /// Creates the backend on the spell thread.
@@ -42,41 +47,71 @@ fn platform_backend() -> Box<dyn Backend> {
     Box::new(crate::hunspell::Hunspell::system())
 }
 
-/// A fixed word list for one language (tests, tools): a word is correct when it is in the
-/// list, as written or in small letters; suggestions are the listed words of the same length.
+/// Fixed word lists, one per language (tests, tools): a word is correct when it is in its
+/// language's list, as written or in small letters; suggestions are the listed words of the
+/// same length. Its preferred languages are fixed too (none unless [`WordList::preferring`]),
+/// so results never depend on the machine.
 #[derive(Clone, Debug)]
 pub struct WordList {
-    lang: String,
-    words: HashSet<String>,
+    langs: Vec<(String, HashSet<String>)>,
+    preferred: Vec<String>,
 }
 
 impl WordList {
+    /// A list for language `lang`.
     pub fn new(lang: &str, words: &[&str]) -> Self {
         WordList {
-            lang: lang.to_string(),
-            words: words.iter().map(|w| w.to_string()).collect(),
+            langs: Vec::new(),
+            preferred: Vec::new(),
         }
+        .and(lang, words)
     }
 
-    /// A factory making this list on the spell thread.
+    /// Sets the preferred languages the lists stand in for the system's with.
+    pub fn preferring(mut self, tags: &[&str]) -> Self {
+        self.preferred = tags.iter().map(|t| t.to_string()).collect();
+        self
+    }
+
+    /// Adds a list for another language.
+    pub fn and(mut self, lang: &str, words: &[&str]) -> Self {
+        let set = words.iter().map(|w| w.to_string()).collect();
+        self.langs.push((lang.to_string(), set));
+        self
+    }
+
+    /// A factory making these lists on the spell thread.
     pub fn factory(self) -> BackendFactory {
         Arc::new(move || Box::new(self.clone()))
+    }
+
+    fn list(&self, lang: &str) -> Option<&HashSet<String>> {
+        self.langs.iter().find(|(l, _)| l == lang).map(|(_, w)| w)
     }
 }
 
 impl Backend for WordList {
     fn resolve(&mut self, tag: &str) -> Option<String> {
-        crate::lang::best_match(tag, std::slice::from_ref(&self.lang))
+        let names: Vec<String> = self.langs.iter().map(|(l, _)| l.clone()).collect();
+        crate::lang::best_match(tag, &names)
     }
 
-    fn check(&mut self, _lang: &str, word: &str) -> bool {
-        self.words.contains(word) || self.words.contains(&word.to_lowercase())
+    fn check(&mut self, lang: &str, word: &str) -> bool {
+        let Some(words) = self.list(lang) else { return true };
+        words.contains(word) || words.contains(&word.to_lowercase())
     }
 
-    fn suggest(&mut self, _lang: &str, word: &str) -> Vec<String> {
+    fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
         let n = word.chars().count();
-        let mut v: Vec<String> = self.words.iter().filter(|w| w.chars().count() == n).cloned().collect();
+        let Some(words) = self.list(lang) else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = words.iter().filter(|w| w.chars().count() == n).cloned().collect();
         v.sort();
         v
+    }
+
+    fn preferred_languages(&mut self) -> Vec<String> {
+        self.preferred.clone()
     }
 }

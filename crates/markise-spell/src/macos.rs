@@ -89,12 +89,25 @@ impl MacSpell {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)] // one prose range is the common case
 mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::{Lookup, Speller};
+
+    /// One smoke test at a time: they share the process's `NSSpellChecker`.
+    static SMOKE: Mutex<()> = Mutex::new(());
+
+    fn smoke_lock() -> std::sync::MutexGuard<'static, ()> {
+        SMOKE.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// Smoke test of the system checker, on the spell thread's terms (not the main thread).
     #[test]
     fn system_english_smoke() {
+        let _one = smoke_lock();
         let r = std::thread::spawn(|| {
             let mut m = MacSpell::new();
             let Some(lang) = m.resolve("en-US") else {
@@ -107,5 +120,71 @@ mod tests {
         })
         .join();
         assert!(r.is_ok());
+    }
+
+    /// The system checker with fixed preferred languages, so the smoke test does not depend on
+    /// the machine's language settings.
+    struct Preferring(MacSpell, Vec<String>);
+
+    impl Backend for Preferring {
+        fn resolve(&mut self, tag: &str) -> Option<String> {
+            self.0.resolve(tag)
+        }
+        fn check(&mut self, lang: &str, word: &str) -> bool {
+            self.0.check(lang, word)
+        }
+        fn suggest(&mut self, lang: &str, word: &str) -> Vec<String> {
+            self.0.suggest(lang, word)
+        }
+        fn preferred_languages(&mut self) -> Vec<String> {
+            self.1.clone()
+        }
+    }
+
+    /// Smoke test of a Russian word next to English ones, each in its own dictionary, through
+    /// the spell thread, for a user who prefers `en-US` only (Cyrillic: Russian by default).
+    #[test]
+    fn system_mixed_russian_and_english_smoke() {
+        let _one = smoke_lock();
+        let has_both = std::thread::spawn(|| {
+            let mut m = MacSpell::new();
+            m.resolve("en-US").is_some() && m.resolve("ru").is_some()
+        })
+        .join()
+        .unwrap();
+        if !has_both {
+            eprintln!("skipped: the system lacks an English or a Russian dictionary");
+            return;
+        }
+        let factory: crate::BackendFactory =
+            Arc::new(|| Box::new(Preferring(MacSpell::new(), vec!["en-US".to_string()])));
+        let s = Speller::spawn(factory, Arc::new(|| {}), None);
+        let text = "The speling of this sentence, и праверка этого предложения.";
+        s.request(1, "", text.to_string(), vec![0..text.len()]);
+        assert_eq!(ready_words(&s, 1), ["speling", "праверка"]);
+        let v = suggestions(&s, "праверка");
+        assert!(v.iter().any(|w| w == "проверка"), "Russian suggestions: {v:?}");
+    }
+
+    fn suggestions(s: &Speller, word: &str) -> Vec<String> {
+        let t = Instant::now();
+        loop {
+            if let Some(v) = s.suggestions("", word) {
+                return v;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "no suggestions");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn ready_words(s: &Speller, key: u64) -> Vec<String> {
+        let t = Instant::now();
+        loop {
+            if let Lookup::Ready(m) = s.lookup(key) {
+                return m.iter().map(|m| m.word.clone()).collect();
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "no result");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
