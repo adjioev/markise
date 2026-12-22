@@ -474,6 +474,13 @@ mod tests {
         assert!(got.contains("<li>[ ] t</li>"), "{got}");
     }
 
+    /// Without footnotes, `[^x]: url` is a link reference definition (CommonMark 4.7).
+    #[test]
+    fn caret_labels_are_link_definitions() {
+        let got = cm("see [^n]\n\n[^n]: https://example.com\n", true);
+        assert_eq!(got, "<p>see <a href=\"https://example.com\">^n</a></p>\n");
+    }
+
     #[test]
     fn code_blocks_have_no_highlighting() {
         let got = cm("```rust extra\nfn main() {}\n```\n", true);

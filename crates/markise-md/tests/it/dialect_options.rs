@@ -44,9 +44,10 @@ fn each_extension_switch_is_independent() {
         "ul\n  li\n    para \"[ ] t\"\n"
     );
     let fnote = "a[^n]\n\n[^n]: x\n";
+    // CommonMark reads `[^n]: x` as a link reference definition, and `[^n]` as its link
     assert_eq!(
         tree(fnote, off(|o| o.footnotes = false)),
-        "para \"a[^n]\"\npara \"[^n]: x\"\n"
+        "para \"a[^n]\"\ndef[^n] \"[^n]: x\"\n"
     );
     let dir = ":::box\ntext\n:::\n";
     assert_eq!(

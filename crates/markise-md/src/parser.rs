@@ -1050,7 +1050,7 @@ impl<'a> Parser<'a> {
                 let defs = if literal {
                     Vec::new()
                 } else {
-                    extract_link_defs(text, &mut block)
+                    extract_link_defs(text, &mut block, self.opts.footnotes)
                 };
                 for d in defs {
                     let mut d = d;
@@ -1129,7 +1129,7 @@ impl<'a> Parser<'a> {
             &mut self.stack[idx].block,
             Block::new(BlockKind::Paragraph, Span::default()),
         );
-        let defs = extract_link_defs(text, &mut block);
+        let defs = extract_link_defs(text, &mut block, self.opts.footnotes);
         let clean = block.clean_line;
         if block.lines.is_empty() {
             // Only definitions: keep them; the caller treats the underline by other rules.
@@ -1172,13 +1172,14 @@ fn blank_between(text: &str, a_end: usize, b_start: usize) -> bool {
 }
 
 /// Removes leading link reference definitions (R3.13.1) from a paragraph and returns them.
-fn extract_link_defs(text: &str, para: &mut Block) -> Vec<Block> {
+/// With `footnotes` on, a label starting with `^` is a footnote's, never a definition's.
+fn extract_link_defs(text: &str, para: &mut Block, footnotes: bool) -> Vec<Block> {
     let mut defs = Vec::new();
     while let Some(first) = para.lines.first() {
         if !first.slice(text).starts_with('[') {
             break;
         }
-        match parse_link_def(text, &para.lines) {
+        match parse_link_def(text, &para.lines, footnotes) {
             Some((def, used)) => {
                 defs.push(def);
                 para.lines.drain(..used);
@@ -1191,14 +1192,14 @@ fn extract_link_defs(text: &str, para: &mut Block) -> Vec<Block> {
 
 /// Parses one link reference definition from the start of `lines`.
 /// Returns the block and the number of lines consumed.
-fn parse_link_def(text: &str, lines: &[Span]) -> Option<(Block, usize)> {
+fn parse_link_def(text: &str, lines: &[Span], footnotes: bool) -> Option<(Block, usize)> {
     let b = text.as_bytes();
     // Cursor over (line index, position)
     let mut li = 0;
     let mut p = lines[0].start;
     let line_end = |li: usize| lines[li].end;
     // label
-    if b[p] != b'[' || b.get(p + 1) == Some(&b'^') {
+    if b[p] != b'[' || (footnotes && b.get(p + 1) == Some(&b'^')) {
         return None;
     }
     p += 1;
