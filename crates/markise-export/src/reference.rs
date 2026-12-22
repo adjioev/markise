@@ -69,9 +69,9 @@ pub fn render_reference(doc: &Document, opts: &ReferenceOptions) -> String {
     render_reference_up_to(doc, opts, None).unwrap_or_default()
 }
 
-/// [`render_reference`], unless the output passes `limit` bytes: rendering stops as soon as
-/// it does (checked after every block and inline node, at any depth), so memory stays near
-/// `limit` plus one node's output.
+/// [`render_reference`], unless the output would be larger than `limit` bytes. Every write
+/// goes through a counting sink that refuses the first write past the limit and drops all
+/// later ones, and every loop stops once it has, so memory stays at most `limit` bytes.
 pub fn render_reference_limited(
     doc: &Document,
     opts: &ReferenceOptions,
@@ -93,25 +93,78 @@ fn render_reference_up_to(
             footnotes: Default::default(),
         },
         opts: *opts,
-        out: String::with_capacity(doc.text().len() * 5 / 4),
+        out: Sink::new(limit.unwrap_or(u64::MAX), doc.text().len() * 5 / 4),
         ref_budget: Cell::new(REF_COPY_BUDGET.max(doc.text().len())),
-        limit: limit.unwrap_or(u64::MAX),
-        over: Cell::new(false),
     };
     let tree = doc.export_tree();
     let blocks = tree.as_deref().unwrap_or_else(|| doc.blocks());
     for b in blocks {
-        r.block(b, false);
-        if r.over.get() {
+        if r.out.is_over() {
             break;
         }
+        r.block(b, false);
     }
-    if r.over.get() {
-        return Err(ReferenceTooLarge {
-            at_least: r.out.len() as u64,
-        });
+    r.out.finish()
+}
+
+/// The output of a limited render: a string that never grows past `limit` bytes. The first
+/// write that would pass it is refused and remembered; every later write is dropped.
+#[derive(Default)]
+struct Sink {
+    buf: String,
+    limit: u64,
+    /// The size the output would have had with the refused write.
+    refused_at: Option<u64>,
+}
+
+impl Sink {
+    fn new(limit: u64, capacity: usize) -> Self {
+        let capacity = capacity.min(usize::try_from(limit).unwrap_or(usize::MAX));
+        Sink {
+            buf: String::with_capacity(capacity),
+            limit,
+            refused_at: None,
+        }
     }
-    Ok(r.out)
+
+    fn push_str(&mut self, s: &str) {
+        if self.refused_at.is_some() {
+            return;
+        }
+        let total = self.buf.len() as u64 + s.len() as u64;
+        if total > self.limit {
+            self.refused_at = Some(total);
+            return;
+        }
+        self.buf.push_str(s);
+    }
+
+    fn push(&mut self, c: char) {
+        self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    fn is_over(&self) -> bool {
+        self.refused_at.is_some()
+    }
+
+    /// Something was written and it does not end with a line break.
+    fn needs_newline(&self) -> bool {
+        !self.buf.is_empty() && !self.buf.ends_with('\n')
+    }
+
+    fn finish(self) -> Result<String, ReferenceTooLarge> {
+        match self.refused_at {
+            Some(at_least) => Err(ReferenceTooLarge { at_least }),
+            None => Ok(self.buf),
+        }
+    }
+}
+
+impl std::fmt::Write for Sink {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
 }
 
 struct Renderer<'a> {
@@ -119,28 +172,15 @@ struct Renderer<'a> {
     text: &'a str,
     inline_ctx: InlineContext,
     opts: ReferenceOptions,
-    out: String,
+    out: Sink,
     /// Reference-definition bytes the rest of the document may still copy.
     ref_budget: Cell<usize>,
-    /// Output size limit (`u64::MAX`: none).
-    limit: u64,
-    /// The output passed `limit`: nothing more is written.
-    over: Cell<bool>,
 }
 
 impl Renderer<'_> {
-    /// `true` once `out` (the whole output so far) is past the limit; from then on every
-    /// writer stops.
-    fn past_limit(&self, out: &str) -> bool {
-        if out.len() as u64 > self.limit {
-            self.over.set(true);
-        }
-        self.over.get()
-    }
-
     /// A line break unless the output is empty or already ends with one (the reference's `cr`).
     fn cr(&mut self) {
-        if !self.out.is_empty() && !self.out.ends_with('\n') {
+        if self.out.needs_newline() {
             self.out.push('\n');
         }
     }
@@ -151,7 +191,7 @@ impl Renderer<'_> {
 
     /// `tight`: the block is a direct child of an item of a tight list.
     fn block(&mut self, b: &Block, tight: bool) {
-        if self.past_limit(&self.out) {
+        if self.out.is_over() {
             return;
         }
         match &b.kind {
@@ -199,6 +239,9 @@ impl Renderer<'_> {
 
     fn children(&mut self, b: &Block, tight: bool) {
         for c in &b.children {
+            if self.out.is_over() {
+                return;
+            }
             self.block(c, tight);
         }
     }
@@ -225,6 +268,9 @@ impl Renderer<'_> {
             self.out.push_str("\">");
         }
         for l in &b.lines {
+            if self.out.is_over() {
+                return;
+            }
             escape_html(l.slice(self.text), &mut self.out);
             self.out.push('\n');
         }
@@ -252,6 +298,9 @@ impl Renderer<'_> {
             }
         }
         for item in &b.children {
+            if self.out.is_over() {
+                return;
+            }
             self.list_item(item, tight);
         }
         self.out.push_str(if ordered { "</ol>\n" } else { "</ul>\n" });
@@ -285,6 +334,9 @@ impl Renderer<'_> {
             let tag = if ri == 0 { "th" } else { "td" };
             self.out.push_str("<tr>\n");
             for (ci, align) in aligns.iter().enumerate() {
+                if self.out.is_over() {
+                    return;
+                }
                 let attr = match align {
                     Align::None => "",
                     Align::Left => " align=\"left\"",
@@ -320,22 +372,22 @@ impl Renderer<'_> {
         self.out = out;
     }
 
-    fn inlines(&self, s: &str, nodes: &[Inline], out: &mut String) {
+    fn inlines(&self, s: &str, nodes: &[Inline], out: &mut Sink) {
         for n in nodes {
-            if self.past_limit(out) {
+            if out.is_over() {
                 return;
             }
             self.inline(s, n, out);
         }
     }
 
-    fn wrap(&self, tag: &str, s: &str, n: &Inline, out: &mut String) {
+    fn wrap(&self, tag: &str, s: &str, n: &Inline, out: &mut Sink) {
         let _ = write!(out, "<{tag}>");
         self.inlines(s, &n.children, out);
         let _ = write!(out, "</{tag}>");
     }
 
-    fn inline(&self, s: &str, n: &Inline, out: &mut String) {
+    fn inline(&self, s: &str, n: &Inline, out: &mut Sink) {
         match &n.kind {
             InlineKind::Text => escape_html(n.span.slice(s), out),
             InlineKind::Escape => escape_html(&s[n.span.start + 1..n.span.end], out),
@@ -388,7 +440,7 @@ impl Renderer<'_> {
         }
     }
 
-    fn link_to(&self, href: &str, label: &str, out: &mut String) {
+    fn link_to(&self, href: &str, label: &str, out: &mut Sink) {
         out.push_str("<a href=\"");
         self.href(href, out);
         out.push_str("\">");
@@ -397,7 +449,7 @@ impl Renderer<'_> {
     }
 
     /// An `href` / `src` value: empty for a dangerous URL in safe mode.
-    fn href(&self, url: &str, out: &mut String) {
+    fn href(&self, url: &str, out: &mut Sink) {
         if self.opts.trusted || !dangerous_url(url) {
             escape_href(url, out);
         }
@@ -412,7 +464,7 @@ fn code_span_text(raw: &str) -> String {
     if strip { c[1..c.len() - 1].to_string() } else { c }
 }
 
-fn title_attr(title: Option<&str>, out: &mut String) {
+fn title_attr(title: Option<&str>, out: &mut Sink) {
     if let Some(t) = title {
         out.push_str(" title=\"");
         escape_html(&decode_refs(t), out);
@@ -422,7 +474,7 @@ fn title_attr(title: Option<&str>, out: &mut String) {
 
 /// An image description as the reference writes `alt`: the text of every node, raw HTML
 /// included, without tags; line breaks as spaces.
-fn alt_text(s: &str, nodes: &[Inline], out: &mut String) {
+fn alt_text(s: &str, nodes: &[Inline], out: &mut Sink) {
     for n in nodes {
         match &n.kind {
             InlineKind::Text | InlineKind::Html | InlineKind::BareUrl { .. } => escape_html(n.span.slice(s), out),
@@ -438,7 +490,7 @@ fn alt_text(s: &str, nodes: &[Inline], out: &mut String) {
 }
 
 /// Text and attribute escaping of the reference renderer: `&`, `<`, `>` and `"` only.
-pub fn escape_html(s: &str, out: &mut String) {
+pub fn escape_html(s: &str, out: &mut impl std::fmt::Write) {
     let mut last = 0;
     for (i, b) in s.bytes().enumerate() {
         let rep = match b {
@@ -448,11 +500,11 @@ pub fn escape_html(s: &str, out: &mut String) {
             b'"' => "&quot;",
             _ => continue,
         };
-        out.push_str(&s[last..i]);
-        out.push_str(rep);
+        let _ = out.write_str(&s[last..i]);
+        let _ = out.write_str(rep);
         last = i + 1;
     }
-    out.push_str(&s[last..]);
+    let _ = out.write_str(&s[last..]);
 }
 
 /// Bytes an `href` keeps as they are (the reference's URL-safe set); `&` and `'` become
@@ -462,16 +514,14 @@ fn href_safe(b: u8) -> bool {
 }
 
 /// A URL as the reference writes it in an attribute.
-pub fn escape_href(url: &str, out: &mut String) {
+pub fn escape_href(url: &str, out: &mut impl std::fmt::Write) {
     for b in url.bytes() {
-        match b {
-            b'&' => out.push_str("&amp;"),
-            b'\'' => out.push_str("&#x27;"),
-            b if href_safe(b) => out.push(b as char),
-            b => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
+        let _ = match b {
+            b'&' => out.write_str("&amp;"),
+            b'\'' => out.write_str("&#x27;"),
+            b if href_safe(b) => out.write_char(b as char),
+            b => write!(out, "%{b:02X}"),
+        };
     }
 }
 
@@ -597,15 +647,47 @@ mod tests {
         assert!(got.contains("<a href=\"uuu") && got.contains("[a]"));
     }
 
-    /// The limited render stops as soon as the output passes the limit.
+    fn limited(md: &str, limit: u64) -> Result<String, ReferenceTooLarge> {
+        let doc = Document::parse(md, ParseOptions::commonmark());
+        render_reference_limited(&doc, &ReferenceOptions::default(), limit)
+    }
+
+    /// The limit is exact at the boundary, also for the very last byte written.
     #[test]
-    fn limited_render_stops_past_the_limit() {
-        let doc = Document::parse("one\n\ntwo\n\nthree\n", ParseOptions::commonmark());
-        let opts = ReferenceOptions::default();
-        let full = render_reference(&doc, &opts);
-        assert_eq!(render_reference_limited(&doc, &opts, full.len() as u64), Ok(full));
-        let err = render_reference_limited(&doc, &opts, 5).unwrap_err();
-        assert_eq!(err.at_least, "<p>one</p>\n".len() as u64);
+    fn limit_is_exact_at_the_boundary() {
+        let one = "<p>one</p>\n";
+        let n = one.len() as u64;
+        assert_eq!(limited("one\n", n), Ok(one.to_string()));
+        assert_eq!(limited("one\n", n + 1), Ok(one.to_string()));
+        assert_eq!(limited("one\n", n - 1), Err(ReferenceTooLarge { at_least: n }));
+        assert_eq!(limited("one\n", 5), Err(ReferenceTooLarge { at_least: 6 }));
+        let three = render_reference(
+            &Document::parse("one\n\ntwo\n\nthree\n", ParseOptions::commonmark()),
+            &ReferenceOptions::default(),
+        );
+        let len = three.len() as u64;
+        assert_eq!(limited("one\n\ntwo\n\nthree\n", len), Ok(three.clone()));
+        assert!(
+            limited("one\n\ntwo\n\nthree\n", len - 1).is_err(),
+            "the final newline counts"
+        );
+    }
+
+    /// A wide header with many short rows writes one empty cell per column and row: the
+    /// render stops at the limit instead of writing all of them.
+    #[test]
+    fn table_bomb_stays_within_the_limit() {
+        let columns = 2_000;
+        let header = format!("{}|\n{}|\n", "|a".repeat(columns), "|-".repeat(columns));
+        let md = format!("{header}{}", "|x|\n".repeat(20_000));
+        let doc = Document::parse(md.as_str(), ParseOptions::gfm());
+        let opts = ReferenceOptions {
+            flavor: Flavor::Gfm,
+            trusted: true,
+        };
+        let limit = 1 << 20;
+        let err = render_reference_limited(&doc, &opts, limit).unwrap_err();
+        assert!(err.at_least > limit && err.at_least <= limit + 64, "{}", err.at_least);
     }
 
     /// The limit holds inside one top-level block: a list whose items expand a long
@@ -618,9 +700,10 @@ mod tests {
         let doc = Document::parse(md.as_str(), ParseOptions::commonmark());
         let limit = 1 << 20;
         let err = render_reference_limited(&doc, &ReferenceOptions::default(), limit).unwrap_err();
-        // stopped within one inline node of the limit, not after the whole list (~50 MB)
+        // refused at the write that passed the limit (one 64 KiB href at most), not after
+        // the whole list (~50 MB)
         assert!(
-            err.at_least > limit && err.at_least < limit + (1 << 18),
+            err.at_least > limit && err.at_least <= limit + (1 << 16) + 64,
             "{}",
             err.at_least
         );
