@@ -1,9 +1,12 @@
 //! Workspace tooling: `cargo xtask <command>` (alias in `.cargo/config.toml`).
 //!
-//! Pure Rust (std, serde_json, toml; `site` renders Markdown with markise-md and markise-export). External tools (`cargo`, `git`) are invoked through
-//! `std::process::Command`. The command structure follows WordCraft's xtask (see NOTICE).
+//! Pure Rust (std, serde_json, toml; `site` renders Markdown with markise-md and markise-export).
+//! External tools (`cargo`, `git`; for `bench-html` also `curl` and the compared Markdown
+//! programs) are invoked through `std::process::Command`. The command structure follows
+//! WordCraft's xtask (see NOTICE).
 
 mod assets;
+mod bench_html;
 mod block_package;
 mod dist;
 mod layers;
@@ -22,6 +25,7 @@ commands:
   heavy    heavy tests (release) and 3000-case incremental properties; excludes known bugs
   dist     build and package release artifacts: `cargo xtask dist --help`
   site     build the website and user guide into target/site/ and check its links
+  bench-html  time HTML export against cmark, cmark-gfm, MD4C, pulldown-cmark: `cargo xtask bench-html --help`
   block-package  build the example block package and its document: `cargo xtask block-package --help`
   version  print the workspace version (the release tag is `v` + this)
 ";
@@ -35,6 +39,7 @@ fn main() -> ExitCode {
         Some("heavy") => cmd_heavy(),
         Some("dist") => dist::run(&root(), &args[1..]),
         Some("site") => site::run(&root(), &args[1..]),
+        Some("bench-html") => bench_html::run(&root(), &args[1..]),
         Some("block-package") => block_package::run(&root(), &args[1..]),
         Some("version") => dist::workspace_version(&root()).map(|v| println!("{v}")),
         Some("-h" | "--help" | "help") | None => {
