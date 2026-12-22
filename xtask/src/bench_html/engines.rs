@@ -48,7 +48,7 @@ impl Engine {
 /// `(id, label, mode, program name, arguments)`; the first entry is the reference.
 type Spec = (&'static str, &'static str, Mode, &'static str, &'static [&'static str]);
 
-const MARKISE_COMPARABLE: &[&str] = &["html", "--trusted", "--no-highlight", "--no-diagrams"];
+const MARKISE_COMPARABLE: &[&str] = &["html", "--commonmark", "--trusted"];
 const GFM_EXTENSIONS: &[&str] = &[
     "--unsafe",
     "-e",

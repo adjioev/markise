@@ -216,4 +216,76 @@ fn html_max_size_and_usage_on_small_input() {
     assert!(out.status.success() && out.stderr.is_empty());
 }
 
+/// `html` with `md` in a temporary file and the given flags: (exit code, stdout, stderr).
+fn html_of(md: &str, flags: &[&str]) -> (Option<i32>, String, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("doc.md");
+    std::fs::write(&src, md).unwrap();
+    let out = bin().arg("html").args(flags).arg(&src).output().unwrap();
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+const DIALECT_SAMPLE: &str =
+    "# Title\n\n| a |\n|---|\n\n~~s~~ $m$ <b>raw</b> [x](javascript:y)\n\n```rust\nfn f() {}\n```\n";
+
+/// `--commonmark`: a fragment as the CommonMark reference renderer writes it, every extension
+/// off, raw HTML and dangerous URLs removed unless `--trusted`.
+#[test]
+fn html_commonmark_fragment() {
+    let (code, safe, _) = html_of(DIALECT_SAMPLE, &["--commonmark"]);
+    assert_eq!(code, Some(0));
+    let code_block = "<pre><code class=\"language-rust\">fn f() {}\n</code></pre>\n";
+    let want = format!(
+        "<h1>Title</h1>\n<p>| a |\n|---|</p>\n<p>~~s~~ $m$ <!-- raw HTML omitted -->raw\
+         <!-- raw HTML omitted --> <a href=\"\">x</a></p>\n{code_block}"
+    );
+    assert_eq!(safe, want);
+    let (_, trusted, _) = html_of(DIALECT_SAMPLE, &["--trusted", "--commonmark"]);
+    assert!(
+        trusted.contains("<b>raw</b> <a href=\"javascript:y\">x</a>"),
+        "{trusted}"
+    );
+}
+
+#[test]
+fn html_gfm_fragment() {
+    let (code, out, _) = html_of(DIALECT_SAMPLE, &["--gfm"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.starts_with("<h1>Title</h1>\n<table>\n<thead>\n<tr>\n<th>a</th>\n"),
+        "{out}"
+    );
+    assert!(out.contains("<p><del>s</del> $m$ "), "{out}");
+}
+
+/// `--fragment`: the page's content in Markise's dialect, without the page around it.
+#[test]
+fn html_fragment_has_no_page() {
+    let (code, out, _) = html_of(DIALECT_SAMPLE, &["--fragment", "--no-highlight"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.starts_with("<h1 id='title'>Title</h1>\n<figure class='table-figure'>"),
+        "{out}"
+    );
+    assert!(!out.contains("<html") && !out.contains("<style"), "{out}");
+}
+
+#[test]
+fn html_mode_flag_conflicts_exit_2() {
+    for flags in [
+        &["--commonmark", "--gfm"][..],
+        &["--fragment", "--commonmark"],
+        &["--commonmark", "--no-highlight"],
+        &["--gfm", "--max-size", "1M"],
+    ] {
+        let (code, stdout, stderr) = html_of("x\n", flags);
+        assert_eq!(code, Some(2), "{flags:?}");
+        assert!(
+            stdout.is_empty() && stderr.starts_with("markise-cli: "),
+            "{flags:?}: {stderr}"
+        );
+    }
+}
+
 mod blocks;

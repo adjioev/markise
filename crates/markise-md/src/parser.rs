@@ -469,7 +469,7 @@ impl<'a> Parser<'a> {
                 }
 
                 // Front matter (first line of the document only, R3.10.1).
-                if line.start == self.doc_start && self.stack.len() == 1 && container == 0 {
+                if self.opts.front_matter && line.start == self.doc_start && self.stack.len() == 1 && container == 0 {
                     let s = &text[line.start..line.content_end];
                     if scan::fm_open(s, self.opts.remap_unicode_punctuation) {
                         if self.fm_has_closer(line.next) {
@@ -507,6 +507,7 @@ impl<'a> Parser<'a> {
                 // Directive marker (ADR 0018): only at document level, always a block of its
                 // own whether it pairs or not, so nothing else here depends on pairing.
                 if ch == b':'
+                    && self.opts.directives
                     && (container == 0 || (container == 1 && matches!(self.stack[1].st, St::Paragraph | St::Table)))
                     && let Some(m) = scan::directive_marker(text, p, c.end)
                 {
@@ -594,6 +595,7 @@ impl<'a> Parser<'a> {
 
                 // Math block (requires a closing line, R3.7.3).
                 if (ch == b'$' || ch == b'\\')
+                    && self.opts.math_blocks
                     && let Some(delim) = scan::math_opener(&text[p..c.end], self.opts.latex_delimiters)
                 {
                     let upto = if matches!(self.stack[container].st, St::Paragraph | St::Table) {
@@ -629,9 +631,10 @@ impl<'a> Parser<'a> {
                     && let Some(end) = scan::html_block_start(b, p, c.end)
                 {
                     self.prepare(&mut container, &mut started);
-                    self.push(St::Html(end), BlockKind::HtmlBlock, p, clean);
+                    // CommonMark 4.6: the line's indentation (up to 3 columns) is part of the
+                    // block's content, so the block starts before it (examples 150, 183, 184)
+                    self.push(St::Html(end), BlockKind::HtmlBlock, c.content_pos(), clean);
                     container = self.stack.len() - 1;
-                    c.advance_to(b, p);
                     break;
                 }
 
@@ -664,6 +667,7 @@ impl<'a> Parser<'a> {
                 // Footnote definition.
                 if ch == b'['
                     && room >= 1
+                    && self.opts.footnotes
                     && let Some((label, after)) = scan::footnote_def_start(b, p, c.end)
                 {
                     self.prepare(&mut container, &mut started);
@@ -712,7 +716,7 @@ impl<'a> Parser<'a> {
                         };
                         // Task box (unordered items only, R3.4.2).
                         let mut task = None;
-                        if !m.ordered && !rest_blank && spaces < 5 {
+                        if self.opts.task_lists && !m.ordered && !rest_blank && spaces < 5 {
                             let (_, tp) = mc.indent(b);
                             if !hinted_from.is_some_and(|hf| tp >= hf) {
                                 task = scan::task_box(b, tp, c.end);
@@ -780,6 +784,7 @@ impl<'a> Parser<'a> {
 
                 // Table: header paragraph line + delimiter row (R3.8.2).
                 if in_para
+                    && self.opts.tables
                     && self.stack[container].block.lines.len() == 1
                     && let Some(aligns) = scan::table_delim_row(b, p, c.end)
                 {
@@ -798,7 +803,7 @@ impl<'a> Parser<'a> {
                 }
 
                 // Table of contents (only where a new paragraph would start).
-                if !tip_para || started {
+                if self.opts.toc && (!tip_para || started) {
                     let tc = matches!(self.stack[container].st, St::Table);
                     if !tc
                         && scan::is_toc_marker(

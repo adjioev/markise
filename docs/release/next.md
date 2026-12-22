@@ -82,6 +82,21 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
 - Footnote references have the same size as superscripts (five sixths of the text, as in a
   browser), in the editor and in PDF and PNG exports.
 
+## Command line
+
+- `markise-cli html --commonmark FILE.md` writes plain CommonMark as an HTML fragment in the
+  CommonMark reference renderer's conventions: every Markise and GFM extension off, no page,
+  stylesheet, classes, heading ids or highlighting. 622 of the 652 CommonMark 0.31.2
+  specification examples are byte-identical to `cmark --unsafe` (with `--trusted`); without
+  `--trusted` raw HTML and unsafe links are left out as `cmark` does by default.
+- `markise-cli html --gfm FILE.md` adds GFM tables, task lists, strikethrough and bare-URL
+  autolinks, written as the GFM reference renderer writes them.
+- `markise-cli html --fragment FILE.md` writes only the content of the usual page.
+- **Fixed:** an HTML block indented by one to three spaces keeps that indentation in exports
+  (CommonMark examples 150, 183 and 184).
+
+See [Export → Command line](https://github.com/adjioev/markise/blob/main/docs/user/export.md#command-line).
+
 ## Tags
 
 - `#tags` in the text and `tags:` (or `tag:`) in the front matter — lists, one item per line, or

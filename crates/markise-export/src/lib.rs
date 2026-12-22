@@ -24,6 +24,7 @@ pub mod model;
 pub mod output;
 pub mod pandoc;
 pub mod process;
+pub mod reference;
 pub mod sanitize;
 pub mod vars;
 
@@ -39,6 +40,7 @@ use markise_md::inline::{
 use markise_md::slug::{SlugTracker, slug};
 use markise_md::{Align, Block, BlockKind, Document, MathDelim, frontmatter};
 use markise_theme::{Theme, TokenKind, TokenLook, TokenRun};
+pub use reference::{Flavor, ReferenceOptions, render_reference};
 
 /// Syntax highlighting of fenced code in export.
 #[derive(Clone, Debug, Default, PartialEq)]

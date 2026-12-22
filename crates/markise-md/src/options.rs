@@ -54,6 +54,23 @@ pub struct ParseOptions {
     /// paragraph with a tag, not a heading, also outside [`ParseOptions::strict`] mode
     /// (spec 06 V1.6 b).
     pub tags: bool,
+    /// GFM tables (R3.8). Default on.
+    pub tables: bool,
+    /// GFM task list items `- [ ]` / `- [x]` (R3.4.2). Default on.
+    pub task_lists: bool,
+    /// GFM strikethrough `~~x~~`. Default on.
+    pub strikethrough: bool,
+    /// Footnote definitions `[^label]: …` and their references (R3.12). Default on.
+    pub footnotes: bool,
+    /// YAML front matter opened by `---` on the first line (R3.10.1). Default on.
+    pub front_matter: bool,
+    /// Table of contents markers `[toc]` (R3.11.1). Default on.
+    pub toc: bool,
+    /// Fenced directives `:::name` … `:::` (ADR 0018). Default on.
+    pub directives: bool,
+    /// Display math blocks `$$` … `$$` (R3.7.1; `\[` … `\]` also needs
+    /// [`ParseOptions::latex_delimiters`]). Default on.
+    pub math_blocks: bool,
 }
 
 impl Default for ParseOptions {
@@ -79,6 +96,64 @@ impl Default for ParseOptions {
             wikilinks: true,
             critic_markup: true,
             tags: true,
+            tables: true,
+            task_lists: true,
+            strikethrough: true,
+            footnotes: true,
+            front_matter: true,
+            toc: true,
+            directives: true,
+            math_blocks: true,
+        }
+    }
+}
+
+impl ParseOptions {
+    /// Plain CommonMark 0.31.2: every Markise and GFM extension off (`markise-cli html
+    /// --commonmark`). Some dialect decisions of spec 01 still apply; they are listed in
+    /// `crates/markise-export/tests/conformance-expected-failures.txt`.
+    pub fn commonmark() -> Self {
+        ParseOptions {
+            strict: true,
+            inline_math: false,
+            legacy_inline_math: false,
+            latex_delimiters: false,
+            code_math: false,
+            subscript: false,
+            superscript: false,
+            highlight: false,
+            alerts: false,
+            callouts: false,
+            diagrams: false,
+            auto_links: false,
+            remap_unicode_punctuation: false,
+            strict_number_start: true,
+            block_html: true,
+            emoji: false,
+            smart_punctuation_render: false,
+            wikilinks: false,
+            critic_markup: false,
+            tags: false,
+            tables: false,
+            task_lists: false,
+            strikethrough: false,
+            footnotes: false,
+            front_matter: false,
+            toc: false,
+            directives: false,
+            math_blocks: false,
+        }
+    }
+
+    /// GitHub Flavored Markdown: [`ParseOptions::commonmark`] plus tables, task lists,
+    /// strikethrough and bare-URL autolinks (`markise-cli html --gfm`).
+    pub fn gfm() -> Self {
+        ParseOptions {
+            tables: true,
+            task_lists: true,
+            strikethrough: true,
+            auto_links: true,
+            ..ParseOptions::commonmark()
         }
     }
 }

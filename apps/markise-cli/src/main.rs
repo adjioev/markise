@@ -3,6 +3,7 @@
 //! ```text
 //! markise-cli roundtrip <file>          parse + serialize; exit 1 and print a diff on change
 //! markise-cli html <file> [-o <out>] [--max-size <size>]   export HTML (spec 03 DOM contract) to stdout or <out>
+//! markise-cli html --commonmark <file>   an HTML fragment as the CommonMark reference renderer writes it
 //! markise-cli theme-import <theme.css> [--json]   import a CSS theme (spec 03 §2), print summary + report
 //! markise-cli blocks check [--json] <file.md>...   a document's blocks against its package; exit 0, 1 or 2
 //! markise-cli blocks docs [...]                    a package's reference as Markdown
@@ -16,15 +17,16 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use markise_export::{
-    CodeHighlight, HtmlOptions, LARGE_HTML_BYTES, LimitedError, human_bytes, render_document, render_document_limited,
-    toc_count,
+    CodeHighlight, Flavor, HtmlOptions, LARGE_HTML_BYTES, LimitedError, ReferenceOptions, human_bytes, render_body,
+    render_document, render_document_limited, render_reference, toc_count,
 };
 use markise_md::{Document, ParseOptions};
 
 const USAGE: &str = "usage:
   markise-cli roundtrip <file>
   markise-cli html <file> [-o <out.html>] [--trusted] [--no-highlight | --inline-colors] [--no-diagrams]
-                    [--max-size <size>]
+                    [--fragment] [--max-size <size>]
+  markise-cli html (--commonmark | --gfm) <file> [-o <out.html>] [--trusted]
   markise-cli theme-import <theme.css> [--json]
   markise-cli blocks check [--json] <file.md>...
   markise-cli blocks docs [--package <archive or folder> | --binding <blocks.config.json>] [--lang <tag>]
@@ -38,6 +40,16 @@ const USAGE: &str = "usage:
                     <size>: bytes, or with a K/M/G suffix (decimal), e.g. 500M. Without it,
                     HTML above 200M is written with a warning on stderr (every [TOC] lists
                     all headings, so many [TOC] blocks make very large files)
+  --fragment        only the document's content (the inside of `#write`): no page, no stylesheet
+  --commonmark      plain CommonMark 0.31.2: every Markise and GFM extension off (tables, task
+                    lists, strikethrough, autolinks, math, diagrams, highlight, sub/superscript,
+                    emoji, wikilinks, CriticMarkup, tags, callouts, directives, [TOC], footnotes,
+                    front matter), written as the CommonMark reference renderer writes it: an
+                    HTML fragment without classes, heading ids or code highlighting. Raw HTML
+                    becomes <!-- raw HTML omitted --> and javascript:/vbscript:/file:/data: URLs
+                    are emptied unless --trusted (then like `cmark --unsafe`)
+  --gfm             as --commonmark plus GFM tables, task lists, strikethrough and bare-URL
+                    autolinks, written as the GFM reference renderer writes them
 
   blocks check      check each document's blocks against the package it is bound to, as the app
                     reads them, with no question, no network and nothing written. Prints
@@ -101,19 +113,121 @@ fn parse_size(s: &str) -> Option<u64> {
     num.trim().parse::<u64>().ok()?.checked_mul(mul)
 }
 
-fn html(
-    path: &str,
-    out: Option<&str>,
+/// What `markise-cli html` writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HtmlMode {
+    /// The styled page (spec 03 DOM contract).
+    Page,
+    /// The same content without the page around it.
+    Fragment,
+    /// A fragment in a reference renderer's conventions, the document parsed in that dialect.
+    Reference(Flavor),
+}
+
+/// The arguments of `markise-cli html`.
+struct HtmlArgs<'a> {
+    file: &'a str,
+    out: Option<&'a str>,
+    mode: HtmlMode,
     trusted: bool,
     highlight: CodeHighlight,
     diagrams: bool,
     max_size: Option<u64>,
-) -> Result<ExitCode, String> {
-    let text = read_markdown(path)?;
+}
+
+const MODE_CONFLICT: &str = "markise-cli: --commonmark, --gfm and --fragment exclude each other";
+const REFERENCE_FLAGS: &str =
+    "markise-cli: --commonmark and --gfm take only -o and --trusted (no highlighting, diagrams or size limit)";
+
+impl<'a> HtmlArgs<'a> {
+    fn parse(rest: &'a [String]) -> Result<Self, String> {
+        let mut a = HtmlArgs {
+            file: "",
+            out: None,
+            mode: HtmlMode::Page,
+            trusted: false,
+            highlight: CodeHighlight::Classes,
+            diagrams: true,
+            max_size: None,
+        };
+        let mut file = None;
+        let mut page_only_flag = false;
+        let mut it = rest.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "-o" | "--output" => a.out = Some(it.next().ok_or(USAGE)?.as_str()),
+                "--trusted" => a.trusted = true,
+                "--commonmark" => a.set_mode(HtmlMode::Reference(Flavor::CommonMark))?,
+                "--gfm" => a.set_mode(HtmlMode::Reference(Flavor::Gfm))?,
+                "--fragment" => a.set_mode(HtmlMode::Fragment)?,
+                "--no-diagrams" => {
+                    a.diagrams = false;
+                    page_only_flag = true;
+                }
+                "--max-size" => {
+                    a.max_size = Some(parse_size(it.next().ok_or(USAGE)?).ok_or(USAGE)?);
+                    page_only_flag = true;
+                }
+                "--no-highlight" => {
+                    a.highlight = CodeHighlight::Off;
+                    page_only_flag = true;
+                }
+                "--inline-colors" => {
+                    a.highlight = CodeHighlight::inline_from(&markise_theme::Theme::light());
+                    page_only_flag = true;
+                }
+                f if file.is_none() && !f.starts_with('-') => file = Some(f),
+                _ => return Err(USAGE.to_string()),
+            }
+        }
+        if page_only_flag && matches!(a.mode, HtmlMode::Reference(_)) {
+            return Err(REFERENCE_FLAGS.to_string());
+        }
+        a.file = file.ok_or(USAGE)?;
+        Ok(a)
+    }
+
+    fn set_mode(&mut self, mode: HtmlMode) -> Result<(), String> {
+        if self.mode != HtmlMode::Page {
+            return Err(MODE_CONFLICT.to_string());
+        }
+        self.mode = mode;
+        Ok(())
+    }
+}
+
+fn html(args: &HtmlArgs<'_>) -> Result<ExitCode, String> {
+    let text = read_markdown(args.file)?;
+    let html = match args.mode {
+        HtmlMode::Reference(flavor) => reference_html(text, flavor, args.trusted),
+        HtmlMode::Page | HtmlMode::Fragment => match markise_html(text, args)? {
+            Some(html) => html,
+            None => return Ok(ExitCode::from(1)),
+        },
+    };
+    write_output(args.out, &html)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--commonmark` / `--gfm`: the document parsed in that dialect, written as its reference
+/// renderer does.
+fn reference_html(text: String, flavor: Flavor, trusted: bool) -> String {
+    let parse = match flavor {
+        Flavor::CommonMark => ParseOptions::commonmark(),
+        Flavor::Gfm => ParseOptions::gfm(),
+    };
+    let doc = Document::parse(text, parse);
+    render_reference(&doc, &ReferenceOptions { flavor, trusted })
+}
+
+/// The page (or `--fragment`) in Markise's dialect; `None` when `--max-size` refused it (the
+/// reason is on stderr).
+fn markise_html(text: String, args: &HtmlArgs<'_>) -> Result<Option<String>, String> {
+    let path = args.file;
     let mut doc = Document::parse(
         text,
         ParseOptions {
-            diagrams,
+            diagrams: args.diagrams,
             ..ParseOptions::default()
         },
     );
@@ -122,10 +236,13 @@ fn html(
     doc.set_export_leaves_out_section_metadata(sections);
     let opts = HtmlOptions {
         fallback_title: Path::new(path).file_stem().and_then(|s| s.to_str()).map(str::to_string),
-        trusted,
-        highlight,
+        trusted: args.trusted,
+        highlight: args.highlight.clone(),
         ..Default::default()
     };
+    if args.mode == HtmlMode::Fragment {
+        return Ok(Some(render_body(&doc, &opts)));
+    }
     // issue #29: every [TOC] lists all headings, so the page can be gigabytes: refuse above
     // --max-size (the size is exact, counted without keeping the page), else warn
     let why = |bytes: u64| {
@@ -136,7 +253,7 @@ fn html(
             n => format!("{size} because the document has {n} tables of contents"),
         }
     };
-    let html = match max_size {
+    let html = match args.max_size {
         Some(max) => match render_document_limited(&doc, &opts, max) {
             Ok((html, _)) => html,
             Err(LimitedError::Cancelled) => return Err("cancelled".into()),
@@ -146,7 +263,7 @@ fn html(
                     why(size.bytes),
                     human_bytes(max)
                 );
-                return Ok(ExitCode::from(1));
+                return Ok(None);
             }
         },
         None => render_document(&doc, &opts),
@@ -157,43 +274,23 @@ fn html(
             why(html.len() as u64)
         );
     }
+    Ok(Some(html))
+}
+
+fn write_output(out: Option<&str>, html: &str) -> Result<(), String> {
     match out {
-        Some(o) => std::fs::write(o, html).map_err(|e| format!("{o}: {e}"))?,
+        Some(o) => std::fs::write(o, html).map_err(|e| format!("{o}: {e}")),
         None => {
             let mut stdout = std::io::stdout().lock();
-            stdout.write_all(html.as_bytes()).map_err(|e| e.to_string())?;
+            stdout.write_all(html.as_bytes()).map_err(|e| e.to_string())
         }
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     match args {
         [cmd, file] if cmd == "roundtrip" => roundtrip(file),
-        [cmd, rest @ ..] if cmd == "html" => {
-            let mut file = None;
-            let mut out = None;
-            let mut trusted = false;
-            let mut highlight = CodeHighlight::Classes;
-            let mut diagrams = true;
-            let mut max_size = None;
-            let mut it = rest.iter();
-            while let Some(a) = it.next() {
-                match a.as_str() {
-                    "-o" | "--output" => out = Some(it.next().ok_or(USAGE)?.as_str()),
-                    "--trusted" => trusted = true,
-                    "--no-diagrams" => diagrams = false,
-                    "--max-size" => {
-                        max_size = Some(parse_size(it.next().ok_or(USAGE)?).ok_or(USAGE)?);
-                    }
-                    "--no-highlight" => highlight = CodeHighlight::Off,
-                    "--inline-colors" => highlight = CodeHighlight::inline_from(&markise_theme::Theme::light()),
-                    f if file.is_none() && !f.starts_with('-') => file = Some(f),
-                    _ => return Err(USAGE.to_string()),
-                }
-            }
-            html(file.ok_or(USAGE)?, out, trusted, highlight, diagrams, max_size)
-        }
+        [cmd, rest @ ..] if cmd == "html" => html(&HtmlArgs::parse(rest)?),
         [cmd, rest @ ..] if cmd == "theme-import" => {
             let mut file = None;
             let mut json = false;

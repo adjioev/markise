@@ -57,7 +57,8 @@ fn front_matter_cut(text: &str, bom: usize, doc: &Document, opts: &ParseOptions)
     let Some(first) = Lines::new(text, bom).next() else {
         return false;
     };
-    crate::scan::fm_open(&text[first.start..first.content_end], opts.remap_unicode_punctuation)
+    opts.front_matter
+        && crate::scan::fm_open(&text[first.start..first.content_end], opts.remap_unicode_punctuation)
         && !doc
             .top(0)
             .is_some_and(|t| matches!(t.block.kind, crate::BlockKind::FrontMatter { .. }))

@@ -6,58 +6,56 @@
 //! `*.md` in `$MARKISE_BENCH_HTML_CORPUS` when it is set (for example `target/bench-html/corpus`
 //! after `cargo xtask bench-html --fetch-only`).
 //!
-//! Two settings, as in the CLI comparison: `comparable` = `--trusted --no-highlight
-//! --no-diagrams`; `defaults` = `markise-cli html` without flags (only up to 1 MiB: the default
-//! export renders every math block to SVG, which takes seconds on the 10 MiB file).
+//! Two settings, as in the CLI comparison: `commonmark` = `--commonmark --trusted` (CommonMark
+//! dialect, reference-renderer fragment); `defaults` = `markise-cli html` without flags (only up
+//! to 1 MiB: the default export renders every math block to SVG, which takes seconds on the
+//! 10 MiB file).
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use markise_corpus::{Profile, generate_profile};
-use markise_export::{CodeHighlight, HtmlOptions, render_document};
+use markise_export::{CodeHighlight, Flavor, HtmlOptions, ReferenceOptions, render_document, render_reference};
 use markise_md::{Document, ParseOptions};
 
 /// Above the 1 MiB input (the generator writes slightly more than asked), below the 10 MiB one.
 const DEFAULTS_MAX_BYTES: usize = 2 << 20;
 
-struct Setting {
-    name: &'static str,
-    diagrams: bool,
-    options: HtmlOptions,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    CommonMark,
+    Defaults,
 }
 
-fn settings() -> [Setting; 2] {
-    let comparable = HtmlOptions {
-        trusted: true,
-        highlight: CodeHighlight::Off,
-        ..Default::default()
-    };
-    let defaults = HtmlOptions {
-        highlight: CodeHighlight::Classes,
-        ..Default::default()
-    };
-    [
-        Setting {
-            name: "comparable",
-            diagrams: false,
-            options: comparable,
-        },
-        Setting {
-            name: "defaults",
-            diagrams: true,
-            options: defaults,
-        },
-    ]
+impl Setting {
+    fn name(self) -> &'static str {
+        match self {
+            Setting::CommonMark => "commonmark",
+            Setting::Defaults => "defaults",
+        }
+    }
 }
 
-/// What `markise-cli html` does between reading the file and writing the page.
-fn export(text: &str, setting: &Setting) -> String {
-    let options = ParseOptions {
-        diagrams: setting.diagrams,
-        ..ParseOptions::default()
-    };
-    let mut doc = Document::parse(text, options);
-    let sections = doc.authoring() == Some(markise_md::SECTIONS_DIALECT);
-    doc.set_export_leaves_out_section_metadata(sections);
-    render_document(&doc, &setting.options)
+/// What `markise-cli html` does between reading the file and writing the output.
+fn export(text: &str, setting: Setting) -> String {
+    match setting {
+        Setting::CommonMark => {
+            let doc = Document::parse(text, ParseOptions::commonmark());
+            let options = ReferenceOptions {
+                flavor: Flavor::CommonMark,
+                trusted: true,
+            };
+            render_reference(&doc, &options)
+        }
+        Setting::Defaults => {
+            let mut doc = Document::parse(text, ParseOptions::default());
+            let sections = doc.authoring() == Some(markise_md::SECTIONS_DIALECT);
+            doc.set_export_leaves_out_section_metadata(sections);
+            let options = HtmlOptions {
+                highlight: CodeHighlight::Classes,
+                ..Default::default()
+            };
+            render_document(&doc, &options)
+        }
+    }
 }
 
 fn inputs() -> Vec<(String, String)> {
@@ -98,15 +96,15 @@ fn fetched_corpus() -> Vec<(String, String)> {
 
 fn bench(c: &mut Criterion) {
     let inputs = inputs();
-    for setting in settings() {
-        let mut group = c.benchmark_group(format!("html_export_{}", setting.name));
+    for setting in [Setting::CommonMark, Setting::Defaults] {
+        let mut group = c.benchmark_group(format!("html_export_{}", setting.name()));
         group.sample_size(10);
         for (name, text) in &inputs {
-            if setting.name == "defaults" && text.len() > DEFAULTS_MAX_BYTES {
+            if setting == Setting::Defaults && text.len() > DEFAULTS_MAX_BYTES {
                 continue;
             }
             group.throughput(criterion::Throughput::Bytes(text.len() as u64));
-            group.bench_function(name.as_str(), |b| b.iter(|| export(text, &setting)));
+            group.bench_function(name.as_str(), |b| b.iter(|| export(text, setting)));
         }
         group.finish();
     }

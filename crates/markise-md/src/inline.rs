@@ -841,7 +841,7 @@ impl<'a> P<'a> {
             q += 1;
         }
         let n = q - pos;
-        if n == 2 {
+        if n == 2 && self.opts.strikethrough {
             let (left, right, _, _) = self.flanking(pos, q);
             let node = self.push(InlineKind::Text, pos, q);
             if left || right {
