@@ -841,11 +841,12 @@ impl<'a> P<'a> {
             q += 1;
         }
         let n = q - pos;
-        if n == 2 && self.opts.strikethrough {
+        let single = self.opts.single_tilde_strikethrough && !self.opts.subscript;
+        if self.opts.strikethrough && (n == 2 || (n == 1 && single)) {
             let (left, right, _, _) = self.flanking(pos, q);
             let node = self.push(InlineKind::Text, pos, q);
             if left || right {
-                self.add_delim(node, b'~', 2, left, right);
+                self.add_delim(node, b'~', n, left, right);
             }
             return Some(q);
         }
@@ -1161,6 +1162,7 @@ impl<'a> P<'a> {
     fn open_bracket(&mut self, pos: usize, image: bool) -> usize {
         // Footnote reference [^label]
         if !image
+            && self.opts.footnotes
             && self.b[pos] == b'['
             && self.b.get(pos + 1) == Some(&b'^')
             && let Some(close) = footnote_label_end(self.b, pos + 2)
@@ -1587,7 +1589,8 @@ impl<'a> P<'a> {
             let key = if d.ch == b'*' || d.ch == b'_' {
                 (d.ch, d.can_open, d.orig % 3)
             } else {
-                (d.ch, false, 0)
+                // `~` runs of one and two tildes pair only with their own length
+                (d.ch, false, d.orig)
             };
             let ob = openers_bottom.get(&key).copied().unwrap_or(bottom);
             let mut oi = d.prev;
@@ -1604,7 +1607,7 @@ impl<'a> P<'a> {
                             && !(od.orig.is_multiple_of(3) && d.orig.is_multiple_of(3));
                         !odd
                     } else {
-                        od.count == 2 && d.count == 2
+                        od.count == d.count
                     };
                     if ok {
                         found = Some(o);
@@ -1630,7 +1633,7 @@ impl<'a> P<'a> {
                         (1, InlineKind::Emph)
                     }
                 }
-                b'~' => (2, InlineKind::Strike),
+                b'~' => (d.count, InlineKind::Strike),
                 _ => (2, InlineKind::Highlight),
             };
             let on = od.node as usize;

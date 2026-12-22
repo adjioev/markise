@@ -71,6 +71,16 @@ pub struct ParseOptions {
     /// Display math blocks `$$` … `$$` (R3.7.1; `\[` … `\]` also needs
     /// [`ParseOptions::latex_delimiters`]). Default on.
     pub math_blocks: bool,
+    /// A `|` inside a code span stays in its table cell (R3.8). Default on; off, it ends the
+    /// cell, as in GFM (only `\|` keeps a pipe in a cell there). A `|` inside inline math
+    /// stays in the cell while [`ParseOptions::inline_math`] is on.
+    pub table_pipes_in_code: bool,
+    /// Ordered list items take a task box too (`1. [x] done`), as in GFM. Default off: only
+    /// bullet items do (R3.4.2).
+    pub ordered_task_lists: bool,
+    /// `~x~` is strikethrough as well as `~~x~~`, as in GFM. Default off. Only while
+    /// [`ParseOptions::subscript`] is off: with it on, a single `~` stays subscript.
+    pub single_tilde_strikethrough: bool,
 }
 
 impl Default for ParseOptions {
@@ -104,6 +114,9 @@ impl Default for ParseOptions {
             toc: true,
             directives: true,
             math_blocks: true,
+            table_pipes_in_code: true,
+            ordered_task_lists: false,
+            single_tilde_strikethrough: false,
         }
     }
 }
@@ -142,16 +155,22 @@ impl ParseOptions {
             toc: false,
             directives: false,
             math_blocks: false,
+            table_pipes_in_code: false,
+            ordered_task_lists: false,
+            single_tilde_strikethrough: false,
         }
     }
 
-    /// GitHub Flavored Markdown: [`ParseOptions::commonmark`] plus tables, task lists,
-    /// strikethrough and bare-URL autolinks (`markise-cli html --gfm`).
+    /// GitHub Flavored Markdown: [`ParseOptions::commonmark`] plus tables, task lists (also in
+    /// ordered lists), strikethrough (also with single tildes) and bare-URL autolinks
+    /// (`markise-cli html --gfm`). Pipes in code spans end table cells, as in GFM.
     pub fn gfm() -> Self {
         ParseOptions {
             tables: true,
             task_lists: true,
+            ordered_task_lists: true,
             strikethrough: true,
+            single_tilde_strikethrough: true,
             auto_links: true,
             ..ParseOptions::commonmark()
         }

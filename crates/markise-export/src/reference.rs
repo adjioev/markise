@@ -15,7 +15,9 @@
 
 use std::fmt::Write as _;
 
-use markise_md::inline::{Inline, InlineContext, InlineKind, decode_entity, decode_refs, parse_inlines, unescape};
+use markise_md::inline::{
+    Inline, InlineContext, InlineKind, decode_entity, decode_refs, parse_inlines_bounded, unescape,
+};
 use markise_md::{Align, Block, BlockKind, Document};
 
 /// Which reference renderer's conventions to follow.
@@ -40,14 +42,46 @@ pub struct ReferenceOptions {
 /// What raw HTML becomes in safe mode.
 const RAW_HTML_OMITTED: &str = "<!-- raw HTML omitted -->";
 
-/// Data URLs safe mode keeps (images only).
-const SAFE_DATA_PREFIXES: [&str; 4] = ["image/png", "image/gif", "image/jpeg", "image/webp"];
+/// Media types of the `data:` URLs safe mode keeps (images only). The type must end there
+/// (`;` or `,` follows); the reference renderer only compares the prefix, so it also keeps
+/// `data:image/pngfoo,…`, which this does not.
+const SAFE_DATA_TYPES: [&str; 4] = ["image/png", "image/gif", "image/jpeg", "image/webp"];
+
+/// Bytes of reference definitions one paragraph, heading or cell may copy into its links
+/// (each reference link copies its definition's destination and title). References past it
+/// are written as text, so a long definition used thousands of times cannot exhaust memory.
+pub const REF_COPY_BUDGET: usize = 16 << 20;
+
+/// Why [`render_reference_limited`] wrote nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReferenceTooLarge {
+    /// Bytes written when the limit was passed: the whole output is at least this large.
+    pub at_least: u64,
+}
 
 /// URL schemes safe mode removes.
 const DANGEROUS_SCHEMES: [&str; 3] = ["javascript:", "vbscript:", "file:"];
 
 /// `doc` as an HTML fragment in the reference renderer's conventions.
 pub fn render_reference(doc: &Document, opts: &ReferenceOptions) -> String {
+    render_reference_up_to(doc, opts, None).unwrap_or_default()
+}
+
+/// [`render_reference`], unless the output passes `limit` bytes: rendering stops at the first
+/// top-level block past it, so memory stays near `limit` plus that block.
+pub fn render_reference_limited(
+    doc: &Document,
+    opts: &ReferenceOptions,
+    limit: u64,
+) -> Result<String, ReferenceTooLarge> {
+    render_reference_up_to(doc, opts, Some(limit))
+}
+
+fn render_reference_up_to(
+    doc: &Document,
+    opts: &ReferenceOptions,
+    limit: Option<u64>,
+) -> Result<String, ReferenceTooLarge> {
     let mut r = Renderer {
         text: doc.text(),
         doc,
@@ -62,8 +96,12 @@ pub fn render_reference(doc: &Document, opts: &ReferenceOptions) -> String {
     let blocks = tree.as_deref().unwrap_or_else(|| doc.blocks());
     for b in blocks {
         r.block(b, false);
+        let written = r.out.len() as u64;
+        if limit.is_some_and(|l| written > l) {
+            return Err(ReferenceTooLarge { at_least: written });
+        }
     }
-    r.out
+    Ok(r.out)
 }
 
 struct Renderer<'a> {
@@ -101,9 +139,9 @@ impl Renderer<'_> {
                 self.out.push_str("<hr />\n");
             }
             BlockKind::FencedCode { info, .. } => {
-                let info = info.slice(self.text);
-                let lang = unescape(&decode_refs(info.split([' ', '\t']).next().unwrap_or("")));
-                self.code(&lang, b);
+                let info = info_text(info.slice(self.text));
+                let lang = info.split(is_info_space).next().unwrap_or("");
+                self.code(lang, b);
             }
             BlockKind::IndentedCode => self.code("", b),
             BlockKind::MathBlock { .. } => self.code("math", b),
@@ -208,7 +246,8 @@ impl Renderer<'_> {
     }
 
     fn table(&mut self, b: &Block, aligns: &[Align]) {
-        let rows = markise_md::table::cell_spans(self.text, b);
+        let rules = markise_md::table::CellRules::of(self.doc.options());
+        let rows = markise_md::table::cell_spans(self.text, b, rules);
         self.cr();
         self.out.push_str("<table>\n<thead>\n");
         for (ri, row) in rows.iter().enumerate() {
@@ -246,7 +285,7 @@ impl Renderer<'_> {
     }
 
     fn inline_content(&mut self, content: &str) {
-        let nodes = parse_inlines(content, self.doc.options(), &self.inline_ctx);
+        let nodes = parse_inlines_bounded(content, self.doc.options(), &self.inline_ctx, REF_COPY_BUDGET);
         let mut out = std::mem::take(&mut self.out);
         self.inlines(content, &nodes, &mut out);
         self.out = out;
@@ -415,8 +454,20 @@ fn dangerous_url(url: &str) -> bool {
         return false;
     }
     let rest = &url["data:".len()..];
-    let safe_image = |p: &&str| rest.len() >= p.len() && rest.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes());
-    !SAFE_DATA_PREFIXES.iter().any(safe_image)
+    let media_type = rest.split([';', ',']).next().unwrap_or("");
+    let is_media_type = rest.len() > media_type.len();
+    !(is_media_type && SAFE_DATA_TYPES.iter().any(|t| media_type.eq_ignore_ascii_case(t)))
+}
+
+/// An info string as the reference reads it: entities decoded first, then backslash escapes
+/// (so a decoded `&#32;` separates words and `\&amp;` reads `&`), before the first word is taken.
+fn info_text(raw: &str) -> String {
+    unescape(&decode_refs(raw))
+}
+
+/// The characters that end the first word of an info string (the reference's `isspace`).
+fn is_info_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
 
 #[cfg(test)]
@@ -481,10 +532,65 @@ mod tests {
         assert_eq!(got, "<p>see <a href=\"https://example.com\">^n</a></p>\n");
     }
 
+    /// A safe `data:` image needs the whole media type: `image/pngfoo` is not PNG (the
+    /// reference keeps it, comparing only the prefix).
+    #[test]
+    fn data_urls_need_a_whole_image_type() {
+        assert!(!dangerous_url("data:image/png;base64,AA"));
+        assert!(!dangerous_url("DATA:Image/WebP,AA"));
+        assert!(dangerous_url("data:image/pngfoo,AA"));
+        assert!(dangerous_url("data:image/png"));
+        assert!(dangerous_url("data:text/html,<b>"));
+        assert!(dangerous_url("JavaScript:alert(1)"));
+    }
+
+    /// Entities and escapes of an info string are decoded before its first word is taken.
+    #[test]
+    fn info_string_is_decoded_before_the_first_word() {
+        let got = cm("``` a&#32;b\nx\n```\n\n``` \\&amp;c\ny\n```\n", true);
+        let want = "<pre><code class=\"language-a\">x\n</code></pre>\n\
+                    <pre><code class=\"language-&amp;c\">y\n</code></pre>\n";
+        assert_eq!(got, want);
+    }
+
+    /// A long definition used by many references copies at most [`REF_COPY_BUDGET`] bytes
+    /// per paragraph; the references past it are text.
+    #[test]
+    fn reference_copies_are_bounded() {
+        let url = "u".repeat(1 << 20);
+        let refs = "[a] ".repeat(64);
+        let md = format!("{refs}\n\n[a]: {url}\n");
+        let got = cm(&md, true);
+        assert!(got.len() < 2 * REF_COPY_BUDGET, "{} bytes", got.len());
+        assert!(got.contains("<a href=\"uuu") && got.contains("[a]"));
+    }
+
+    /// The limited render stops after the first top-level block past the limit.
+    #[test]
+    fn limited_render_stops_past_the_limit() {
+        let doc = Document::parse("one\n\ntwo\n\nthree\n", ParseOptions::commonmark());
+        let opts = ReferenceOptions::default();
+        let full = render_reference(&doc, &opts);
+        assert_eq!(render_reference_limited(&doc, &opts, full.len() as u64), Ok(full));
+        let err = render_reference_limited(&doc, &opts, 5).unwrap_err();
+        assert_eq!(err.at_least, "<p>one</p>\n".len() as u64);
+    }
+
     #[test]
     fn code_blocks_have_no_highlighting() {
         let got = cm("```rust extra\nfn main() {}\n```\n", true);
         assert_eq!(got, "<pre><code class=\"language-rust\">fn main() {}\n</code></pre>\n");
+    }
+
+    /// As `cmark-gfm`: ordered task items, single-tilde strikethrough, pipes in code split cells.
+    #[test]
+    fn gfm_ordered_tasks_single_tildes_and_cell_pipes() {
+        let got = gfm("1. [x] done\n\n~one~ ~~two~~ ~~~three~~~\n\n| a | b |\n|---|---|\n| `x|y` |\n");
+        let want = "<ol>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> done</li>\n</ol>\n\
+            <p><del>one</del> <del>two</del> ~~~three~~~</p>\n\
+            <table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n\
+            <tbody>\n<tr>\n<td>`x</td>\n<td>y`</td>\n</tr>\n</tbody>\n</table>\n";
+        assert_eq!(got, want);
     }
 
     #[test]

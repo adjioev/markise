@@ -1,26 +1,53 @@
 //! GFM tables: cell access and pretty-printing of new/edited tables (R3.8).
 
 use crate::block::{Align, Block, BlockKind};
+use crate::options::ParseOptions;
 use crate::scan;
 use crate::text::{Span, display_width};
 use crate::ticks::TickRuns;
 
+/// Which inline spans keep a `|` inside one table cell (R3.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellRules {
+    /// Code spans ([`ParseOptions::table_pipes_in_code`]).
+    pub code_spans: bool,
+    /// Inline math `$…$` ([`ParseOptions::inline_math`]).
+    pub math: bool,
+}
+
+impl CellRules {
+    /// The rules of a document parsed with `opts`.
+    pub fn of(opts: &ParseOptions) -> Self {
+        CellRules {
+            code_spans: opts.table_pipes_in_code,
+            math: opts.inline_math,
+        }
+    }
+}
+
+impl Default for CellRules {
+    /// Markise's default dialect: both keep their pipes.
+    fn default() -> Self {
+        CellRules::of(&ParseOptions::default())
+    }
+}
+
 /// Cell spans of a table block: `rows[0]` is the header, the delimiter row is skipped.
-pub fn cell_spans(text: &str, table: &Block) -> Vec<Vec<Span>> {
+pub fn cell_spans(text: &str, table: &Block, rules: CellRules) -> Vec<Vec<Span>> {
     let b = text.as_bytes();
     table
         .lines
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != 1)
-        .map(|(_, l)| scan::split_table_row(b, l.start, l.end))
+        .map(|(_, l)| scan::split_table_row(b, l.start, l.end, rules))
         .collect()
 }
 
 /// Cell spans of one table row line (one entry of a table block's `lines`, not the delimiter
 /// row). Lets callers address a few rows of a large table without splitting all of them.
-pub fn row_cells(text: &str, line: Span) -> Vec<Span> {
-    scan::split_table_row(text.as_bytes(), line.start, line.end)
+pub fn row_cells(text: &str, line: Span, rules: CellRules) -> Vec<Span> {
+    scan::split_table_row(text.as_bytes(), line.start, line.end, rules)
 }
 
 /// A table as plain data (raw Markdown per cell).
@@ -32,12 +59,13 @@ pub struct TableModel {
 }
 
 impl TableModel {
-    pub fn from_block(text: &str, table: &Block) -> Self {
+    /// The cells of `table`, split by `rules` (the document's [`CellRules`]).
+    pub fn from_block(text: &str, table: &Block, rules: CellRules) -> Self {
         let aligns = match &table.kind {
             BlockKind::Table { aligns } => aligns.clone(),
             _ => Vec::new(),
         };
-        let rows = cell_spans(text, table)
+        let rows = cell_spans(text, table, rules)
             .into_iter()
             .map(|r| r.into_iter().map(|s| s.slice(text).to_string()).collect())
             .collect();
@@ -51,6 +79,12 @@ impl TableModel {
 
 /// Escapes unescaped `|` outside code spans and inline math; removes newlines (R3.8.4).
 pub fn escape_cell(s: &str) -> String {
+    escape_cell_with(s, CellRules::default())
+}
+
+/// [`escape_cell`] for a dialect's [`CellRules`]: a pipe is left alone only inside the spans
+/// that keep it in the cell there, so the row splits back into the same cells.
+pub fn escape_cell_with(s: &str, rules: CellRules) -> String {
     let s: String = s.replace("\r\n", " ").replace(['\n', '\r'], " ");
     let b = s.as_bytes();
     let mut out = String::with_capacity(s.len() + 4);
@@ -60,7 +94,7 @@ pub fn escape_cell(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'\\' => i += 2,
-            b'`' => {
+            b'`' if rules.code_spans => {
                 let mut q = i;
                 while q < b.len() && b[q] == b'`' {
                     q += 1;
@@ -71,7 +105,7 @@ pub fn escape_cell(s: &str) -> String {
                     None => q,
                 };
             }
-            b'$' => {
+            b'$' if rules.math => {
                 let close = s[i + 1..].find('$').map(|p| i + 1 + p);
                 match close {
                     Some(c) if c > i + 1 && !matches!(b[i + 1], b' ' | b'\t') => i = c + 1,
@@ -96,6 +130,8 @@ pub fn escape_cell(s: &str) -> String {
 pub struct PrettyStyle {
     /// Omit outer pipes (only honoured with more than one column).
     pub no_outer_pipes: bool,
+    /// The document's cell rules: which pipes need escaping ([`escape_cell_with`]).
+    pub cells: CellRules,
 }
 
 const MIN_WIDTH: usize = 4;
@@ -161,7 +197,7 @@ pub fn pretty_print(model: &TableModel, style: &PrettyStyle) -> Vec<String> {
             .iter()
             .map(|r| {
                 (0..n)
-                    .map(|i| escape_cell(r.get(i).map(String::as_str).unwrap_or("")))
+                    .map(|i| escape_cell_with(r.get(i).map(String::as_str).unwrap_or(""), style.cells))
                     .collect()
             })
             .collect(),
@@ -182,16 +218,17 @@ pub fn pretty_print(model: &TableModel, style: &PrettyStyle) -> Vec<String> {
 /// Renders a single row in a "minimal" style (one space margins), used when editing a table
 /// that is not pretty-printed (A8).
 pub fn plain_row(cells: &[String], style: &PrettyStyle) -> String {
-    let cells: Vec<String> = cells.iter().map(|c| escape_cell(c)).collect();
+    let cells: Vec<String> = cells.iter().map(|c| escape_cell_with(c, style.cells)).collect();
     let n = cells.len();
     join_row(cells, style, n)
 }
 
 /// `true` when every row of the table already has the pretty-printed layout (A8).
-pub fn is_pretty(text: &str, table: &Block) -> bool {
-    let model = TableModel::from_block(text, table);
+pub fn is_pretty(text: &str, table: &Block, rules: CellRules) -> bool {
+    let model = TableModel::from_block(text, table, rules);
     let style = PrettyStyle {
         no_outer_pipes: !has_outer_pipes(text, table),
+        cells: rules,
     };
     let lines = pretty_print(&model, &style);
     lines.len() == table.lines.len() && lines.iter().zip(&table.lines).all(|(a, l)| a == l.slice(text))
@@ -240,7 +277,11 @@ mod tests {
             aligns: vec![Align::Center, Align::None],
             rows: vec![vec!["日本".into(), "h".into()], vec!["x".into(), "".into()]],
         };
-        let lines = pretty_print(&m, &PrettyStyle { no_outer_pipes: true });
+        let style = PrettyStyle {
+            no_outer_pipes: true,
+            ..PrettyStyle::default()
+        };
+        let lines = pretty_print(&m, &style);
         assert_eq!(lines, ["日本 | h", ":--: | ----", " x   |"]);
     }
 }

@@ -714,9 +714,10 @@ impl<'a> Parser<'a> {
                         } else {
                             (base + spaces, false)
                         };
-                        // Task box (unordered items only, R3.4.2).
+                        // Task box (unordered items only, R3.4.2; ordered too in GFM).
                         let mut task = None;
-                        if self.opts.task_lists && !m.ordered && !rest_blank && spaces < 5 {
+                        let task_kind = !m.ordered || self.opts.ordered_task_lists;
+                        if self.opts.task_lists && task_kind && !rest_blank && spaces < 5 {
                             let (_, tp) = mc.indent(b);
                             if !hinted_from.is_some_and(|hf| tp >= hf) {
                                 task = scan::task_box(b, tp, c.end);
@@ -789,7 +790,8 @@ impl<'a> Parser<'a> {
                     && let Some(aligns) = scan::table_delim_row(b, p, c.end)
                 {
                     let header = self.stack[container].block.lines[0];
-                    let cols = scan::split_table_row(b, header.start, header.end).len();
+                    let rules = crate::table::CellRules::of(self.opts);
+                    let cols = scan::split_table_row(b, header.start, header.end, rules).len();
                     if cols == aligns.len() {
                         let o = &mut self.stack[container];
                         o.st = St::Table;

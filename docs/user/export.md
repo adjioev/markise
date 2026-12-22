@@ -44,7 +44,7 @@ writes them.
 Raw HTML and links: without `--trusted`, raw HTML is written as `<!-- raw HTML omitted -->` and
 `javascript:`, `vbscript:`, `file:` and (except PNG, GIF, JPEG and WebP images) `data:` links
 become empty, as `cmark` does by default. `--trusted` keeps both, as `cmark --unsafe`.
-`--commonmark` and `--gfm` take only `-o` and `--trusted`.
+`--commonmark` and `--gfm` take only `-o`, `--trusted` and `--max-size`.
 
 ## Callouts
 

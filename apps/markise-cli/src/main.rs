@@ -18,7 +18,8 @@ use std::process::ExitCode;
 
 use markise_export::{
     CodeHighlight, Flavor, HtmlOptions, LARGE_HTML_BYTES, LimitedError, ReferenceOptions, human_bytes, render_body,
-    render_document, render_document_limited, render_reference, toc_count,
+    render_body_limited, render_document, render_document_limited, render_reference, render_reference_limited,
+    toc_count,
 };
 use markise_md::{Document, ParseOptions};
 
@@ -26,7 +27,7 @@ const USAGE: &str = "usage:
   markise-cli roundtrip <file>
   markise-cli html <file> [-o <out.html>] [--trusted] [--no-highlight | --inline-colors] [--no-diagrams]
                     [--fragment] [--max-size <size>]
-  markise-cli html (--commonmark | --gfm) <file> [-o <out.html>] [--trusted]
+  markise-cli html (--commonmark | --gfm) <file> [-o <out.html>] [--trusted] [--max-size <size>]
   markise-cli theme-import <theme.css> [--json]
   markise-cli blocks check [--json] <file.md>...
   markise-cli blocks docs [--package <archive or folder> | --binding <blocks.config.json>] [--lang <tag>]
@@ -137,7 +138,7 @@ struct HtmlArgs<'a> {
 
 const MODE_CONFLICT: &str = "markise-cli: --commonmark, --gfm and --fragment exclude each other";
 const REFERENCE_FLAGS: &str =
-    "markise-cli: --commonmark and --gfm take only -o and --trusted (no highlighting, diagrams or size limit)";
+    "markise-cli: --commonmark and --gfm take only -o, --trusted and --max-size (no highlighting or diagrams)";
 
 impl<'a> HtmlArgs<'a> {
     fn parse(rest: &'a [String]) -> Result<Self, String> {
@@ -164,10 +165,7 @@ impl<'a> HtmlArgs<'a> {
                     a.diagrams = false;
                     page_only_flag = true;
                 }
-                "--max-size" => {
-                    a.max_size = Some(parse_size(it.next().ok_or(USAGE)?).ok_or(USAGE)?);
-                    page_only_flag = true;
-                }
+                "--max-size" => a.max_size = Some(parse_size(it.next().ok_or(USAGE)?).ok_or(USAGE)?),
                 "--no-highlight" => {
                     a.highlight = CodeHighlight::Off;
                     page_only_flag = true;
@@ -198,30 +196,63 @@ impl<'a> HtmlArgs<'a> {
 
 fn html(args: &HtmlArgs<'_>) -> Result<ExitCode, String> {
     let text = read_markdown(args.file)?;
-    let html = match args.mode {
-        HtmlMode::Reference(flavor) => reference_html(text, flavor, args.trusted),
-        HtmlMode::Page | HtmlMode::Fragment => match markise_html(text, args)? {
-            Some(html) => html,
-            None => return Ok(ExitCode::from(1)),
-        },
+    let rendered = match args.mode {
+        HtmlMode::Reference(flavor) => reference_html(text, flavor, args),
+        HtmlMode::Page | HtmlMode::Fragment => markise_html(text, args)?,
+    };
+    let Some(html) = rendered else {
+        return Ok(ExitCode::from(1)); // refused by --max-size, the reason is on stderr
     };
     write_output(args.out, &html)?;
     Ok(ExitCode::SUCCESS)
 }
 
+/// The `--max-size` refusal on stderr; `size` names the output's size.
+fn refuse(path: &str, size: &str, max: u64) {
+    eprintln!(
+        "markise-cli: refusing to export {path}: the HTML would be {size} (--max-size {})",
+        human_bytes(max)
+    );
+}
+
+/// The warning for an output above [`LARGE_HTML_BYTES`] written without `--max-size`.
+fn warn_if_large(path: &str, bytes: usize, size: impl FnOnce(u64) -> String) {
+    if bytes as u64 > LARGE_HTML_BYTES {
+        eprintln!(
+            "markise-cli: warning: the HTML export of {path} is {}",
+            size(bytes as u64)
+        );
+    }
+}
+
 /// `--commonmark` / `--gfm`: the document parsed in that dialect, written as its reference
-/// renderer does.
-fn reference_html(text: String, flavor: Flavor, trusted: bool) -> String {
+/// renderer does; `None` when `--max-size` refused it.
+fn reference_html(text: String, flavor: Flavor, args: &HtmlArgs<'_>) -> Option<String> {
     let parse = match flavor {
         Flavor::CommonMark => ParseOptions::commonmark(),
         Flavor::Gfm => ParseOptions::gfm(),
     };
     let doc = Document::parse(text, parse);
-    render_reference(&doc, &ReferenceOptions { flavor, trusted })
+    let opts = ReferenceOptions {
+        flavor,
+        trusted: args.trusted,
+    };
+    let Some(max) = args.max_size else {
+        let html = render_reference(&doc, &opts);
+        warn_if_large(args.file, html.len(), human_bytes);
+        return Some(html);
+    };
+    match render_reference_limited(&doc, &opts, max) {
+        Ok(html) => Some(html),
+        Err(too_large) => {
+            let size = format!("more than {}", human_bytes(too_large.at_least));
+            refuse(args.file, &size, max);
+            None
+        }
+    }
 }
 
-/// The page (or `--fragment`) in Markise's dialect; `None` when `--max-size` refused it (the
-/// reason is on stderr).
+/// The page (or `--fragment`) in Markise's dialect; `None` when `--max-size` refused it.
 fn markise_html(text: String, args: &HtmlArgs<'_>) -> Result<Option<String>, String> {
     let path = args.file;
     let mut doc = Document::parse(
@@ -240,9 +271,7 @@ fn markise_html(text: String, args: &HtmlArgs<'_>) -> Result<Option<String>, Str
         highlight: args.highlight.clone(),
         ..Default::default()
     };
-    if args.mode == HtmlMode::Fragment {
-        return Ok(Some(render_body(&doc, &opts)));
-    }
+    let fragment = args.mode == HtmlMode::Fragment;
     // issue #29: every [TOC] lists all headings, so the page can be gigabytes: refuse above
     // --max-size (the size is exact, counted without keeping the page), else warn
     let why = |bytes: u64| {
@@ -253,28 +282,28 @@ fn markise_html(text: String, args: &HtmlArgs<'_>) -> Result<Option<String>, Str
             n => format!("{size} because the document has {n} tables of contents"),
         }
     };
-    let html = match args.max_size {
-        Some(max) => match render_document_limited(&doc, &opts, max) {
-            Ok((html, _)) => html,
-            Err(LimitedError::Cancelled) => return Err("cancelled".into()),
-            Err(LimitedError::TooLarge(size)) => {
-                eprintln!(
-                    "markise-cli: refusing to export {path}: the HTML would be {} (--max-size {})",
-                    why(size.bytes),
-                    human_bytes(max)
-                );
-                return Ok(None);
-            }
-        },
-        None => render_document(&doc, &opts),
+    let Some(max) = args.max_size else {
+        let html = if fragment {
+            render_body(&doc, &opts)
+        } else {
+            render_document(&doc, &opts)
+        };
+        warn_if_large(path, html.len(), why);
+        return Ok(Some(html));
     };
-    if html.len() as u64 > LARGE_HTML_BYTES {
-        eprintln!(
-            "markise-cli: warning: the HTML export of {path} is {}",
-            why(html.len() as u64)
-        );
+    let limited = if fragment {
+        render_body_limited(&doc, &opts, max)
+    } else {
+        render_document_limited(&doc, &opts, max).map(|(html, _)| html)
+    };
+    match limited {
+        Ok(html) => Ok(Some(html)),
+        Err(LimitedError::Cancelled) => Err("cancelled".into()),
+        Err(LimitedError::TooLarge(size)) => {
+            refuse(path, &why(size.bytes), max);
+            Ok(None)
+        }
     }
-    Ok(Some(html))
 }
 
 fn write_output(out: Option<&str>, html: &str) -> Result<(), String> {

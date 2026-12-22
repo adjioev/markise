@@ -277,7 +277,7 @@ fn html_mode_flag_conflicts_exit_2() {
         &["--commonmark", "--gfm"][..],
         &["--fragment", "--commonmark"],
         &["--commonmark", "--no-highlight"],
-        &["--gfm", "--max-size", "1M"],
+        &["--gfm", "--no-diagrams"],
     ] {
         let (code, stdout, stderr) = html_of("x\n", flags);
         assert_eq!(code, Some(2), "{flags:?}");
@@ -285,6 +285,19 @@ fn html_mode_flag_conflicts_exit_2() {
             stdout.is_empty() && stderr.starts_with("markise-cli: "),
             "{flags:?}: {stderr}"
         );
+    }
+}
+
+/// `--max-size` and its refusal apply in every mode (exit 1, nothing written).
+#[test]
+fn html_max_size_in_every_mode() {
+    for mode in ["--fragment", "--commonmark", "--gfm"] {
+        let (code, stdout, stderr) = html_of(DIALECT_SAMPLE, &[mode, "--max-size", "10"]);
+        assert_eq!(code, Some(1), "{mode}: {stderr}");
+        assert!(stdout.is_empty() && stderr.contains("refusing"), "{mode}: {stderr}");
+        let (code, stdout, stderr) = html_of(DIALECT_SAMPLE, &[mode, "--max-size", "1M"]);
+        assert_eq!(code, Some(0), "{mode}: {stderr}");
+        assert!(!stdout.is_empty() && stderr.is_empty(), "{mode}: {stderr}");
     }
 }
 

@@ -334,14 +334,16 @@ pub fn plan_set_table_cell(
     if !matches!(b.kind, BlockKind::Table { .. }) {
         return Err(OpError::WrongKind);
     }
-    let mut model = TableModel::from_block(&text, &b);
+    let rules = table::CellRules::of(doc.options());
+    let mut model = TableModel::from_block(&text, &b, rules);
     if row >= model.rows.len() || col >= model.columns() {
         return Err(OpError::OutOfRange);
     }
     let style = PrettyStyle {
         no_outer_pipes: !table::has_outer_pipes(&text, &b),
+        cells: rules,
     };
-    let pretty = table::is_pretty(&text, &b);
+    let pretty = table::is_pretty(&text, &b, rules);
     let n = model.columns();
     for r in &mut model.rows {
         r.resize(n, String::new());

@@ -91,7 +91,12 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
   `--trusted` raw HTML and unsafe links are left out as `cmark` does by default.
 - `markise-cli html --gfm FILE.md` adds GFM tables, task lists, strikethrough and bare-URL
   autolinks, written as the GFM reference renderer writes them.
+  Like cmark-gfm, it reads task boxes in ordered lists and `~one~` as strikethrough, and a `|`
+  inside a code span ends a table cell (only `\|` keeps it).
+- `--max-size` works with `--fragment`, `--commonmark` and `--gfm` too.
 - `markise-cli html --fragment FILE.md` writes only the content of the usual page.
+- **Changed:** with inline math turned off, a `|` between `$` signs
+  in a table row ends the cell, as any other `|` does; edited cells escape it.
 - **Fixed:** an HTML block indented by one to three spaces keeps that indentation in exports
   (CommonMark examples 150, 183 and 184).
 

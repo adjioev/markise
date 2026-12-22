@@ -36,7 +36,12 @@ impl Document {
         let line = b.lines.partition_point(|l| l.start + origin <= at).saturating_sub(1);
         let row = line.saturating_sub(1);
         let l = b.lines[if line == 1 { 0 } else { line }];
-        let cells = table::row_cells(self.text(), markise_doc::Span::new(l.start + origin, l.end + origin));
+        let rules = table::CellRules::of(self.options());
+        let cells = table::row_cells(
+            self.text(),
+            markise_doc::Span::new(l.start + origin, l.end + origin),
+            rules,
+        );
         let col = cells
             .partition_point(|c| c.start <= at)
             .saturating_sub(1)
@@ -138,7 +143,13 @@ impl Document {
             "table.alignRight" => m.aligns[col] = Align::Right,
             _ => return Err(PlanError::Unsupported),
         }
-        let lines = table::pretty_print(&m, &PrettyStyle::default());
+        let lines = table::pretty_print(
+            &m,
+            &PrettyStyle {
+                cells: table::CellRules::of(self.options()),
+                ..PrettyStyle::default()
+            },
+        );
         let first = t.rows[0].start;
         let last = t.rows.last().unwrap();
         let line_start = self.text()[..last.start].rfind('\n').map_or(0, |i| i + 1);
@@ -151,7 +162,11 @@ impl Document {
                 text.push_str(continuation);
             }
             if i == if row == 0 { 0 } else { row + 1 } {
-                let cells = table::row_cells(l, markise_doc::Span::new(0, l.len()));
+                let cells = table::row_cells(
+                    l,
+                    markise_doc::Span::new(0, l.len()),
+                    table::CellRules::of(self.options()),
+                );
                 caret = first + text.len() + cells[col].start;
             }
             text.push_str(l);
@@ -232,7 +247,13 @@ impl Document {
             aligns: vec![Align::None; cols],
             rows: vec![vec![String::new(); cols]; rows + 1],
         };
-        let lines = table::pretty_print(&m, &PrettyStyle::default());
+        let lines = table::pretty_print(
+            &m,
+            &PrettyStyle {
+                cells: table::CellRules::of(self.options()),
+                ..PrettyStyle::default()
+            },
+        );
         let text = self.text();
         let eol = self.line_ending().as_str();
         let at = req.selection.primary().focus.offset.min(text.len());
@@ -287,7 +308,11 @@ impl Document {
             }
             ins.push_str(&prefix);
             if i == 0 {
-                let cells = table::row_cells(l, markise_doc::Span::new(0, l.len()));
+                let cells = table::row_cells(
+                    l,
+                    markise_doc::Span::new(0, l.len()),
+                    table::CellRules::of(self.options()),
+                );
                 caret = range.start + ins.len() + cells[0].start;
             }
             ins.push_str(l);

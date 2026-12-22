@@ -79,10 +79,13 @@ fn strikethrough_switch() {
 fn gfm_preset() {
     let g = ParseOptions::gfm();
     assert!(g.tables && g.task_lists && g.strikethrough && g.auto_links);
+    assert!(g.ordered_task_lists && g.single_tilde_strikethrough && !g.table_pipes_in_code);
     let rest = ParseOptions {
         tables: false,
         task_lists: false,
+        ordered_task_lists: false,
         strikethrough: false,
+        single_tilde_strikethrough: false,
         auto_links: false,
         ..g
     };
@@ -102,4 +105,116 @@ fn html_block_keeps_first_line_indent() {
     d.edit(0..1, "b");
     assert_eq!(d.blocks(), parse(d.text()).blocks());
     assert_eq!(d.serialize(), "b\n\n  <div>\n");
+}
+
+fn cells(md: &str, opts: ParseOptions) -> Vec<Vec<String>> {
+    let doc = Document::parse(md, opts);
+    let table = &doc.tree()[0];
+    assert!(matches!(table.kind, BlockKind::Table { .. }), "{}", debug_tree(&doc));
+    let rules = table::CellRules::of(doc.options());
+    let rows = table::cell_spans(doc.text(), table, rules);
+    let text = |c: &Span| c.slice(doc.text()).to_string();
+    rows.iter().map(|r| r.iter().map(text).collect()).collect()
+}
+
+/// GFM: only `\|` keeps a pipe in a cell; code spans and (with math off) `$…$` do not.
+/// Markise's dialect keeps pipes inside code spans and inline math.
+#[test]
+fn table_pipes_follow_the_dialect() {
+    let md = "| a | b | c |\n|---|---|---|\n| `x|y` | $p|q$ | t |\n";
+    let markise = cells(md, ParseOptions::default());
+    assert_eq!(markise[1], ["`x|y`", "$p|q$", "t"]);
+    let gfm = cells(md, ParseOptions::gfm());
+    assert_eq!(gfm[1], ["`x", "y`", "$p", "q$", "t"]);
+    // the header is counted the same way: with math on, `$a|b$` is one header cell
+    let header = "| $a|b$ | c |\n|---|---|\n";
+    assert!(matches!(
+        Document::parse(header, ParseOptions::default()).tree()[0].kind,
+        BlockKind::Table { .. }
+    ));
+    let math_off = ParseOptions {
+        inline_math: false,
+        ..ParseOptions::default()
+    };
+    assert_eq!(tree(header, math_off), "para \"| $a|b$ | c |\\n|---|---|\"\n");
+}
+
+/// Written cells escape exactly the pipes the dialect would split at.
+#[test]
+fn table_cell_escaping_follows_the_dialect() {
+    let gfm = table::CellRules::of(&ParseOptions::gfm());
+    assert_eq!(table::escape_cell_with("`a|b` $c|d$", gfm), "`a\\|b` $c\\|d$");
+    assert_eq!(table::escape_cell("`a|b` $c|d$"), "`a|b` $c|d$");
+}
+
+/// GFM task items in ordered lists too; Markise's dialect keeps them to bullet items.
+#[test]
+fn ordered_task_items_in_gfm_only() {
+    let md = "1. [x] done\n";
+    assert_eq!(tree(md, ParseOptions::gfm()), "ol\n  li[x]\n    para \"done\"\n");
+    assert_eq!(tree(md, ParseOptions::default()), "ol\n  li\n    para \"[x] done\"\n");
+}
+
+fn has_strike(md: &str, opts: &ParseOptions) -> bool {
+    let nodes = inline::parse_inlines(md, opts, &inline::InlineContext::default());
+    nodes.iter().any(|n| n.kind == inline::InlineKind::Strike)
+}
+
+/// GFM: `~x~` is strikethrough as well; runs of different length do not pair; with
+/// subscript on (Markise's dialect) a single tilde stays subscript.
+#[test]
+fn single_tilde_strikethrough_in_gfm_only() {
+    assert!(has_strike("~one~", &ParseOptions::gfm()));
+    assert!(!has_strike("~one~~", &ParseOptions::gfm()));
+    assert!(!has_strike("~one~", &ParseOptions::default()));
+    let both = ParseOptions {
+        single_tilde_strikethrough: true,
+        ..ParseOptions::default()
+    };
+    assert!(!has_strike("~one~", &both), "subscript keeps the single tilde");
+    assert!(has_strike("~~two~~", &both));
+}
+
+/// `footnotes: false` reads `[^n]` as a reference link even when the context knows the label.
+#[test]
+fn footnote_refs_follow_the_switch() {
+    let mut ctx = inline::InlineContext::default();
+    ctx.footnotes.insert(inline::normalize_label("n"));
+    let is_ref = |opts: &ParseOptions| {
+        let nodes = inline::parse_inlines("a[^n]", opts, &ctx);
+        nodes
+            .iter()
+            .any(|n| matches!(n.kind, inline::InlineKind::FootnoteRef { .. }))
+    };
+    assert!(is_ref(&ParseOptions::default()));
+    assert!(!is_ref(&ParseOptions::commonmark()));
+}
+
+/// Enter on a typed (still literal) first line: `---` opens front matter and `:::name` a
+/// directive only while those switches are on.
+#[test]
+fn enter_rules_follow_the_switches() {
+    use markise_doc::{EditBehavior, PlanRequest, Selection, planners};
+    let enter = |src: &str, opts: ParseOptions| {
+        let mut doc = Document::parse(src, opts);
+        doc.set_hints(&HintSet::from_hints([LiteralHint::new(0, HintOrigin::EnterPending)]));
+        let req = PlanRequest {
+            selection: Selection::caret(src.len()),
+            ..Default::default()
+        };
+        let plan = doc.plan(planners::NEWLINE, &req).unwrap();
+        plan.steps.iter().fold(src.to_string(), |t, s| s.patches.apply_to(&t))
+    };
+    assert_eq!(enter("---", ParseOptions::default()), "---\n\n---");
+    assert_eq!(enter(":::box", ParseOptions::default()), ":::box\n\n:::");
+    let fm_off = ParseOptions {
+        front_matter: false,
+        ..ParseOptions::default()
+    };
+    assert_eq!(enter("---", fm_off), "---");
+    let dir_off = ParseOptions {
+        directives: false,
+        ..ParseOptions::default()
+    };
+    assert_eq!(enter(":::box", dir_off), ":::box");
 }
