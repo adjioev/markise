@@ -11,7 +11,9 @@ Existing entry points cover the work moved out of default tests (#98):
 | Adversarial parser/inline scaling | `cargo bench -p markise-md --bench parse -- md-adversarial` |
 | Wikilink close-search speed | `cargo bench -p markise-md --bench parse -- md-wikilinks-adversarial` |
 | Diagram rendering speed | `cargo bench -p markise-blocks --bench diagram` |
-| TOC export expansion | `cargo bench -p markise-export` |
+| TOC export expansion | `cargo bench -p markise-export --bench toc` |
+| HTML export in-process (parse + render) | `cargo bench -p markise-export --bench html_export` |
+| HTML export per process vs cmark, cmark-gfm, MD4C, pulldown-cmark | `cargo xtask bench-html` ([method and results](../benchmarks/html/README.md)) |
 | Large-document edit latency | `cargo bench -p markise-engine --bench typing` |
 | `:::` blocks on large documents | `cargo bench -p markise-engine --bench directives` |
 | Native block views on large documents | `cargo bench -p markise-engine --bench native_blocks` |
