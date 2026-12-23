@@ -1,5 +1,6 @@
 //! M0 benchmarks: parse and serialize of the 1 MB / 10 MB corpus (NFR-2/3/8), keystroke
-//! re-parse in a 10 MB document (NFR-4 budget share) and inline parsing.
+//! re-parse in a 10 MB document (NFR-4 budget share), edits in a 1 MB task list and inline
+//! parsing.
 //!
 //! Corpus: `scripts/gen-bench-corpus.sh` writes `benches/corpus/*.md`; when absent the same
 //! deterministic text is generated in memory.
@@ -105,6 +106,61 @@ fn bench_inline(c: &mut Criterion) {
     g.finish();
 }
 
+/// A 1 MB task list: a bullet and an ordered list whose items start with block syntax after
+/// the box (literal task text, owner 2026-12-23).
+fn task_lists_1mb() -> String {
+    let mut s = String::new();
+    let mut i = 0;
+    while s.len() < 1 << 19 {
+        s.push_str(&format!("- [ ] # task {i} words\n"));
+        i += 1;
+    }
+    s.push('\n');
+    while s.len() < 1 << 20 {
+        s.push_str(&format!("{}. [x] > task {i} words\n", i + 1));
+        i += 1;
+    }
+    s
+}
+
+/// Editing in the middle of a 1 MB task list: typing a letter, Enter with a new item, and
+/// toggling a box (each undone again). Every edit re-parses one item (nested restart).
+fn bench_task_list(c: &mut Criterion) {
+    let text = task_lists_1mb();
+    let mut g = c.benchmark_group("md-tasks");
+    g.sample_size(50);
+    g.bench_function("parse-1mb", |b| {
+        b.iter(|| Document::parse(black_box(text.as_str()), ParseOptions::default()))
+    });
+    for needle in ["# task 9000 words", "> task 30000 words"] {
+        let line = text.find(needle).unwrap();
+        let end = line + needle.len();
+        let item = if needle.starts_with('#') {
+            "\n- [ ] new"
+        } else {
+            "\n30001. [ ] new"
+        };
+        let edits = [
+            ("type", line + 7..line + 7, "x"),
+            ("enter", end..end, item),
+            ("toggle", line - 3..line - 2, "x"),
+        ];
+        for (what, r, ins) in edits {
+            let mut doc = Document::parse(text.as_str(), ParseOptions::default());
+            let undo = r.start..r.start + ins.len();
+            let old = text[r.clone()].to_string();
+            let kind = if needle.starts_with('#') { "bullet" } else { "ordered" };
+            g.bench_function(format!("{what}-{kind}-1mb"), |b| {
+                b.iter(|| {
+                    doc.edit(r.clone(), ins);
+                    doc.edit(undo.clone(), &old);
+                })
+            });
+        }
+    }
+    g.finish();
+}
+
 /// Adversarial inputs (review P2 #6): parse + inline parse must stay linear.
 fn bench_adversarial(c: &mut Criterion) {
     let mut g = c.benchmark_group("md-adversarial");
@@ -152,6 +208,7 @@ criterion_group!(
     benches,
     bench_parse_serialize,
     bench_keystroke,
+    bench_task_list,
     bench_inline,
     bench_adversarial,
     bench_wikilinks

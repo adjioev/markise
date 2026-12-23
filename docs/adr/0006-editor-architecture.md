@@ -1488,10 +1488,11 @@ below and proposed for `99-open-questions.md`):
   2 MB ordered list: letters p99 0.64 ms, but Enter (split + renumbering ~15 000 following items)
   p50 27 ms / max 43 ms — over the 12 ms budget. Follow-up: a marker-renumbering fast path in
   `markise-md` (digits-only marker patches update numbers and spans without a re-parse).
-- **Not in M2c** (→ M2d/M2e/later): ordered task items (MT-1), table/code/math/front-matter Enter
-  rules (S-2.4–S-2.6), the Cmd+K clipboard prefill (needs clipboard reading), C47 image atomic
-  deletion, C53, C54, the formatting toolbar (spec 04 §3.2, P1), Select Line by sentence, in-app
-  key-binding editor, OS quote preference, source-mode rules (M2d).
+- **Not in M2c** (→ M2d/M2e/later): ordered task items (MT-1; done 2026-12-23, §19),
+  table/code/math/front-matter Enter rules (S-2.4–S-2.6), the Cmd+K clipboard prefill (needs
+  clipboard reading), C47 image atomic deletion, C53, C54, the formatting toolbar (spec 04 §3.2,
+  P1), Select Line by sentence, in-app key-binding editor, OS quote preference, source-mode rules
+  (M2d).
 
 ## 16. Implementation notes: M2d slice 1 — the source editor core (2026-10-28)
 
@@ -1713,6 +1714,33 @@ review mark in a huge paragraph is found by parsing the paragraph each frame
 (`suggestion_at`). These predate this change and are follow-ups.
 
 [`EXACT_QUERY_LIMIT`]: ../../crates/markise-md/src/edit/inline_fmt.rs
+
+## 19. Implementation notes: task lists as in GFM (owner, 2026-12-23)
+
+Branch `feature/editor-task-lists`. The editor dialect (`ParseOptions::default()`) turns on the two
+task switches that PR #306 added for `markise-cli html --gfm`:
+
+- `ordered_task_lists`: `1. [x] done` is a task item (spec 99 C57, the code follow-up MT-1). The
+  number and delimiter stay in the file; the editor and every export draw the box in place of the
+  number, as for a bullet task item. Enter continues `2. [ ] `, `[ ] ` typed at the start of an
+  ordered item's first paragraph converts, the box toggles as one undo step, Backspace at the first
+  item unwraps it with its box (C46, as for bullets). Paragraph → Task List on an ordered list adds
+  boxes and keeps the numbers; a list whose items all have boxes counts as a task list (the toolbar's
+  checked state), so Ordered List there removes the boxes. Task boxes are exposed to assistive
+  technology as checkbox nodes with their state and a `Click` action (bullet and ordered alike).
+- `literal_task_text`: after a box the rest of the line is the item's paragraph text
+  (`- [x] # a` is the text `# a`). The typing rules follow: no literal hint and no Enter rule
+  apply after a box (`after_literal_task_box`), so `# h` typed there stays text and Enter
+  continues the list.
+- Incremental re-parse: the full-parse fallback #306 added in `prepare_nested` (a container
+  reconstructed on a task item's marker line) cannot be reached for a tree parsed with literal task
+  text, since nothing opens after a box; it stays as a guard with a `debug_assert`. Edits in a 1 MB
+  task list take the nested restart (one item re-parsed; test
+  `nested::edits_in_a_large_task_list_reparse_one_item`, the task-list documents in
+  `prop_nested_restart_equals_full_parse`). Bench `md-tasks` (local, loaded machine, each sample
+  an edit and its undo): parse 10.8 ms; type 0.24 / 0.16 ms, Enter with a new item 0.35 / 0.22 ms,
+  box toggle 0.19 / 0.14 ms (bullet / ordered list).
+- Round trip stays byte-identical: both switches only change how text is read.
 
 ## Consequences
 

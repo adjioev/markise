@@ -763,6 +763,18 @@ mod tests {
         assert_eq!(blocks.len(), 4, "toc omitted from the body");
     }
 
+    /// Ordered task items (spec 99 C57) keep their list and take the box prefix too.
+    #[test]
+    fn ordered_task_items_map_to_box_prefixes() {
+        let a = ast("1. [x] done\n2. [ ] # todo\n");
+        let list = &a["blocks"][0];
+        assert_eq!(list["t"], "OrderedList");
+        let items = list["c"][1].as_array().unwrap();
+        assert_eq!(items[0][0]["c"][0]["c"], "☒");
+        assert_eq!(items[1][0]["c"][0]["c"], "☐");
+        assert_eq!(items[1][0]["c"][2]["c"], "#");
+    }
+
     #[test]
     fn cyclic_footnotes_terminate() {
         // self reference and mutual references (accepted by the parser)

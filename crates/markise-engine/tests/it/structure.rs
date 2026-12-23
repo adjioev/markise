@@ -60,6 +60,9 @@ fn quote_and_list_toggles() {
         &[
             ("block.bulletList", "- a‸\n"),
             ("block.orderedList", "1. a‸\n"),
+            ("block.taskList", "1. [ ] a‸\n"),
+            ("block.orderedList", "1. a‸\n"),
+            ("block.bulletList", "- a‸\n"),
             ("block.taskList", "- [ ] a‸\n"),
             ("block.bulletList", "- a‸\n"),
             ("block.bulletList", "a‸\n"),
@@ -67,6 +70,30 @@ fn quote_and_list_toggles() {
     );
     script("- a\n- b‸\n", &[("block.orderedList", "1. a\n2. b‸\n")]);
     script("x‸\n", &[("block.insertRule", "x\n\n---(v)‸\n")]);
+}
+
+/// Ordered task lists (owner, 2026-12-23): Task List keeps the numbers and delimiters and
+/// adds the boxes, the list then shows as a task list; Task List again makes paragraphs,
+/// Ordered List removes the boxes, Bullet List makes bullets without boxes.
+#[test]
+fn task_list_toggle_on_ordered_lists() {
+    script(
+        "3) a\n4) b‸\n",
+        &[
+            ("block.taskList", "3) [ ] a\n4) [ ] b‸\n"),
+            ("block.taskList", "a\n\nb‸\n"),
+        ],
+    );
+    script("1. [x] a\n2. [ ] b‸\n", &[("block.orderedList", "1. a\n2. b‸\n")]);
+    script("1. [x] a\n2. [ ] b‸\n", &[("block.bulletList", "- a\n- b‸\n")]);
+    script("1. [x] a\n2. b‸\n", &[("block.taskList", "1. [x] a\n2. [ ] b‸\n")]);
+    let t = T::at("1. [x] a\n2. [ ] b‸\n");
+    let checked = |id| t.ed.registry.checked(&t.ed.session, id);
+    assert!(checked("block.taskList"));
+    assert!(!checked("block.orderedList") && !checked("block.bulletList"));
+    let t = T::at("1. a\n2. [ ] b‸\n");
+    assert!(t.ed.registry.checked(&t.ed.session, "block.orderedList"));
+    assert!(!t.ed.registry.checked(&t.ed.session, "block.taskList"));
 }
 
 #[test]

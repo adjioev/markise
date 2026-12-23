@@ -2465,6 +2465,40 @@ mod tests {
         }
     }
 
+    /// Ordered task items (spec 99 C57) draw their box, as bullet task items do: a filled box
+    /// for `[x]`, an outlined one for `[ ]`, no number.
+    #[test]
+    fn ordered_task_items_draw_boxes() {
+        let doc = ExDoc::build(&markise_md::parse("1. [x] done\n2. [ ] todo\n"), &Default::default());
+        let o = LayoutOptions {
+            page_width: 400.0,
+            page_height: f32::INFINITY,
+            margins: [10.0; 4],
+            unit: 1.0,
+            theme: Theme::light(),
+            base_dir: None,
+            break_before_h1: false,
+            header: None,
+            footer: None,
+            vars: Vars::new(),
+        };
+        let mut engine = crate::system_engine(std::time::Duration::from_secs(20));
+        let laid = layout(&mut engine, &doc, &o, &JobControl::new()).unwrap();
+        let items = &laid.pages[0].items;
+        let (checked, border) = (o.theme.checkbox_checked, o.theme.checkbox_border);
+        let filled = |i: &&Item| matches!(i, Item::Fill { color, .. } if *color == checked);
+        let outlined = |i: &&Item| matches!(i, Item::Stroke { color, .. } if *color == border);
+        let boxes = (
+            items.iter().filter(filled).count(),
+            items.iter().filter(outlined).count(),
+        );
+        assert_eq!(boxes, (1, 1));
+        let numbers = items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t.text.trim() == "1."));
+        assert!(!numbers, "a task item shows its box, not its number");
+    }
+
     /// Issue #283: scripts and footnote references have one size, the editor's (5/6).
     #[test]
     fn scripts_and_footnote_references_are_five_sixths_of_the_text() {

@@ -191,6 +191,23 @@ fn toggle_round_trip_back(h: &mut H, p: &Path, offset: usize, before: &str, afte
     assert_eq!(save_and_read(h, p), back);
 }
 
+/// Ordered task items (owner, 2026-12-23; spec 99 C57) toggle by clicks as bullet ones do, and
+/// keep their numbers, delimiters and the literal text after the box.
+#[test]
+fn ordered_task_list() {
+    let doc = "1. [ ] milk\n2) [X] # eggs\n";
+    let (mut h, p) = open("ordered", doc);
+    toggle_round_trip(&mut h, &p, 7, doc, "1. [x] milk\n2) [X] # eggs\n");
+    toggle_round_trip_back(
+        &mut h,
+        &p,
+        19,
+        doc,
+        "1. [ ] milk\n2) [ ] # eggs\n",
+        "1. [ ] milk\n2) [x] # eggs\n",
+    );
+}
+
 #[test]
 fn plain_task_list() {
     let doc = "- [ ] milk\n- [x] eggs\n- [X] bread\n";
@@ -309,28 +326,20 @@ fn owner_settings_drake_theme_font_17_5() {
     );
 }
 
+/// After a box the rest of the line is text (owner, 2026-12-23): `- [ ] - [x] child` is one task
+/// item whose text is `- [x] child`, so one box is drawn and a click toggles only it.
 #[test]
-fn two_boxes_on_one_line_toggle_their_own_items() {
-    // one leaf draws the boxes of the outer and of the inner item
+fn list_syntax_after_a_box_is_the_task_text() {
     let doc = "- [ ] - [x] child\n";
-    let (mut h, p) = open("two-boxes", doc);
-    let outer = box_center_nth(&mut h, 12, Some(0));
-    click_at(&mut h, outer);
-    assert_eq!(text(&h), "- [x] - [x] child\n", "the outer box toggles the outer item");
-    let inner = box_center_nth(&mut h, 12, Some(1));
-    click_at(&mut h, inner);
-    assert_eq!(text(&h), "- [x] - [ ] child\n", "the inner box toggles the inner item");
-    undo(&mut h);
-    assert_eq!(text(&h), "- [x] - [x] child\n");
-    undo(&mut h);
-    assert_eq!(text(&h), doc);
-    redo(&mut h);
-    redo(&mut h);
-    assert_eq!(save_and_read(&mut h, &p), "- [x] - [ ] child\n");
-    // the outer item's box again, now on the item whose inner one is unchecked
-    let outer = box_center_nth(&mut h, 12, Some(0));
-    click_at(&mut h, outer);
-    assert_eq!(text(&h), "- [ ] - [ ] child\n");
+    let (mut h, p) = open("box-then-list", doc);
+    h.step();
+    let tasks = {
+        let v = h.state_mut().viewer().unwrap();
+        let i = v.ed.view.model().item_at_offset(12);
+        v.ed.view.cache_peek(i).expect("item laid out").tasks.len()
+    };
+    assert_eq!(tasks, 1, "one box: the inner `[x]` is text");
+    toggle_round_trip(&mut h, &p, 12, doc, "- [x] - [x] child\n");
 }
 
 #[test]

@@ -369,3 +369,27 @@ fn t8_r1_preedit_over_a_whole_paragraph_and_in_an_empty_one_is_exposed() {
     assert!(text(&h).starts_with("Hello\nかな\n"), "{:?}", text(&h));
     assert_eq!(selection(&h), (8, 8), "the caret after the overlay's preedit");
 }
+
+/// Task boxes, bullet and ordered (owner, 2026-12-23), are checkbox nodes with their checked
+/// state; a `Click` from an assistive technology toggles the box as one undo step.
+#[test]
+fn task_boxes_are_checkboxes() {
+    use egui::accesskit::Toggled;
+    let mut h = open("tasks", "- [x] milk\n\n1. [ ] eggs\n");
+    let states = |h: &H| -> Vec<Option<Toggled>> {
+        let boxes = h.query_all_by_role(Role::CheckBox);
+        boxes.map(|n| n.accesskit_node().toggled()).collect()
+    };
+    assert_eq!(states(&h), [Some(Toggled::True), Some(Toggled::False)]);
+    let eggs = h.query_all_by_role(Role::CheckBox).nth(1).unwrap().accesskit_node();
+    assert!(eggs.data().supports_action(Action::Click));
+    let eggs = eggs.locate().0;
+    let undo = h.state_mut().viewer().unwrap().ed.session.history().undo_len();
+    request(&mut h, eggs, Action::Click);
+    assert_eq!(h.state().document_text().unwrap(), "- [x] milk\n\n1. [x] eggs\n");
+    assert_eq!(
+        h.state_mut().viewer().unwrap().ed.session.history().undo_len(),
+        undo + 1
+    );
+    assert_eq!(states(&h), [Some(Toggled::True), Some(Toggled::True)]);
+}

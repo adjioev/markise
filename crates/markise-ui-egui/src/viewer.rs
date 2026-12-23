@@ -881,7 +881,7 @@ impl DocViewer {
         }
 
         // ---- input: accessibility actions (a screen reader moving the caret, scrolling)
-        let mut follow = self.access_actions(&access_requests, vh, parley, &*images);
+        let mut follow = self.access_actions(&access_requests, vh, editable, parley, &*images);
         if follow {
             out.edited = true;
         }

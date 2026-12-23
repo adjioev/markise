@@ -1493,9 +1493,12 @@ pub(crate) fn prepare_nested(text: &str, opts: &ParseOptions, plan: &NestedPlan<
                             if c.col < target {
                                 c.advance_cols(p.b, target - c.col);
                             }
-                            // a task box is consumed as the full parse does (MD-INC-1); with
-                            // literal task text the full parse decides the rest of that line
+                            // a task box is consumed as the full parse does (MD-INC-1). With
+                            // literal task text nothing opens after a box, so no item of the
+                            // path starts on this line: unreachable for a tree parsed with
+                            // these options, kept as a guard (a top-level re-parse then)
                             if task.is_some() && opts.literal_task_text {
+                                debug_assert!(false, "a container after a literal task box");
                                 return None;
                             }
                             if let Some((_, bs)) = task

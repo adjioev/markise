@@ -1022,16 +1022,7 @@ impl<'a> Ctx<'a> {
                     .children
                     .iter()
                     .any(|i| matches!(i.kind, BlockKind::ListItem { task: Some(_), .. }));
-                let class = if has_tasks { " class='task-list'" } else { "" };
-                if *ordered {
-                    if *start != 1 {
-                        let _ = writeln!(out, "<ol start='{start}'>");
-                    } else {
-                        out.push_str("<ol>\n");
-                    }
-                } else {
-                    let _ = writeln!(out, "<ul{class}>");
-                }
+                out.push_str(&list_open_tag(*ordered, *start, has_tasks));
                 for item in &b.children {
                     self.list_item(item, *tight, out);
                 }
@@ -1680,6 +1671,16 @@ fn anchor_names(html: &str) -> Vec<String> {
     out
 }
 
+/// The opening tag of a list: `<ol start='N'>` when an ordered list starts elsewhere than 1,
+/// `class='task-list'` when it holds task items (bullet or ordered, spec 99 C36, C57).
+fn list_open_tag(ordered: bool, start: u64, has_tasks: bool) -> String {
+    let class = if has_tasks { " class='task-list'" } else { "" };
+    match (ordered, start) {
+        (true, 1) => format!("<ol{class}>\n"),
+        (true, n) => format!("<ol start='{n}'{class}>\n"),
+        (false, _) => format!("<ul{class}>\n"),
+    }
+}
 #[cfg(test)]
 mod tests {
     thread_local! {
@@ -1735,6 +1736,19 @@ mod tests {
             "<li class='md-task-list-item task-list-item task-list-done'><input type='checkbox' checked='checked' />done</li>"
         ));
         assert!(h.contains("task-list-not-done'><input type='checkbox' />todo"));
+    }
+
+    /// Ordered task items (spec 99 C57): checkboxes inside `<ol>`, the list's start kept.
+    #[test]
+    fn ordered_task_list_dom() {
+        let h = body("3) [X] done\n4) [ ] # todo\n");
+        assert!(h.starts_with("<ol start='3' class='task-list'>\n"), "{h}");
+        assert!(h.contains("task-list-done'><input type='checkbox' checked='checked' />done</li>"));
+        assert!(
+            h.contains("task-list-not-done'><input type='checkbox' /># todo</li>"),
+            "{h}"
+        );
+        assert!(body("1. [ ] a\n").starts_with("<ol class='task-list'>\n"));
     }
 
     #[test]

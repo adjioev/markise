@@ -75,14 +75,15 @@ pub struct ParseOptions {
     /// cell, as in GFM (only `\|` keeps a pipe in a cell there). A `|` inside inline math
     /// stays in the cell while [`ParseOptions::inline_math`] is on.
     pub table_pipes_in_code: bool,
-    /// Ordered list items take a task box too (`1. [x] done`), as in GFM. Default off: only
-    /// bullet items do (R3.4.2).
+    /// Ordered list items take a task box too (`1. [x] done`), as in GFM. Default on (owner,
+    /// 2026-12-23); off, only bullet items do.
     pub ordered_task_lists: bool,
     /// `~x~` is strikethrough as well as `~~x~~`, as in GFM. Default off. Only while
     /// [`ParseOptions::subscript`] is off: with it on, a single `~` stays subscript.
     pub single_tilde_strikethrough: bool,
     /// The rest of a task item's first line, after the box, is paragraph text, as in GFM
-    /// (`- [x] # a` is the text `# a`). Default off: Markise reads block syntax there.
+    /// (`- [x] # a` is the text `# a`). Default on (owner, 2026-12-23); off, block syntax is
+    /// read there (`- [x] # a` holds a heading).
     pub literal_task_text: bool,
 }
 
@@ -118,9 +119,9 @@ impl Default for ParseOptions {
             directives: true,
             math_blocks: true,
             table_pipes_in_code: true,
-            ordered_task_lists: false,
+            ordered_task_lists: true,
             single_tilde_strikethrough: false,
-            literal_task_text: false,
+            literal_task_text: true,
         }
     }
 }

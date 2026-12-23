@@ -370,19 +370,17 @@ impl Document {
 
     /// Ordered / Unordered / Task List toggles: a paragraph becomes a one-item list; in a list
     /// of the same kind the list's items become paragraphs; a list of another kind changes
-    /// its markers (ordered numbers sequential from the first number or 1).
+    /// its markers (ordered numbers sequential from the first number or 1). A list whose items
+    /// all have a box is a task list, bullet or ordered: Task List on an ordered list adds the
+    /// boxes and keeps the numbers (when the dialect has ordered task items), Ordered List on
+    /// an ordered task list removes them.
     pub(crate) fn plan_toggle_list(&self, req: &PlanRequest, kind: ListKind) -> Result<Plan, PlanError> {
         let at = req.selection.primary().focus.offset;
         let text = self.text();
         let eol = self.line_ending().as_str();
         if let Some(ctx) = self.list_ctx(at) {
-            let cur = if ctx.ordered {
-                ListKind::Ordered
-            } else if ctx.items.iter().all(|i| i.syntax_end > i.marker.end) {
-                ListKind::Task
-            } else {
-                ListKind::Bullet
-            };
+            let cur = list_kind(&ctx);
+            let numbered_tasks = ctx.ordered && self.options().ordered_task_lists;
             let mut ed = Edits::new();
             if cur == kind {
                 // the items become paragraphs
@@ -404,6 +402,7 @@ impl Document {
                     let has_box = it.syntax_end > it.marker.end;
                     let mark = match kind {
                         ListKind::Ordered => format!("{}.", start + k as u64),
+                        ListKind::Task if numbered_tasks => it.marker.slice(text).to_string(),
                         _ => "-".to_string(),
                     };
                     // the continuation lines follow the marker's width (the box is not part
@@ -532,6 +531,18 @@ fn reindent_text(t: &str, prefix_cols: usize, delta: isize) -> String {
         }
     }
     out
+}
+
+/// The toggle kind a list shows: a task list when every item has a box (bullet or ordered),
+/// else ordered or bullet.
+pub(crate) fn list_kind(ctx: &super::blocks::ListCtx) -> ListKind {
+    if ctx.items.iter().all(|i| i.syntax_end > i.marker.end) {
+        ListKind::Task
+    } else if ctx.ordered {
+        ListKind::Ordered
+    } else {
+        ListKind::Bullet
+    }
 }
 
 /// The list kind of a toggle command.

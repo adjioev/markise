@@ -149,12 +149,28 @@ fn table_cell_escaping_follows_the_dialect() {
     assert_eq!(table::escape_cell("`a|b` $c|d$"), "`a|b` $c|d$");
 }
 
-/// GFM task items in ordered lists too; Markise's dialect keeps them to bullet items.
+/// The options of the dialect before 2026-12-23: task boxes on bullet items only and block
+/// syntax read after a box.
+fn classic_tasks() -> ParseOptions {
+    ParseOptions {
+        ordered_task_lists: false,
+        literal_task_text: false,
+        ..ParseOptions::default()
+    }
+}
+
+/// Ordered list items take a task box in GFM and, since 2026-12-23, in Markise's dialect.
 #[test]
-fn ordered_task_items_in_gfm_only() {
-    let md = "1. [x] done\n";
-    assert_eq!(tree(md, ParseOptions::gfm()), "ol\n  li[x]\n    para \"done\"\n");
-    assert_eq!(tree(md, ParseOptions::default()), "ol\n  li\n    para \"[x] done\"\n");
+fn ordered_task_items_by_default() {
+    let md = "1. [x] done\n2) [ ] todo\n";
+    let tasks = "ol\n  li[x]\n    para \"done\"\nol\n  li[ ]\n    para \"todo\"\n";
+    assert_eq!(tree(md, ParseOptions::gfm()), tasks);
+    assert_eq!(tree(md, ParseOptions::default()), tasks);
+    assert_eq!(
+        tree("1. [x] done\n", classic_tasks()),
+        "ol\n  li\n    para \"[x] done\"\n"
+    );
+    assert_eq!(Document::parse(md, ParseOptions::default()).serialize(), md);
 }
 
 fn has_strike(md: &str, opts: &ParseOptions) -> bool {
@@ -221,21 +237,27 @@ fn enter_rules_follow_the_switches() {
     assert_eq!(enter(":::box", dir_off), ":::box");
 }
 
-/// GFM: after a task box the rest of the line is paragraph text (`1. [x] # hello` is not a
-/// heading); Markise's dialect reads block syntax there, and keeps doing so.
+/// After a task box the rest of the line is paragraph text (`1. [x] # hello` is not a
+/// heading), in GFM and, since 2026-12-23, in Markise's dialect; `literal_task_text: false`
+/// reads block syntax there.
 #[test]
-fn task_text_is_literal_in_gfm_only() {
-    let md = "- [x] # hello\n- [ ] > q\n";
-    let gfm = "ul\n  li[x]\n    para \"# hello\"\n  li[ ]\n    para \"> q\"\n";
-    assert_eq!(tree(md, ParseOptions::gfm()), gfm);
+fn task_text_is_literal_by_default() {
+    let md = "- [x] # hello\n- [ ] > q\n- [ ] - nested\n- [ ] ```\n";
+    let literal = "ul\n  li[x]\n    para \"# hello\"\n  li[ ]\n    para \"> q\"\n  \
+                   li[ ]\n    para \"- nested\"\n  li[ ]\n    para \"```\"\n";
+    assert_eq!(tree(md, ParseOptions::gfm()), literal);
+    assert_eq!(tree(md, ParseOptions::default()), literal);
     assert_eq!(
-        tree("1. [x] # h\n", ParseOptions::gfm()),
+        tree("1. [x] # h\n", ParseOptions::default()),
         "ol\n  li[x]\n    para \"# h\"\n"
     );
-    let markise = tree(md, ParseOptions::default());
-    assert!(markise.starts_with("ul\n  li[x]\n    h1 \"hello\"\n"), "{markise}");
+    let classic = tree(md, classic_tasks());
+    assert!(classic.starts_with("ul\n  li[x]\n    h1 \"hello\"\n"), "{classic}");
+    assert_eq!(Document::parse(md, ParseOptions::default()).serialize(), md);
     // an edit inside such an item re-parses to what a full parse gives
-    let mut d = Document::parse(md, ParseOptions::gfm());
-    d.edit(9..9, "x");
-    assert_eq!(d.blocks(), Document::parse(d.text(), ParseOptions::gfm()).blocks());
+    for opts in [ParseOptions::gfm(), ParseOptions::default()] {
+        let mut d = Document::parse(md, opts.clone());
+        d.edit(9..9, "x");
+        assert_eq!(d.blocks(), Document::parse(d.text(), opts).blocks());
+    }
 }

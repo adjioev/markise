@@ -940,14 +940,16 @@ fn marks_that_would_change_what_a_quote_holds_are_taken_back() {
     s.key("format.clear");
     assert_eq!(s.text(), doc, "a heading in the quote would make it no text any more");
 
-    // and in an answer: below an item is no place for a new kind of block either
+    // in an answer the text after the box is text whatever it starts with (literal task text,
+    // owner 2026-12-23): the mark goes, the answer stays an answer
     let doc = ":::poll\n\n## Which?\n\n- [ ] `# One` {#a1}\n- [x] Two {#a2}\n\n:::\n";
     let mut s = surface(doc);
     let at = doc.find('`').unwrap();
     s.ed.set_selection(Selection::range(at, at + "`# One`".len()));
     s.frame();
     s.key("format.clear");
-    assert_eq!(s.text(), doc);
+    assert_eq!(s.text(), doc.replace("`# One`", "# One"));
+    assert!(s.ed.view.native_block(0).is_some(), "still the poll's view");
 
     // marks that keep it are marks
     let doc = ":::poll\n\n## Which?\n\n- [ ] One {#a1}\n- [x] Two {#a2}\n\n> `Plain`\n\n:::\n";
