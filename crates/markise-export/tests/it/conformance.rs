@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use markise_export::{HtmlOptions, render_body};
+use markise_export::{Flavor, HtmlOptions, ReferenceOptions, render_body, render_reference};
 use markise_md::{Document, ParseOptions};
 
 struct Example {
@@ -122,6 +122,9 @@ fn conformance_options(ext: Option<&str>) -> ParseOptions {
         highlight: false,
         // `#tags` (ADR 0027) are an extension too: `#foo` is an ATX heading test case there
         tags: false,
+        // `---` on line 1 opens front matter (R3.10.1), pinned in markise-md's front matter
+        // tests; CommonMark reads it as a thematic break (example 96)
+        front_matter: false,
         // `~sub~` / `^sup^` likewise (on by default since #283)
         subscript: false,
         superscript: false,
@@ -271,6 +274,117 @@ fn spec_examples() {
     );
     assert!(fixed.is_empty(), "now passing, remove from expected list: {fixed:?}");
 }
+
+/// `markise-cli html --commonmark`: every CommonMark example rendered with
+/// [`ParseOptions::commonmark`] and [`render_reference`] must be byte-identical to the spec's
+/// HTML (the reference renderer's output), except the dialect deviations listed in
+/// `tests/conformance-expected-failures.txt`, which are parser decisions, not rendering.
+#[test]
+fn spec_examples_byte_identical_in_commonmark_mode() {
+    let Some(cm) = commonmark_examples() else {
+        assert!(
+            std::env::var("CI").as_deref() != Ok("true"),
+            "CONFORMANCE SKIPPED: .spec-cache/ missing (required when CI=true)"
+        );
+        return;
+    };
+    let expected = expected_failures();
+    let opts = ReferenceOptions {
+        flavor: Flavor::CommonMark,
+        trusted: true,
+    };
+    let mut identical = 0;
+    let mut unexpected = Vec::new();
+    let mut fixed = Vec::new();
+    let mut report = String::new();
+    for ex in &cm {
+        let doc = Document::parse(ex.markdown.as_str(), ParseOptions::commonmark());
+        let got = render_reference(&doc, &opts);
+        let id = format!("{}:{}", ex.suite, ex.number);
+        if got == ex.html {
+            identical += 1;
+            if expected.contains_key(&id) {
+                fixed.push(id);
+            }
+            continue;
+        }
+        report.push_str(&format!(
+            "== {id} [{}]\n--- markdown\n{}--- expected\n{}--- got\n{}\n",
+            ex.section, ex.markdown, ex.html, got
+        ));
+        if !expected.contains_key(&id) {
+            unexpected.push(id);
+        }
+    }
+    let out_dir = format!("{}/../../.spec-cache", env!("CARGO_MANIFEST_DIR"));
+    let _ = std::fs::write(format!("{out_dir}/commonmark-mode-failures.txt"), &report);
+    eprintln!("commonmark mode: {identical}/{} examples byte-identical", cm.len());
+    assert!(
+        unexpected.is_empty(),
+        "{} unexpected differences (see .spec-cache/commonmark-mode-failures.txt): {:?}",
+        unexpected.len(),
+        unexpected
+    );
+    assert!(fixed.is_empty(), "now identical, remove from expected list: {fixed:?}");
+}
+
+/// GFM extension examples (`markise-cli html --gfm`), byte for byte with the GFM spec's HTML.
+/// Failures are reported, pinned in [`GFM_MODE_DIFFERENCES`] with their reason.
+#[test]
+fn gfm_extension_examples_byte_identical_in_gfm_mode() {
+    let Some(gfm) = gfm_examples() else {
+        assert!(
+            std::env::var("CI").as_deref() != Ok("true"),
+            "CONFORMANCE SKIPPED: .spec-cache/ missing (required when CI=true)"
+        );
+        return;
+    };
+    let opts = ReferenceOptions {
+        flavor: Flavor::Gfm,
+        trusted: true,
+    };
+    let mut identical = 0;
+    let mut differ = Vec::new();
+    let mut report = String::new();
+    for ex in &gfm {
+        let doc = Document::parse(ex.markdown.as_str(), ParseOptions::gfm());
+        let got = render_reference(&doc, &opts);
+        if got == ex.html {
+            identical += 1;
+            continue;
+        }
+        let id = format!("{}:{}", ex.suite, ex.number);
+        report.push_str(&format!(
+            "== {id} [{}]\n--- markdown\n{}--- expected\n{}--- got\n{}\n",
+            ex.section, ex.markdown, ex.html, got
+        ));
+        differ.push(id);
+    }
+    let out_dir = format!("{}/../../.spec-cache", env!("CARGO_MANIFEST_DIR"));
+    let _ = std::fs::write(format!("{out_dir}/gfm-mode-failures.txt"), &report);
+    eprintln!("gfm mode: {identical}/{} extension examples byte-identical", gfm.len());
+    let pinned: Vec<String> = GFM_MODE_DIFFERENCES.iter().map(|(id, _)| id.to_string()).collect();
+    assert_eq!(
+        differ, pinned,
+        "GFM examples that differ (see .spec-cache/gfm-mode-failures.txt)"
+    );
+}
+
+/// GFM examples `--gfm` does not write byte for byte, with the reason.
+const GFM_MODE_DIFFERENCES: &[(&str, &str)] = &[
+    // the spec file's HTML is normalised (attributes sorted, no ` />`); the output is the
+    // GFM reference renderer's (`cmark-gfm -e tasklist`: `<input type="checkbox" disabled="" />`)
+    ("gfm:279", "spec HTML normalised; output matches cmark-gfm"),
+    ("gfm:280", "spec HTML normalised; output matches cmark-gfm"),
+    // spec 01 §4: bare-URL autolinks are https://, http://, www. and mailto: only
+    ("gfm:628", "ftp:// is not a bare-URL autolink (spec 01 §4)"),
+    ("gfm:629", "plain e-mail addresses are not autolinked (spec 01 §4)"),
+    ("gfm:630", "plain e-mail addresses are not autolinked (spec 01 §4)"),
+    ("gfm:631", "plain e-mail addresses are not autolinked (spec 01 §4)"),
+    // `--gfm` follows `cmark-gfm --unsafe` without `-e tagfilter`; untrusted output omits all
+    // raw HTML anyway
+    ("gfm:652", "tagfilter extension not applied"),
+];
 
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();

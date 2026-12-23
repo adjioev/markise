@@ -20,6 +20,32 @@ whether review comments are kept (see
 
 From the command line, `markise-cli html FILE.md -o FILE.html` writes the same kind of HTML.
 
+## Command line
+
+`markise-cli html FILE.md` writes the styled page to standard output (`-o FILE.html` writes a
+file). Other forms:
+
+| Command | Writes |
+|---|---|
+| `markise-cli html --fragment FILE.md` | The page's content only (what is inside `#write`): no `<html>`, `<head>` or stylesheet; headings keep their ids and code its highlighting classes. |
+| `markise-cli html --commonmark FILE.md` | Plain CommonMark 0.31.2 as the CommonMark reference renderer (`cmark`) writes it: an HTML fragment, no classes, no heading ids, code as `<pre><code class="language-x">` without highlighting. |
+| `markise-cli html --gfm FILE.md` | The same plus GitHub Flavored Markdown tables, task lists, strikethrough and bare-URL autolinks, as the GFM reference renderer (`cmark-gfm -e table -e strikethrough -e autolink -e tasklist`) writes them. |
+
+With `--commonmark` every Markise extension is off: math, diagrams, highlight, subscript and
+superscript, emoji shortcodes, wikilinks, CriticMarkup, tags, callouts and alerts, `:::`
+blocks, `[TOC]`, footnotes and front matter, and also GFM tables, task lists, strikethrough
+and autolinks. Their syntax is ordinary text then; a `---` on the first line is a horizontal
+rule. Markise reads a few things differently from CommonMark even in this mode (for example,
+a line indented four spaces always starts a code block, and two blank lines end a list); the
+list is in `crates/markise-export/tests/conformance-expected-failures.txt`. Of the 652
+examples of the CommonMark 0.31.2 specification, 622 come out byte for byte as `cmark --unsafe`
+writes them.
+
+Raw HTML and links: without `--trusted`, raw HTML is written as `<!-- raw HTML omitted -->` and
+`javascript:`, `vbscript:`, `file:` and (except PNG, GIF, JPEG and WebP images) `data:` links
+become empty, as `cmark` does by default. `--trusted` keeps both, as `cmark --unsafe`.
+`--commonmark` and `--gfm` take only `-o`, `--trusted` and `--max-size`.
+
 ## Callouts
 
 [Callouts](editing.md#callouts) export with their title and colour. In HTML a foldable one is a

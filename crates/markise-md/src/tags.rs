@@ -251,7 +251,7 @@ pub fn document_tags(doc: &Document) -> Vec<String> {
                 // cell by cell (inline Markdown never spans cells; a `\|` ends a tag as the
                 // unescaped `|` the editor reads does); a row's cells beyond the header's are not
                 // shown, so not read
-                let rows = crate::table::cell_spans(text, b);
+                let rows = crate::table::cell_spans(text, b, crate::table::CellRules::of(opts));
                 let columns = rows.first().map_or(0, Vec::len);
                 for cell in rows.iter().flat_map(|r| r.iter().take(columns)) {
                     let c = cell.slice(text);

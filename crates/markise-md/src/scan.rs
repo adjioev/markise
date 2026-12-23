@@ -2,6 +2,7 @@
 //! line (`b[p..end]`, terminator excluded) and return absolute positions.
 
 use crate::block::{Align, MathDelim};
+use crate::table::CellRules;
 use crate::text::Span;
 use crate::ticks::TickRuns;
 
@@ -493,7 +494,7 @@ pub(crate) fn fm_close(s: &str, remap: bool) -> bool {
 
 /// Splits a table row into cell spans (absolute), honouring `\|`, code spans and inline math
 /// (R3.8.1). Leading/trailing pipes are optional; cell spans are trimmed.
-pub(crate) fn split_table_row(b: &[u8], start: usize, end: usize) -> Vec<Span> {
+pub(crate) fn split_table_row(b: &[u8], start: usize, end: usize, rules: CellRules) -> Vec<Span> {
     let mut cells = Vec::new();
     let s = skip_ws(b, start, end);
     let e = trim_end_ws(b, s, end);
@@ -509,7 +510,7 @@ pub(crate) fn split_table_row(b: &[u8], start: usize, end: usize) -> Vec<Span> {
     while p < e {
         match b[p] {
             b'\\' => p += 2,
-            b'`' => {
+            b'`' if rules.code_spans => {
                 let mut q = p;
                 while q < e && b[q] == b'`' {
                     q += 1;
@@ -520,7 +521,7 @@ pub(crate) fn split_table_row(b: &[u8], start: usize, end: usize) -> Vec<Span> {
                     None => q,
                 };
             }
-            b'$' => {
+            b'$' if rules.math => {
                 // inline math: skip to the next unescaped `$` when it looks like math
                 let mut q = p + 1;
                 let dbl = q < e && b[q] == b'$';
@@ -586,7 +587,8 @@ pub(crate) fn table_delim_row(b: &[u8], start: usize, end: usize) -> Option<Vec<
     }
     let has_pipe = b[s..e].contains(&b'|');
     let mut aligns = Vec::new();
-    for cell in split_table_row(b, s, e) {
+    // a delimiter row holds only `-`, `:`, `|` and blanks: no span can keep a pipe
+    for cell in split_table_row(b, s, e, CellRules::default()) {
         let c = &b[cell.start..cell.end];
         if c.is_empty() {
             return None;
@@ -615,7 +617,7 @@ mod tests {
     use super::*;
 
     fn cells(s: &str) -> Vec<&str> {
-        split_table_row(s.as_bytes(), 0, s.len())
+        split_table_row(s.as_bytes(), 0, s.len(), CellRules::default())
             .into_iter()
             .map(|sp| &s[sp.start..sp.end])
             .collect()

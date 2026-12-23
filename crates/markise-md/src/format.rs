@@ -667,7 +667,7 @@ impl FormatDoc for Document {
         })
     }
     fn table_row_cells(&self, row: crate::Span) -> Vec<crate::Span> {
-        crate::table::row_cells(self.text(), row)
+        crate::table::row_cells(self.text(), row, crate::table::CellRules::of(self.options()))
     }
     fn heading(&self, at: usize) -> Option<HeadingInfo> {
         let (b, origin) = self.leaf_rel(at)?;
@@ -1670,6 +1670,7 @@ impl Document {
         let p = scan::skip_ws(b, 0, b.len());
         if prefix.is_empty()
             && p <= 3
+            && self.options().directives
             && let Some(m) = scan::directive_marker(line, p, line.len()).filter(|m| !m.close)
         {
             // like a code fence: the closer is written with it, the caret on the virtual
@@ -1695,7 +1696,8 @@ impl Document {
                 Some(Selection::caret(at + eol.len() + blank.len())),
             ));
         }
-        if ls == 0 && from == 0 && scan::fm_open(line, self.options().remap_unicode_punctuation) {
+        let front_matter = self.options().front_matter;
+        if front_matter && ls == 0 && from == 0 && scan::fm_open(line, self.options().remap_unicode_punctuation) {
             // S-2.4: the delimiter typed on the document's first line opens front matter —
             // its closing delimiter is written, the caret on the empty line between them
             let insert = format!("{eol}{eol}{line}");
@@ -1757,7 +1759,7 @@ impl Document {
         }
         // heading, rule, `[toc]`, definitions, HTML: the block is created by dropping the hint;
         // the caret goes to the (virtual) paragraph after it — leaving a footnote definition
-        let footnote = scan::footnote_def_start(b, p, b.len()).is_some();
+        let footnote = self.options().footnotes && scan::footnote_def_start(b, p, b.len()).is_some();
         let html = self.options().block_html && scan::html_block_start(b, p, b.len()).is_some();
         if html {
             return Ok(Plan::single(PlanStep::hints(hints), Some(Selection::caret(at))));
@@ -2472,8 +2474,9 @@ impl EditBehavior for Document {
             // the new paragraph's first character may start block syntax (`#`, `-`, `>`):
             // it gets its literal hint like any block start (ADR 0006 §2.6)
             let opener = opener_of(typed, self.options()).or_else(|| {
-                (self.gap_at_document_level(sel.focus.offset, sel.focus.virt) && is_directive_line(typed))
-                    .then_some(crate::edit::rules::Opener::EnterOnly)
+                (self.gap_at_document_level(sel.focus.offset, sel.focus.virt)
+                    && is_directive_line(typed, self.options()))
+                .then_some(crate::edit::rules::Opener::EnterOnly)
             });
             if let (Some(o), Some(p)) = (opener, tp.step.patches.patches().first()) {
                 let ins = &p.insert;
@@ -2520,7 +2523,7 @@ impl EditBehavior for Document {
         };
         if opener_of(line, self.options()).is_none()
             && !setext
-            && !(is_directive_line(line) && self.containers_at(from).is_empty())
+            && !(is_directive_line(line, self.options()) && self.containers_at(from).is_empty())
         {
             return None;
         }

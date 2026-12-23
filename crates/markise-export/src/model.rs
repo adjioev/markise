@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use markise_md::callout::{CalloutType, Fold, export_head};
 use markise_md::inline::{Inline, InlineContext, InlineKind, decode_entity, decode_refs, parse_inlines, plain_text};
 use markise_md::slug::{SlugTracker, slug};
+use markise_md::table::CellRules;
 use markise_md::{AlertKind, Align, Block, BlockKind, Document, frontmatter};
 use markise_theme::TokenRun;
 
@@ -289,7 +290,7 @@ impl Builder<'_> {
             b.walk(&mut |b, _| match &b.kind {
                 BlockKind::Paragraph | BlockKind::Heading { .. } => contents.push(b.content(self.text)),
                 BlockKind::Table { .. } => {
-                    for row in markise_md::table::cell_spans(self.text, b) {
+                    for row in markise_md::table::cell_spans(self.text, b, CellRules::of(self.doc.options())) {
                         for c in row {
                             contents.push(c.slice(self.text).to_string());
                         }
@@ -408,7 +409,7 @@ impl Builder<'_> {
                 }
             }
             BlockKind::Table { aligns } => {
-                let rows = markise_md::table::cell_spans(text, b);
+                let rows = markise_md::table::cell_spans(text, b, CellRules::of(self.doc.options()));
                 let mut cells = rows.iter().map(|row| {
                     aligns
                         .iter()

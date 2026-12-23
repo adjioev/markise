@@ -24,6 +24,7 @@ pub mod model;
 pub mod output;
 pub mod pandoc;
 pub mod process;
+pub mod reference;
 pub mod sanitize;
 pub mod vars;
 
@@ -37,8 +38,10 @@ use markise_md::inline::{
     CriticKind, Inline, InlineContext, InlineKind, decode_entity, decode_refs, parse_inlines, plain_text,
 };
 use markise_md::slug::{SlugTracker, slug};
+use markise_md::table::CellRules;
 use markise_md::{Align, Block, BlockKind, Document, MathDelim, frontmatter};
 use markise_theme::{Theme, TokenKind, TokenLook, TokenRun};
+pub use reference::{Flavor, ReferenceOptions, ReferenceTooLarge, render_reference, render_reference_limited};
 
 /// Syntax highlighting of fenced code in export.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -614,6 +617,23 @@ pub fn render_body(doc: &Document, opts: &HtmlOptions) -> String {
     Ctx::new(doc, opts).render_write()
 }
 
+/// [`render_body`] under a size limit, as [`render_document_limited`] does for the page: past
+/// `limit` the output is only counted, and its exact size is returned instead.
+pub fn render_body_limited(doc: &Document, opts: &HtmlOptions, limit: u64) -> Result<String, LimitedError> {
+    let mut ctx = Ctx::new(doc, opts);
+    let (body, dropped) = ctx
+        .render_write_limited(Some(limit))
+        .map_err(|_| LimitedError::Cancelled)?;
+    let bytes = body.len() as u64 + dropped;
+    if bytes > limit {
+        return Err(LimitedError::TooLarge(HtmlSize {
+            bytes,
+            tocs: ctx.tocs_rendered,
+        }));
+    }
+    Ok(body)
+}
+
 /// One line of the footnotes area.
 fn footnote_line(n: usize, html: &str) -> String {
     format!(
@@ -687,7 +707,7 @@ impl<'a> Ctx<'a> {
             b.walk(&mut |b, _| match &b.kind {
                 BlockKind::Paragraph | BlockKind::Heading { .. } => contents.push(b.content(self.text)),
                 BlockKind::Table { .. } => {
-                    for row in markise_md::table::cell_spans(self.text, b) {
+                    for row in markise_md::table::cell_spans(self.text, b, CellRules::of(self.doc.options())) {
                         for c in row {
                             contents.push(c.slice(self.text).to_string());
                         }
@@ -1099,7 +1119,7 @@ impl<'a> Ctx<'a> {
 
     fn table(&mut self, b: &Block, aligns: &[Align], out: &mut String) {
         let text = self.text;
-        let rows = markise_md::table::cell_spans(text, b);
+        let rows = markise_md::table::cell_spans(text, b, CellRules::of(self.doc.options()));
         let style = |a: Align| match a {
             Align::Left => " style='text-align:left;'",
             Align::Center => " style='text-align:center;'",

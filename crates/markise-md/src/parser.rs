@@ -469,7 +469,7 @@ impl<'a> Parser<'a> {
                 }
 
                 // Front matter (first line of the document only, R3.10.1).
-                if line.start == self.doc_start && self.stack.len() == 1 && container == 0 {
+                if self.opts.front_matter && line.start == self.doc_start && self.stack.len() == 1 && container == 0 {
                     let s = &text[line.start..line.content_end];
                     if scan::fm_open(s, self.opts.remap_unicode_punctuation) {
                         if self.fm_has_closer(line.next) {
@@ -507,6 +507,7 @@ impl<'a> Parser<'a> {
                 // Directive marker (ADR 0018): only at document level, always a block of its
                 // own whether it pairs or not, so nothing else here depends on pairing.
                 if ch == b':'
+                    && self.opts.directives
                     && (container == 0 || (container == 1 && matches!(self.stack[1].st, St::Paragraph | St::Table)))
                     && let Some(m) = scan::directive_marker(text, p, c.end)
                 {
@@ -594,6 +595,7 @@ impl<'a> Parser<'a> {
 
                 // Math block (requires a closing line, R3.7.3).
                 if (ch == b'$' || ch == b'\\')
+                    && self.opts.math_blocks
                     && let Some(delim) = scan::math_opener(&text[p..c.end], self.opts.latex_delimiters)
                 {
                     let upto = if matches!(self.stack[container].st, St::Paragraph | St::Table) {
@@ -629,9 +631,10 @@ impl<'a> Parser<'a> {
                     && let Some(end) = scan::html_block_start(b, p, c.end)
                 {
                     self.prepare(&mut container, &mut started);
-                    self.push(St::Html(end), BlockKind::HtmlBlock, p, clean);
+                    // CommonMark 4.6: the line's indentation (up to 3 columns) is part of the
+                    // block's content, so the block starts before it (examples 150, 183, 184)
+                    self.push(St::Html(end), BlockKind::HtmlBlock, c.content_pos(), clean);
                     container = self.stack.len() - 1;
-                    c.advance_to(b, p);
                     break;
                 }
 
@@ -664,6 +667,7 @@ impl<'a> Parser<'a> {
                 // Footnote definition.
                 if ch == b'['
                     && room >= 1
+                    && self.opts.footnotes
                     && let Some((label, after)) = scan::footnote_def_start(b, p, c.end)
                 {
                     self.prepare(&mut container, &mut started);
@@ -710,9 +714,10 @@ impl<'a> Parser<'a> {
                         } else {
                             (base + spaces, false)
                         };
-                        // Task box (unordered items only, R3.4.2).
+                        // Task box (unordered items only, R3.4.2; ordered too in GFM).
                         let mut task = None;
-                        if !m.ordered && !rest_blank && spaces < 5 {
+                        let task_kind = !m.ordered || self.opts.ordered_task_lists;
+                        if self.opts.task_lists && task_kind && !rest_blank && spaces < 5 {
                             let (_, tp) = mc.indent(b);
                             if !hinted_from.is_some_and(|hf| tp >= hf) {
                                 task = scan::task_box(b, tp, c.end);
@@ -770,21 +775,26 @@ impl<'a> Parser<'a> {
                             c.col += width;
                             c.advance_cols(b, spaces);
                         }
+                        container = top;
                         if let Some((_, box_span)) = task {
                             c.advance_to(b, box_span.end);
+                            if self.opts.literal_task_text {
+                                break; // GFM: the rest of the line is the item's paragraph
+                            }
                         }
-                        container = top;
                         continue;
                     }
                 }
 
                 // Table: header paragraph line + delimiter row (R3.8.2).
                 if in_para
+                    && self.opts.tables
                     && self.stack[container].block.lines.len() == 1
                     && let Some(aligns) = scan::table_delim_row(b, p, c.end)
                 {
                     let header = self.stack[container].block.lines[0];
-                    let cols = scan::split_table_row(b, header.start, header.end).len();
+                    let rules = crate::table::CellRules::of(self.opts);
+                    let cols = scan::split_table_row(b, header.start, header.end, rules).len();
                     if cols == aligns.len() {
                         let o = &mut self.stack[container];
                         o.st = St::Table;
@@ -798,7 +808,7 @@ impl<'a> Parser<'a> {
                 }
 
                 // Table of contents (only where a new paragraph would start).
-                if !tip_para || started {
+                if self.opts.toc && (!tip_para || started) {
                     let tc = matches!(self.stack[container].st, St::Table);
                     if !tc
                         && scan::is_toc_marker(
@@ -1045,7 +1055,7 @@ impl<'a> Parser<'a> {
                 let defs = if literal {
                     Vec::new()
                 } else {
-                    extract_link_defs(text, &mut block)
+                    extract_link_defs(text, &mut block, self.opts.footnotes)
                 };
                 for d in defs {
                     let mut d = d;
@@ -1124,7 +1134,7 @@ impl<'a> Parser<'a> {
             &mut self.stack[idx].block,
             Block::new(BlockKind::Paragraph, Span::default()),
         );
-        let defs = extract_link_defs(text, &mut block);
+        let defs = extract_link_defs(text, &mut block, self.opts.footnotes);
         let clean = block.clean_line;
         if block.lines.is_empty() {
             // Only definitions: keep them; the caller treats the underline by other rules.
@@ -1167,13 +1177,14 @@ fn blank_between(text: &str, a_end: usize, b_start: usize) -> bool {
 }
 
 /// Removes leading link reference definitions (R3.13.1) from a paragraph and returns them.
-fn extract_link_defs(text: &str, para: &mut Block) -> Vec<Block> {
+/// With `footnotes` on, a label starting with `^` is a footnote's, never a definition's.
+fn extract_link_defs(text: &str, para: &mut Block, footnotes: bool) -> Vec<Block> {
     let mut defs = Vec::new();
     while let Some(first) = para.lines.first() {
         if !first.slice(text).starts_with('[') {
             break;
         }
-        match parse_link_def(text, &para.lines) {
+        match parse_link_def(text, &para.lines, footnotes) {
             Some((def, used)) => {
                 defs.push(def);
                 para.lines.drain(..used);
@@ -1186,14 +1197,14 @@ fn extract_link_defs(text: &str, para: &mut Block) -> Vec<Block> {
 
 /// Parses one link reference definition from the start of `lines`.
 /// Returns the block and the number of lines consumed.
-fn parse_link_def(text: &str, lines: &[Span]) -> Option<(Block, usize)> {
+fn parse_link_def(text: &str, lines: &[Span], footnotes: bool) -> Option<(Block, usize)> {
     let b = text.as_bytes();
     // Cursor over (line index, position)
     let mut li = 0;
     let mut p = lines[0].start;
     let line_end = |li: usize| lines[li].end;
     // label
-    if b[p] != b'[' || b.get(p + 1) == Some(&b'^') {
+    if b[p] != b'[' || (footnotes && b.get(p + 1) == Some(&b'^')) {
         return None;
     }
     p += 1;
@@ -1482,7 +1493,11 @@ pub(crate) fn prepare_nested(text: &str, opts: &ParseOptions, plan: &NestedPlan<
                             if c.col < target {
                                 c.advance_cols(p.b, target - c.col);
                             }
-                            // a task box is consumed as the full parse does (MD-INC-1)
+                            // a task box is consumed as the full parse does (MD-INC-1); with
+                            // literal task text the full parse decides the rest of that line
+                            if task.is_some() && opts.literal_task_text {
+                                return None;
+                            }
                             if let Some((_, bs)) = task
                                 && bs.end > c.pos
                             {

@@ -10,6 +10,7 @@ mod callouts;
 mod code_fence;
 mod critic;
 mod critic_edit;
+mod dialect_options;
 mod directive;
 mod edit_format;
 mod fastpath;

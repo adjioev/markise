@@ -36,8 +36,8 @@ pub(crate) fn opener_of(line: &str, opts: &crate::ParseOptions) -> Option<Opener
     if scan::atx_heading(b, p, end, opts.strict, opts.tags).is_some()
         || scan::fence_open(b, p, end).is_some()
         || scan::thematic_break(b, p, end, opts.remap_unicode_punctuation)
-        || scan::is_toc_marker(&line[p..], opts.remap_unicode_punctuation, opts.wikilinks)
-        || scan::footnote_def_start(b, p, end).is_some()
+        || (opts.toc && scan::is_toc_marker(&line[p..], opts.remap_unicode_punctuation, opts.wikilinks))
+        || (opts.footnotes && scan::footnote_def_start(b, p, end).is_some())
         || (opts.block_html && scan::html_block_start(b, p, end).is_some())
         || link_def_like(&line[p..])
     {
@@ -54,7 +54,10 @@ pub(crate) fn opener_of(line: &str, opts: &crate::ParseOptions) -> Option<Opener
 
 /// `line` would be a directive marker (ADR 0018). Apart from [`opener_of`], since that is true
 /// only at the document level: elsewhere the same text is ordinary text with no hint to give.
-pub(crate) fn is_directive_line(line: &str) -> bool {
+pub(crate) fn is_directive_line(line: &str, opts: &crate::ParseOptions) -> bool {
+    if !opts.directives {
+        return false;
+    }
     let b = line.as_bytes();
     let p = scan::skip_ws(b, 0, b.len());
     p <= 3 && p < b.len() && b[p] == b':' && scan::directive_marker(line, p, line.len()).is_some()
@@ -73,6 +76,14 @@ pub(crate) fn link_def_like(s: &str) -> bool {
         }
     }
     false
+}
+
+/// The first paragraph of a list item (`item_first`: `Some(ordered)`) can take a task box.
+fn task_item(item_first: Option<bool>, opts: &crate::ParseOptions) -> bool {
+    match item_first {
+        Some(ordered) => opts.task_lists && (!ordered || opts.ordered_task_lists),
+        None => false,
+    }
 }
 
 /// The immediate rule completed by `before` (the block text up to and including the typed
@@ -100,8 +111,9 @@ fn immediate_rule(
     if (1..=9).contains(&digits) && matches!(&t[digits..], ". " | ") ") {
         return Some("Ordered List");
     }
-    // `[ ] ` / `[x] ` at the start of a bullet item's first paragraph (ordered items: MT-1)
-    if item_first == Some(false) && matches!(t, "[ ] " | "[x] " | "[X] ") {
+    // `[ ] ` / `[x] ` at the start of a bullet item's first paragraph (ordered items: MT-1,
+    // unless the dialect has ordered task items)
+    if task_item(item_first, opts) && matches!(t, "[ ] " | "[x] " | "[X] ") {
         return Some("Task List");
     }
     // `[!NOTE]` … as the first line of a quote (spec 02 §2.1)
@@ -128,7 +140,7 @@ fn pending_rule(
         return false;
     }
     let b = t.as_bytes();
-    if item_first == Some(false) && scan::task_box(b, 0, b.len()).is_some() {
+    if task_item(item_first, opts) && scan::task_box(b, 0, b.len()).is_some() {
         return typed_end < lead + 3;
     }
     if quote_first
@@ -354,7 +366,7 @@ impl Document {
                 pending_rule(&line_after, before.len(), item_first, quote_first, self.options())
                     .then_some(Opener::Immediate)
             })
-            .or_else(|| (cs == ls && is_directive_line(&line_after)).then_some(Opener::EnterOnly));
+            .or_else(|| (cs == ls && is_directive_line(&line_after, self.options())).then_some(Opener::EnterOnly));
         let mut hints = self.hints().clone();
         match (opener, hinted) {
             (Some(o), None) => {
@@ -452,7 +464,7 @@ impl Document {
         let setext = !t.is_empty() && (t.bytes().all(|c| c == b'=') || t.bytes().all(|c| c == b'-'));
         let opens = setext
             || opener_of(&after, self.options()).is_some()
-            || (leaf.containers.is_empty() && is_directive_line(&after));
+            || (leaf.containers.is_empty() && is_directive_line(&after, self.options()));
         let mut hints = self.hints().clone();
         let had = hints.get(ls).is_some_and(|h| h.origin.is_literal());
         if opens && !had {
@@ -644,4 +656,29 @@ enum PairPlan {
     Wrap(String, String),
     /// Text to insert and the caret offset inside it.
     Insert(String, usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ParseOptions;
+
+    /// The typing rules follow the dialect switches (`[toc]`, footnotes, directives, tasks).
+    #[test]
+    fn rules_follow_the_dialect_switches() {
+        let on = ParseOptions::default();
+        let off = ParseOptions::commonmark();
+        assert_eq!(opener_of("[toc]", &on), Some(Opener::EnterOnly));
+        assert_eq!(opener_of("[toc]", &off), None);
+        // without footnotes `[^n]: x` is still Enter-only: a link reference definition then
+        assert_eq!(opener_of("[^n]: x", &off), Some(Opener::EnterOnly));
+        assert!(is_directive_line(":::box", &on));
+        assert!(!is_directive_line(":::box", &off));
+        assert!(task_item(Some(false), &on) && !task_item(Some(true), &on));
+        assert!(!task_item(Some(false), &off));
+        let gfm = ParseOptions::gfm();
+        assert!(task_item(Some(true), &gfm));
+        assert_eq!(immediate_rule("[x] ", Some(true), false, &gfm), Some("Task List"));
+        assert_eq!(immediate_rule("[x] ", Some(false), false, &off), None);
+    }
 }

@@ -175,7 +175,7 @@ fn table_cells_are_read_as_rendered() {
     assert_eq!(doc_tags("| h |\n|---|\n| #shown | #extra |\n"), ["shown"]);
     // what the editor shows: the same tags in the neutral view of each cell
     let d = Document::parse("|#idea|\n|---|\n|text|\n", on());
-    let cell = table::cell_spans(d.text(), &d.tree()[0])[0][0];
+    let cell = table::cell_spans(d.text(), &d.tree()[0], table::CellRules::of(d.options()))[0][0];
     let rich = markise_doc::FormatDoc::inline(
         &d,
         markise_doc::InlineSource::Cell { span: cell, cap: 4096 },

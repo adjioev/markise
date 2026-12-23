@@ -1,4 +1,6 @@
 # CommonMark 0.31.2 / GFM examples that differ by design (spec 01 dialect) or are known gaps.
+# The CommonMark entries are parser decisions: they are also the only examples that
+# `markise-cli html --commonmark` does not write byte for byte as the reference renderer.
 # Format: <suite>:<example>  <reason with spec / decision id>
 
 # Spans point into the source, so a partially consumed tab inside code stays a tab instead of
@@ -35,9 +37,6 @@ commonmark:291  indented lazy line interrupts (R6.1, C28)
 commonmark:312  indented lazy line interrupts (R6.1, C28)
 commonmark:636  indented line after hard break interrupts (R6.1)
 commonmark:637  indented line after hard break interrupts (R6.1)
-
-# `---` on line 1 opens front matter (R3.10.1).
-commonmark:96   front matter at document start (R3.10.1)
 
 # Two blank lines end a list (R3.4.7, C24).
 commonmark:262  two blank lines end the list (C24)

@@ -167,9 +167,12 @@ impl<'d> Extract<'d> {
             .filter(|(i, _)| *i != 1)
             .map(|(_, l)| *l)
             .collect();
-        let columns = rows.first().map_or(0, |l| crate::table::row_cells(text, *l).len());
+        let rules = crate::table::CellRules::of(opts);
+        let columns = rows
+            .first()
+            .map_or(0, |l| crate::table::row_cells(text, *l, rules).len());
         for line in rows {
-            for cell in crate::table::row_cells(text, line).into_iter().take(columns) {
+            for cell in crate::table::row_cells(text, line, rules).into_iter().take(columns) {
                 let s = cell.slice(text);
                 if !s.contains('[') {
                     continue;
