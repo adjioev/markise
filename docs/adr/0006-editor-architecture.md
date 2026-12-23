@@ -1726,10 +1726,11 @@ task switches that PR #306 added for `markise-cli html --gfm`:
   ordered item's first paragraph converts, the box toggles as one undo step, Backspace at the first
   item unwraps it with its box (C46, as for bullets). Paragraph → Task List on an ordered list adds
   boxes and keeps the numbers; a list whose items all have boxes counts as a task list (the toolbar's
-  checked state), so Ordered List there removes the boxes and keeps each item's marker. Task boxes are exposed to assistive
-  technology as checkbox nodes with their state (bullet and ordered alike); editable views add a
-  `Click` action, which acts only while the document is unchanged since the tree was published
-  and finds the item again by its source position (as a pointer press does).
+  checked state), so Ordered List there removes the boxes and keeps each item's marker. Task
+  boxes are exposed to assistive technology as checkbox nodes with their state (bullet and
+  ordered alike); editable views add a `Click` action, which acts only while the document is
+  unchanged since the tree was published and finds the item again by its source position (as a
+  pointer press does).
 - `literal_task_text`: after a box the rest of the line is the item's paragraph text
   (`- [x] # a` is the text `# a`). The typing rules follow: no literal hint and no Enter rule
   apply after a box (`after_literal_task_box`), so `# h` typed there stays text and Enter
