@@ -372,7 +372,9 @@ struct Flow<'a> {
     pending: f32,
     at_page_top: bool,
     frames: Vec<Frame>,
-    marker: Option<Marker>,
+    /// Markers waiting for their item's first line, outermost first: an item whose first block
+    /// is a nested list shares that list's first line (and page) with it.
+    markers: Vec<Marker>,
     tree: StructTree,
     node: usize,
     next_leaf: u32,
@@ -458,7 +460,7 @@ pub fn layout(eng: &mut TextEngine, doc: &ExDoc, o: &LayoutOptions, control: &Jo
         pending: 0.0,
         at_page_top: true,
         frames: Vec::new(),
-        marker: None,
+        markers: Vec::new(),
         tree: StructTree::new(),
         node: 0,
         next_leaf: 0,
@@ -994,10 +996,8 @@ impl Flow<'_> {
             let (page, top) = self.place(h);
             let dy = top - line.top;
             let dx = x + (width - line.advance).max(0.0) * align - if align > 0.0 { line.x } else { 0.0 };
-            if li == 0
-                && let Some(m) = self.marker.take()
-            {
-                self.draw_marker(m, page, line.baseline + dy, line.ascent);
+            if li == 0 {
+                self.draw_markers(page, line.baseline + dy, line.ascent);
             }
             for &ri in &by_line[li] {
                 self.draw_run(s, &runs[ri], &clusters[ri], page, dx, dy, node);
@@ -1280,9 +1280,9 @@ impl Flow<'_> {
         }
         if !chunk.is_empty() && !only_space(&chunk) {
             self.text_block(ctx, &chunk, kind, first)?;
-        } else if let Some(m) = self.marker.take() {
+        } else if !self.markers.is_empty() {
             let (page, y) = self.place(0.0);
-            self.draw_marker(m, page, y + ctx.size, ctx.size);
+            self.draw_markers(page, y + ctx.size, ctx.size);
         }
         Ok(())
     }
@@ -1753,10 +1753,10 @@ impl Flow<'_> {
                 } else {
                     ["•", "◦", "▪"][depth % 3].to_string()
                 };
-                // an outer item whose first block is this list: its marker (box) on this line
-                f.draw_pending_marker(ctx.size);
+                // (an outer item whose first block is this list keeps its marker pending: both
+                // are drawn at this item's first line)
                 let li = f.tree.add(f.node, SKind::LI);
-                f.marker = Some(Marker {
+                f.markers.push(Marker {
                     text: marker_text,
                     right: ox0 + indent - f.u(6.0),
                     task: it.task,
@@ -1767,13 +1767,11 @@ impl Flow<'_> {
                 f.node = f.tree.add(li, SKind::LBody);
                 if it.blocks.is_empty() {
                     let (page, y) = f.place(f.u(t.line_px()));
-                    if let Some(m) = f.marker.take() {
-                        f.draw_marker(m, page, y + ctx.size, ctx.size);
-                    }
+                    f.draw_markers(page, y + ctx.size, ctx.size);
                 }
                 let r = f.blocks(&it.blocks, ctx, tight);
                 f.node = saved;
-                f.marker = None;
+                f.markers.clear();
                 r?;
                 if !tight {
                     f.space(f.u(t.block_spacing));
@@ -1786,13 +1784,10 @@ impl Flow<'_> {
         r
     }
 
-    /// Draws a marker still waiting for its item's first line at the current position (an
-    /// item whose first block is not text, e.g. a nested list), so the next one does not
-    /// replace it.
-    fn draw_pending_marker(&mut self, size: f32) {
-        if let Some(m) = self.marker.take() {
-            let (page, y) = self.place(0.0);
-            self.draw_marker(m, page, y + size, size);
+    /// Draws the pending markers on the line placed on `page` at `baseline`.
+    fn draw_markers(&mut self, page: usize, baseline: f32, ascent: f32) {
+        for m in std::mem::take(&mut self.markers) {
+            self.draw_marker(m, page, baseline, ascent);
         }
     }
 
@@ -2208,15 +2203,15 @@ impl Flow<'_> {
             self.node = self.tree.add(saved, SKind::Note);
             let anchor = (self.page(), self.y + if self.at_page_top { 0.0 } else { self.pending });
             self.anchors.insert(format!("fn-{num}"), anchor);
-            self.marker = Some(Marker {
+            self.markers = vec![Marker {
                 text: format!("{num}."),
                 right: x0 + indent - self.u(6.0),
                 task: None,
                 node: self.node,
-            });
+            }];
             self.x0 = x0 + indent;
             self.blocks(blocks, c, true)?;
-            self.marker = None;
+            self.markers.clear();
             self.x0 = x0;
         }
         self.node = saved;
@@ -2479,10 +2474,15 @@ mod tests {
 
     /// `md` laid out on one endless 400 pt page with the light theme.
     fn laid_out(md: &str) -> Laid {
+        laid_out_on(md, f32::INFINITY)
+    }
+
+    /// `md` laid out on 400 pt wide pages `height` high with the light theme.
+    fn laid_out_on(md: &str, height: f32) -> Laid {
         let doc = ExDoc::build(&markise_md::parse(md), &Default::default());
         let o = LayoutOptions {
             page_width: 400.0,
-            page_height: f32::INFINITY,
+            page_height: height,
             margins: [10.0; 4],
             unit: 1.0,
             theme: Theme::light(),
@@ -2526,6 +2526,38 @@ mod tests {
             let checked = Theme::light().checkbox_checked;
             let filled = |i: &&Item| matches!(i, Item::Fill { color, .. } if *color == checked);
             assert_eq!(laid.pages[0].items.iter().filter(filled).count(), 1, "{md:?}");
+        }
+    }
+
+    /// Codex review of #307 (round 2): the box of a task item whose first block is a nested
+    /// list is drawn with that list's first line, on its page and baseline, also when the line
+    /// moves to the next page (page heights in 1 pt steps put the break at every place).
+    #[test]
+    fn box_before_a_nested_list_shares_its_first_line_across_page_breaks() {
+        let checked = Theme::light().checkbox_checked;
+        let md = "One.\n\nTwo.\n\n1. [x]\n   - child\n";
+        for height in 60..140 {
+            let laid = laid_out_on(md, height as f32);
+            let on_page = |p: &Page| {
+                let boxed = p.items.iter().find_map(|i| match i {
+                    Item::Fill { rect, color, .. } if *color == checked => Some((rect.y0 + rect.y1) / 2.0),
+                    _ => None,
+                });
+                let child = p.items.iter().find_map(|i| match i {
+                    Item::Text(t) if t.text.contains("child") => Some((t.glyphs[0].y, t.size)),
+                    _ => None,
+                });
+                (boxed, child)
+            };
+            let pages: Vec<_> = laid.pages.iter().map(on_page).collect();
+            let box_page = pages.iter().position(|p| p.0.is_some()).expect("the box is drawn");
+            let child_page = pages.iter().position(|p| p.1.is_some()).expect("the child is drawn");
+            assert_eq!(box_page, child_page, "page height {height}: box and child on one page");
+            let (y, (baseline, size)) = (pages[box_page].0.unwrap(), pages[box_page].1.unwrap());
+            assert!(
+                (y - baseline).abs() < size,
+                "page height {height}: box {y} by the line {baseline}"
+            );
         }
     }
 

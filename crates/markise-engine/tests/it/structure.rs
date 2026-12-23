@@ -4,6 +4,8 @@
 
 use crate::common;
 use common::T;
+use markise_doc::Params;
+use markise_layout::block::NoImages;
 
 fn script(src: &str, steps: &[(&str, &str)]) {
     let mut t = T::at(src);
@@ -235,4 +237,24 @@ fn backspace_twice_into_a_setext_heading_in_an_item() {
         ],
     );
     script("- # A #\n\n  ‸b\n", &[("edit.deleteBackward", "- # A‸b #\n")]);
+}
+
+/// Codex review of #307 (round 2): the text after a task box is literal, so Heading and Quote
+/// are disabled there (bullet and ordered items, on any line of that paragraph) and insert
+/// nothing; a later paragraph of the item takes them as before.
+#[test]
+fn heading_and_quote_are_disabled_in_task_text() {
+    let ids = ["block.heading1", "block.heading3", "block.headingUp", "block.quote"];
+    for src in ["- [ ] to‸do\n", "1. [x] to‸do\n", "- [ ] a\n  b‸\n"] {
+        let mut t = T::at(src);
+        for id in ids {
+            assert!(t.ed.registry.enabled(&t.ed.session, id).is_err(), "{id} in {src:?}");
+            let mut f = &mut t.fonts;
+            let r = t.ed.execute(id, &Params::new(), &mut f, &NoImages, 800.0);
+            assert!(r.is_err(), "{id} in {src:?}");
+            t.frame();
+            assert_eq!(t.shown(), src, "{id} inserts nothing in {src:?}");
+        }
+    }
+    script("- [ ] a\n\n  b‸\n", &[("block.heading2", "- [ ] a\n\n  ## b‸\n")]);
 }

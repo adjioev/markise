@@ -434,3 +434,30 @@ fn read_only_task_boxes_offer_no_click() {
     assert!(boxes.iter().all(|n| !n.data().supports_action(Action::Click)));
     assert!(boxes.iter().all(|n| n.is_read_only()));
 }
+
+/// Codex review of #307 (round 2): a task of the same length inserted above and a frame drawn
+/// before an old click arrives: the click names the box of the old text, so nothing toggles
+/// (the new first task does not inherit the old node).
+#[test]
+fn task_box_click_from_an_older_tree_toggles_nothing() {
+    use markise_doc::{Patch, PatchSet};
+    let doc = "- [ ] milk\n- [ ] eggs\n";
+    let mut h = open("tasks-old-tree", doc);
+    let milk = h
+        .query_all_by_role(Role::CheckBox)
+        .next()
+        .unwrap()
+        .accesskit_node()
+        .locate()
+        .0;
+    let above = PatchSet::new(vec![Patch::verbatim(0..0, "- [ ] salt\n".to_string())]).unwrap();
+    let v = h.state_mut().viewer().unwrap();
+    v.ed.edit(|s| s.apply_external(&above, "Edit", false)).unwrap();
+    h.step();
+    h.step();
+    request(&mut h, milk, Action::Click);
+    assert_eq!(
+        h.state().document_text().unwrap(),
+        "- [ ] salt\n- [ ] milk\n- [ ] eggs\n"
+    );
+}

@@ -312,16 +312,16 @@ impl DocViewer {
     }
 
     /// The checkbox node ids of the task boxes on item `idx`. None for a Practice answer: that
-    /// one is a control of its own (`practice_tools`).
+    /// one is a control of its own (`practice_tools`). The ids carry the document's change
+    /// count: a click sent for a box of an older text names no box of the current one, even
+    /// where an edit put another task at the same place.
     fn task_node_ids(&self, idx: usize, layout: &BlockLayout, node: Id) -> Vec<(Id, u16)> {
         if self.ed.view.native_item(idx).is_some() {
             return Vec::new();
         }
-        layout
-            .tasks
-            .iter()
-            .map(|&(_, li)| (node.with(("a11y-task", li)), li))
-            .collect()
+        let revision = self.ed.changes();
+        let id = |li: u16| node.with(("a11y-task", li, revision));
+        layout.tasks.iter().map(|&(_, li)| (id(li), li)).collect()
     }
 
     /// The description of `layout` (item `idx`): the last frame's when the layout is the same.

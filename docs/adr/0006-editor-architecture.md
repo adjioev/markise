@@ -1734,7 +1734,8 @@ task switches that PR #306 added for `markise-cli html --gfm`:
 - `literal_task_text`: after a box the rest of the line is the item's paragraph text
   (`- [x] # a` is the text `# a`). The typing rules follow: no literal hint and no Enter rule
   apply after a box (`after_literal_task_box`), so `# h` typed there stays text and Enter
-  continues the list.
+  continues the list. Heading 1–6, Increase/Decrease Heading Level and Quote are disabled in that
+  paragraph: they could only add markers that stay text.
 - Incremental re-parse: the full-parse fallback #306 added in `prepare_nested` (a container
   reconstructed on a task item's marker line) cannot be reached for a tree parsed with literal task
   text, since nothing opens after a box; it stays as a guard with a `debug_assert`. Edits in a 1 MB

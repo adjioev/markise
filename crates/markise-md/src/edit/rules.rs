@@ -250,7 +250,7 @@ impl Document {
     /// `cs` (a rule context's content start) follows a task box on its item's marker line
     /// while [`crate::ParseOptions::literal_task_text`] is on: the rest of that line is
     /// paragraph text, so no block opens there (`- [ ] # h` stays text).
-    fn after_literal_task_box(&self, cs: usize) -> bool {
+    pub(crate) fn after_literal_task_box(&self, cs: usize) -> bool {
         if !self.options().literal_task_text {
             return false;
         }

@@ -2311,7 +2311,26 @@ fn block_command(id: PlannerId) -> bool {
         )
 }
 
+/// Commands that would turn a block into another kind (heading, quote): a task item's text
+/// after its box cannot hold one while that text is literal.
+fn block_kind_command(id: PlannerId) -> bool {
+    planners::heading_level(id).is_some()
+        || matches!(id, planners::HEADING_UP | planners::HEADING_DOWN | planners::QUOTE)
+}
+
 impl Document {
+    /// A selection end is in the paragraph right after a task box, read as literal text
+    /// ([`crate::ParseOptions::literal_task_text`]): `- [ ] # todo` would stay a paragraph.
+    fn selection_in_task_text(&self, req: &PlanRequest) -> bool {
+        let sel = req.selection.primary();
+        [sel.anchor.offset, sel.focus.offset].into_iter().any(|at| {
+            self.leaf(at)
+                .filter(|l| l.kind == LeafKind::Paragraph)
+                .and_then(|l| l.lines.first().map(|f| f.start))
+                .is_some_and(|start| self.after_literal_task_box(start))
+        })
+    }
+
     /// `req` with a caret in a heading's trailing whitespace moved to the end of its text, for
     /// block commands; `None` when nothing changes.
     fn heading_block_request(&self, id: PlannerId, req: &PlanRequest) -> Option<PlanRequest> {
@@ -2381,6 +2400,9 @@ impl EditBehavior for Document {
         }
         if id.0.starts_with("table.") {
             return self.plan_table_op(id.0, req);
+        }
+        if block_kind_command(id) && self.selection_in_task_text(req) {
+            return Err(PlanError::NotApplicable("task text"));
         }
         if let Some(r) = self.heading_block_request(id, req) {
             // the caret stays where it was (after the whitespace), mapped through the patches
