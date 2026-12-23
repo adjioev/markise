@@ -134,16 +134,23 @@ fn bench_task_list(c: &mut Criterion) {
     });
     for needle in ["# task 9000 words", "> task 30000 words"] {
         let line = text.find(needle).unwrap();
+        assert_eq!(
+            needle.starts_with('>'),
+            text[..line].contains("\n\n"),
+            "{needle} in its list"
+        );
         let end = line + needle.len();
         let item = if needle.starts_with('#') {
             "\n- [ ] new"
         } else {
             "\n30001. [ ] new"
         };
+        // the box changes state: `[ ]` → `[x]` in the bullet list, `[x]` → `[ ]` in the ordered
+        let toggled = if &text[line - 3..line - 2] == "x" { " " } else { "x" };
         let edits = [
             ("type", line + 7..line + 7, "x"),
             ("enter", end..end, item),
-            ("toggle", line - 3..line - 2, "x"),
+            ("toggle", line - 3..line - 2, toggled),
         ];
         for (what, r, ins) in edits {
             let mut doc = Document::parse(text.as_str(), ParseOptions::default());

@@ -44,12 +44,18 @@ pub(super) struct Exposed {
     runs: Vec<Id>,
     /// The task boxes drawn on the item: node and list item ordinal ([`BlockLayout::tasks`]).
     tasks: Vec<(Id, u16)>,
+    /// The item by source position ([`DocViewer::item_key`]): an assistive technology's click
+    /// names the item it saw, whatever the item's index is by the time it arrives.
+    key: (usize, usize),
 }
 
 /// What the surface exposed in its last frame.
 #[derive(Default)]
 pub(super) struct AccessState {
     exposed: Vec<Exposed>,
+    /// The document's change count when the tree was published: a task box click names the
+    /// text of that moment (as a pointer press held across an edit, it does nothing after one).
+    changes: u64,
     /// The preedit drawn as an overlay this frame (an empty paragraph or cell, the virtual
     /// paragraph) and its top-left on screen.
     pub(super) overlay: Option<(Arc<dyn markise_layout::TextBlock>, Pos2)>,
@@ -142,12 +148,19 @@ impl DocViewer {
         moved
     }
 
-    /// Toggles the task box of checkbox node `node`, as a click on the painted box does.
+    /// Toggles the task box of checkbox node `node`, as a click on the painted box does: only
+    /// while the document is the one the tree was published for, on the item found again by its
+    /// source position.
     fn click_task_node(&mut self, node: accesskit::NodeId) -> bool {
-        let Some((idx, li)) = self.access.find_task(node) else {
+        let Some((exposed, li)) = self.access.find_task(node) else {
             return false;
         };
-        let idx = self.access.exposed[idx].idx;
+        if self.access.changes != self.ed.changes() {
+            return false;
+        }
+        let Some(idx) = self.item_by_key(self.access.exposed[exposed].key) else {
+            return false;
+        };
         self.toggle_task(idx, li)
     }
 
@@ -210,6 +223,7 @@ impl DocViewer {
         }
         let items = with_shaper(parley, |sh| self.exposed_items(f, sh, images));
         self.access.exposed = self.describe(f, items);
+        self.access.changes = self.ed.changes();
         if let Some(sel) = self.access_selection() {
             ctx.accesskit_node_builder(f.id, |n| n.set_text_selection(sel));
         }
@@ -281,6 +295,7 @@ impl DocViewer {
             let node = f.id.with(("a11y-item", self.item_key(idx)));
             let runs = access.runs.iter().map(|r| run_id(node, r)).collect();
             let tasks = self.task_node_ids(idx, &layout, node);
+            let key = self.item_key(idx);
             out.push(Exposed {
                 idx,
                 y,
@@ -290,6 +305,7 @@ impl DocViewer {
                 node,
                 runs,
                 tasks,
+                key,
             });
         }
         out
@@ -406,11 +422,12 @@ impl DocViewer {
         } else {
             run_group_nodes(&mut block, e, 0..e.runs.len(), origin);
         }
-        self.task_nodes(&mut block, e, &item.containers, origin);
+        self.task_nodes(&mut block, e, &item.containers, origin, f.editable);
     }
 
-    /// The checkbox nodes of the task boxes drawn on an item: bounds, checked state, `Click`.
-    fn task_nodes(&self, block: &mut Ui, e: &Exposed, containers: &[Container], origin: Pos2) {
+    /// The checkbox nodes of the task boxes drawn on an item: bounds, checked state, and `Click`
+    /// when the view is `editable` (read-only otherwise).
+    fn task_nodes(&self, block: &mut Ui, e: &Exposed, containers: &[Container], origin: Pos2, editable: bool) {
         for (&(id, li), &(rect, _)) in e.tasks.iter().zip(&e.layout.tasks) {
             let checked = task_checked(containers, li);
             let bounds = rect.translate(origin.to_vec2());
@@ -419,7 +436,11 @@ impl DocViewer {
                 n.set_bounds(ak_rect(bounds));
                 n.set_label(if checked { "Done" } else { "To do" });
                 n.set_toggled(Toggled::from(checked));
-                n.add_action(Action::Click);
+                if editable {
+                    n.add_action(Action::Click);
+                } else {
+                    n.set_read_only();
+                }
             });
         }
     }

@@ -1596,6 +1596,13 @@ impl DocViewer {
         (start, i - m.items.partition_point_start(start).min(i))
     }
 
+    /// The item whose [`Self::item_key`] is `key`, if it is still in the model.
+    fn item_by_key(&self, key: (usize, usize)) -> Option<usize> {
+        let items = &self.ed.view.model().items;
+        let i = items.partition_point_start(key.0) + key.1;
+        (i < items.len() && self.item_key(i) == key).then_some(i)
+    }
+
     /// The shown comment whose bubble or card is under screen point `p`.
     fn comment_at(&self, p: Pos2) -> Option<usize> {
         self.comments

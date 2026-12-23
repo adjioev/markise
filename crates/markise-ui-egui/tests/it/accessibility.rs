@@ -393,3 +393,44 @@ fn task_boxes_are_checkboxes() {
     );
     assert_eq!(states(&h), [Some(Toggled::True), Some(Toggled::True)]);
 }
+
+/// Codex review of #307: a `Click` names the task box of the tree it was published in; after an
+/// edit of the document since then (here: an item inserted above, so the item indices move) it
+/// toggles nothing, as a pointer press held across an edit does.
+#[test]
+fn task_box_click_after_an_edit_toggles_nothing() {
+    use markise_doc::{Patch, PatchSet};
+    let doc = "- [ ] milk\n- [ ] eggs\n";
+    let mut h = open("tasks-stale", doc);
+    let eggs = h
+        .query_all_by_role(Role::CheckBox)
+        .nth(1)
+        .unwrap()
+        .accesskit_node()
+        .locate()
+        .0;
+    let above = PatchSet::new(vec![Patch::verbatim(0..0, "- [ ] new\n".to_string())]).unwrap();
+    let v = h.state_mut().viewer().unwrap();
+    v.ed.edit(|s| s.apply_external(&above, "Edit", false)).unwrap();
+    request(&mut h, eggs, Action::Click);
+    assert_eq!(
+        h.state().document_text().unwrap(),
+        "- [ ] new\n- [ ] milk\n- [ ] eggs\n"
+    );
+}
+
+/// Codex review of #307: in a read-only view (Side by Side's rendered pane) the boxes are
+/// read-only checkboxes that offer no `Click`.
+#[test]
+fn read_only_task_boxes_offer_no_click() {
+    let mut h = open("tasks-read-only", "- [ ] milk\n");
+    h.state_mut().set_view_mode(markise_ui_egui::ViewMode::SideBySide);
+    h.run_steps(4);
+    let boxes: Vec<_> = h
+        .query_all_by_role(Role::CheckBox)
+        .map(|n| n.accesskit_node())
+        .collect();
+    assert!(!boxes.is_empty());
+    assert!(boxes.iter().all(|n| !n.data().supports_action(Action::Click)));
+    assert!(boxes.iter().all(|n| n.is_read_only()));
+}

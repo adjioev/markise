@@ -1753,6 +1753,8 @@ impl Flow<'_> {
                 } else {
                     ["•", "◦", "▪"][depth % 3].to_string()
                 };
+                // an outer item whose first block is this list: its marker (box) on this line
+                f.draw_pending_marker(ctx.size);
                 let li = f.tree.add(f.node, SKind::LI);
                 f.marker = Some(Marker {
                     text: marker_text,
@@ -1782,6 +1784,16 @@ impl Flow<'_> {
         self.x0 = ox0;
         self.x1 = ox1;
         r
+    }
+
+    /// Draws a marker still waiting for its item's first line at the current position (an
+    /// item whose first block is not text, e.g. a nested list), so the next one does not
+    /// replace it.
+    fn draw_pending_marker(&mut self, size: f32) {
+        if let Some(m) = self.marker.take() {
+            let (page, y) = self.place(0.0);
+            self.draw_marker(m, page, y + size, size);
+        }
     }
 
     fn list_depth(&self) -> usize {
@@ -2465,11 +2477,9 @@ mod tests {
         }
     }
 
-    /// Ordered task items (spec 99 C57) draw their box, as bullet task items do: a filled box
-    /// for `[x]`, an outlined one for `[ ]`, no number.
-    #[test]
-    fn ordered_task_items_draw_boxes() {
-        let doc = ExDoc::build(&markise_md::parse("1. [x] done\n2. [ ] todo\n"), &Default::default());
+    /// `md` laid out on one endless 400 pt page with the light theme.
+    fn laid_out(md: &str) -> Laid {
+        let doc = ExDoc::build(&markise_md::parse(md), &Default::default());
         let o = LayoutOptions {
             page_width: 400.0,
             page_height: f32::INFINITY,
@@ -2483,9 +2493,17 @@ mod tests {
             vars: Vars::new(),
         };
         let mut engine = crate::system_engine(std::time::Duration::from_secs(20));
-        let laid = layout(&mut engine, &doc, &o, &JobControl::new()).unwrap();
+        layout(&mut engine, &doc, &o, &JobControl::new()).unwrap()
+    }
+
+    /// Ordered task items (spec 99 C57) draw their box, as bullet task items do: a filled box
+    /// for `[x]`, an outlined one for `[ ]`, no number.
+    #[test]
+    fn ordered_task_items_draw_boxes() {
+        let laid = laid_out("1. [x] done\n2. [ ] todo\n");
         let items = &laid.pages[0].items;
-        let (checked, border) = (o.theme.checkbox_checked, o.theme.checkbox_border);
+        let theme = Theme::light();
+        let (checked, border) = (theme.checkbox_checked, theme.checkbox_border);
         let filled = |i: &&Item| matches!(i, Item::Fill { color, .. } if *color == checked);
         let outlined = |i: &&Item| matches!(i, Item::Stroke { color, .. } if *color == border);
         let boxes = (
@@ -2497,6 +2515,18 @@ mod tests {
             .iter()
             .any(|i| matches!(i, Item::Text(t) if t.text.trim() == "1."));
         assert!(!numbers, "a task item shows its box, not its number");
+    }
+
+    /// Codex review of #307: a task item whose first block is a nested list keeps its box
+    /// (bullet and ordered outer items).
+    #[test]
+    fn task_item_starting_with_a_list_keeps_its_box() {
+        for md in ["- [x]\n  - child\n", "1. [x]\n   - child\n"] {
+            let laid = laid_out(md);
+            let checked = Theme::light().checkbox_checked;
+            let filled = |i: &&Item| matches!(i, Item::Fill { color, .. } if *color == checked);
+            assert_eq!(laid.pages[0].items.iter().filter(filled).count(), 1, "{md:?}");
+        }
     }
 
     /// Issue #283: scripts and footnote references have one size, the editor's (5/6).

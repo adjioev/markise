@@ -272,23 +272,31 @@ fn enter_in_a_long_list_reparses_one_item() {
 }
 
 /// A 1 MB task list document (a bullet and an ordered list, block syntax after the boxes):
-/// typing in an item's text, Enter after it, toggling a box and typing `# ` after a box
-/// re-parse one item, not the document.
+/// typing in an item's text, Enter after it, toggling a box (unchecked ↔ checked) and typing
+/// `# ` after a box re-parse one item, not the document; one item of each list is edited.
 #[test]
 fn edits_in_a_large_task_list_reparse_one_item() {
     let s = large_task_lists(1 << 20);
     let base = parse(&s);
-    for needle in ["# task 5000 words", "# task 20000 words"] {
-        let line = s.find(needle).unwrap();
+    let bullet = s.find("- [ ] # task 5000 words").unwrap() + 6;
+    let ordered = s[s.len() * 3 / 4..].find(". [x] # task").unwrap() + s.len() * 3 / 4 + 6;
+    assert!(
+        s[..ordered].contains("\n\n"),
+        "the second needle is in the ordered list"
+    );
+    for (line, item) in [(bullet, "\n- [ ] new"), (ordered, "\n9. [ ] new")] {
+        let end = line + s[line..].find('\n').unwrap();
+        let toggled = if &s[line - 3..line - 2] == "x" { " " } else { "x" };
         let edits = [
             (line + 7..line + 7, "x"),
-            (line + needle.len()..line + needle.len(), "\n- [ ] new"),
-            (line - 3..line - 2, "x"),
+            (end..end, item),
+            (line - 3..line - 2, toggled),
             (line..line, "# "),
         ];
         for (r, ins) in edits {
             let mut d = base.clone();
             let res = d.apply_patches(&PatchSet::single_verbatim(r.clone(), ins));
+            assert_ne!(d.text(), s, "{ins:?} at {r:?} changes the text");
             let from = res.nested_from.or(res.inline_leaf);
             let local = from.is_some_and(|f| res.reparsed.end - f < 4096);
             assert!(local, "{ins:?} at {r:?}: {res:?}");

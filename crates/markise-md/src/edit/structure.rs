@@ -373,7 +373,7 @@ impl Document {
     /// its markers (ordered numbers sequential from the first number or 1). A list whose items
     /// all have a box is a task list, bullet or ordered: Task List on an ordered list adds the
     /// boxes and keeps the numbers (when the dialect has ordered task items), Ordered List on
-    /// an ordered task list removes them.
+    /// an ordered task list removes them and keeps every item's marker as written.
     pub(crate) fn plan_toggle_list(&self, req: &PlanRequest, kind: ListKind) -> Result<Plan, PlanError> {
         let at = req.selection.primary().focus.offset;
         let text = self.text();
@@ -400,9 +400,12 @@ impl Document {
                 let start = ctx.items.first().and_then(|i| i.number).unwrap_or(1);
                 for (k, it) in ctx.items.iter().enumerate() {
                     let has_box = it.syntax_end > it.marker.end;
+                    let own = it.marker.slice(text);
                     let mark = match kind {
+                        // an ordered list only loses its boxes: each item keeps its marker
+                        ListKind::Ordered if ctx.ordered => own.to_string(),
                         ListKind::Ordered => format!("{}.", start + k as u64),
-                        ListKind::Task if numbered_tasks => it.marker.slice(text).to_string(),
+                        ListKind::Task if numbered_tasks => own.to_string(),
                         _ => "-".to_string(),
                     };
                     // the continuation lines follow the marker's width (the box is not part

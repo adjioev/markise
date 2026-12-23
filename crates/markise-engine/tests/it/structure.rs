@@ -85,6 +85,8 @@ fn task_list_toggle_on_ordered_lists() {
         ],
     );
     script("1. [x] a\n2. [ ] b‸\n", &[("block.orderedList", "1. a\n2. b‸\n")]);
+    // Codex review of #307: removing the boxes keeps numbers and delimiters as written
+    script("3) [x] a\n7) [ ] b‸\n", &[("block.orderedList", "3) a\n7) b‸\n")]);
     script("1. [x] a\n2. [ ] b‸\n", &[("block.bulletList", "- a\n- b‸\n")]);
     script("1. [x] a\n2. b‸\n", &[("block.taskList", "1. [x] a\n2. [ ] b‸\n")]);
     let t = T::at("1. [x] a\n2. [ ] b‸\n");
