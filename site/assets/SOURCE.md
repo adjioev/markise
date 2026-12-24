@@ -43,7 +43,8 @@ Catppuccin, Dracula, Gruvbox, Nord, Rosé Pine and Tokyo Night (see NOTICE and
 ### Feature screenshots (issue #62)
 
 Rendered headlessly from the real app with the `site-*` scenes of
-`crates/markise-ui-egui/examples/dialog_shots.rs` (branch `task/62-site-docs`, 2026-11-03,
+`crates/markise-ui-egui/examples/dialog_shots.rs` (first on branch `task/62-site-docs`,
+2026-11-03; re-rendered with the parley text engine on branch `docs/beta3-guide`, 2026-12-24;
 macOS 26 on Apple silicon, installed system fonts and egui's bundled fonts, default Markise
 theme, isolated empty configuration). All text is synthetic and defined in that example
 (`VAULT_NOTES`, `SIDE_DOC`, `MATH_DOC`, `REVIEW_DOC`); no personal notes. The in-window menu bar
