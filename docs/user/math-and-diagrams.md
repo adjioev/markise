@@ -24,7 +24,9 @@ $$
 \int_0^1 x^2\,dx = \frac{1}{3}
 $$
 
-**Format → Inline Math** (<kbd>Ctrl+M</kbd> on macOS) inserts inline math. Chemistry formulas
+**Format → Inline Math** (<kbd>Ctrl+M</kbd> on macOS) inserts inline math. **Paragraph → Math
+Block** turns the paragraph at the caret, or the selected lines, into a `$$` block, and turns
+such a block back into text; see [Code blocks](editing.md#code-blocks). Chemistry formulas
 with `\ce{…}` (mhchem) work too.
 
 If a formula has an error, Markise shows its TeX source in a warning colour instead of the

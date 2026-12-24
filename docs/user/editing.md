@@ -34,7 +34,10 @@ apply only while focus mode is on:
 
 When Markise quits it remembers the open folder and document with the caret, the scroll
 position and the view (Rendered, Source Code Mode or Side by Side), and reopens them at the next
-start. Turn this off in **Preferences → General → Reopen the last folder and document at start**.
+start. Files given to open at start (command line, double-click) win, a moved or deleted file
+is skipped with a notice, and unsaved drafts are not reopened this way: they come back through
+[recovery](saving-and-recovery.md). Turn this off in **Preferences → General → Reopen the last
+folder and document at start**.
 
 ## Formatting
 
@@ -269,6 +272,47 @@ plain text; rich text copied from other applications is not converted to Markdow
 **Preferences → Editor** controls auto-pairing of brackets and quotes (on by default),
 auto-pairing of Markdown markers, and smart punctuation (curly quotes, dashes), which is off by
 default. See [Settings](settings.md#editor).
+
+## Languages, scripts and input
+
+The document's text is shaped and drawn with the fonts of the theme, in every view:
+
+- **Bold and italic** use the font's own bold and italic faces, matched by weight and style.
+  A font that has no such face is drawn heavier or slanted instead.
+- **Ligatures and kerning** of the font are applied, so a programming font's ligatures show in
+  code blocks too.
+- **Any script.** Arabic, Hebrew, Devanagari, Thai, Korean, Georgian and other scripts are
+  shaped as the script needs. A character the theme's font lacks is taken from an installed
+  font that has it; **Preferences → Appearance → Font & size** chooses the fonts for Cyrillic,
+  Greek and CJK text (see [Themes](themes.md#fonts-and-size)).
+- **Right-to-left text.** A paragraph in Arabic or Hebrew runs from right to left, and a line
+  that mixes directions shows each part in its own direction; the caret and the selection
+  follow. The arrow keys move through the text in the order it is written (logical order), not
+  across the screen.
+- **Emoji** are drawn in colour from the system's colour emoji font (COLRv1 fonts included).
+  To draw them in the text colour instead, add `"monocolorEmoji": true` to the
+  [settings file](settings.md#the-settings-file).
+- **Whole characters.** The caret steps over a character as you see it: a letter with combining
+  accents, a flag or an emoji sequence (a family, a skin tone) is one step.
+
+**Input methods.** With an input method (Japanese, Chinese, Korean and others) the text being
+composed is shown in place in the document, underlined, and the candidate window opens at the
+caret. Committing it is one undo step; switching the view or leaving the window cancels it. In
+Source Code Mode the composition is not shown inline yet.
+
+**Screen readers.** In the rendered view (and the rendered side of Side by Side), VoiceOver on
+macOS, and screen readers on Windows and Linux through the same accessibility interface, can
+read the document's text with its headings, paragraphs, list
+items, quotes, code, tables and links; they follow the caret and the selection as you edit, and
+can move the caret or select text themselves. Tags are read as their text, and task boxes as
+checkboxes with their state, which can be toggled. Limits: a reader moving on its own past what
+is on screen (as "read all" does) stops at the end of the visible part until the caret moves or
+the page scrolls; list numbers and bullets, callout titles and images' descriptions are not
+read; bold, italic or code formatting is not announced; and Source Code Mode's editor does not
+offer screen readers this view of the document yet.
+
+The sidebar, menus and dialogs draw their text more simply: right-to-left names and complex
+scripts may not be shaped correctly there yet.
 
 ## Spelling
 

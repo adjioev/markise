@@ -253,3 +253,6 @@ kbd { font-family: var(--sans); font-size: 0.85em; border: 1px solid var(--borde
   .doc-content .cm-number, .doc-content .cm-atom { color: #b35a13; }
 }
 .doc-edit { margin-top: 3em; font-size: 0.9rem; }
+
+/* Marks a feature that comes with the next beta (not in the current download) */
+.next { display: inline-block; vertical-align: middle; color: var(--gold); border: 1px solid rgba(224, 175, 104, 0.5); border-radius: 999px; padding: 0 8px; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }

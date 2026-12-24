@@ -37,9 +37,12 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
     setting;
   - the caret steps over whole characters (combining marks, emoji sequences);
   - full input method support in the document: the text being composed is shown in place,
-    underlined, with the candidate window at the caret;
+    underlined, with the candidate window at the caret (not yet inline in Source Code Mode);
   - VoiceOver (and other screen readers) can read the document's text, follow the caret and
     the selection, and set the selection.
+- Typing in a very large paragraph (megabytes of text without a blank line) is now fast
+  (issue #302); Enter that splits such a paragraph, and typing in a single multi-megabyte
+  line, are still slower.
 
 ## Spelling
 
