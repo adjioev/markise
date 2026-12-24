@@ -1305,6 +1305,8 @@ impl Document {
             planners::MOVE_UP => Some(self.plan_move_block(req, false)),
             planners::MOVE_DOWN => Some(self.plan_move_block(req, true)),
             planners::QUOTE => Some(self.plan_toggle_quote(req)),
+            planners::CODE_FENCE => Some(self.plan_fence(super::fences::FenceKind::Code, req)),
+            planners::MATH_BLOCK => Some(self.plan_fence(super::fences::FenceKind::Math, req)),
             planners::BULLET_LIST => Some(self.plan_toggle_list(req, super::structure::ListKind::Bullet)),
             planners::ORDERED_LIST => Some(self.plan_toggle_list(req, super::structure::ListKind::Ordered)),
             planners::TASK_LIST => Some(self.plan_toggle_list(req, super::structure::ListKind::Task)),
@@ -1346,6 +1348,8 @@ impl Document {
             planners::ORDERED_LIST => list().is_some_and(|c| list_kind(&c) == ListKind::Ordered),
             planners::TASK_LIST => list().is_some_and(|c| list_kind(&c) == ListKind::Task),
             planners::PARAGRAPH => leaf().is_some_and(|l| l.kind == LeafKind::Paragraph),
+            planners::CODE_FENCE => self.fence_checked(super::fences::FenceKind::Code, at),
+            planners::MATH_BLOCK => self.fence_checked(super::fences::FenceKind::Math, at),
             _ => planners::heading_level(id)
                 .is_some_and(|n| leaf().is_some_and(|l| l.kind == LeafKind::Heading { level: n })),
         }

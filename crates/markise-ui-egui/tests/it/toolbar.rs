@@ -654,3 +654,28 @@ fn comment_button_adds_a_comment() {
     assert!(h.state().toolbar_state().unwrap().get("review.addComment").is_none());
     assert!(h.query_by_label("Comment").is_none());
 }
+
+/// Issue #308: More → Code Block and Math Block run like the menu items, show their check
+/// state in a block of their kind and turn it back; one undo step each.
+#[test]
+fn more_menu_code_and_math_blocks() {
+    let (mut h, p) = open("fences", "Hello world\n", 1000.0);
+    select(&mut h, 2, 2);
+    assert!(control(&h, "block.codeFence").enabled);
+    assert!(!control(&h, "block.codeFence").active);
+    click(&mut h, "More");
+    click(&mut h, "Code Block");
+    assert_eq!(text(&h), "```\nHello world\n```\n");
+    assert!(control(&h, "block.codeFence").active, "the caret is in a code block");
+    assert!(!control(&h, "block.mathBlock").enabled, "no math block made of code");
+    click(&mut h, "More");
+    click(&mut h, "Code Block");
+    assert_eq!(text(&h), "Hello world\n", "toggled back");
+    click(&mut h, "More");
+    click(&mut h, "Math Block");
+    assert_eq!(text(&h), "$$\nHello world\n$$\n");
+    h.key_press_modifiers(cmd(), Key::Z);
+    h.step();
+    assert_eq!(text(&h), "Hello world\n", "one undo step");
+    assert_eq!(save(&mut h, &p), "Hello world\n");
+}

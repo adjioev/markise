@@ -14,6 +14,7 @@ mod dialect_options;
 mod directive;
 mod edit_format;
 mod fastpath;
+mod fence_commands;
 mod hints;
 mod language;
 mod nested;

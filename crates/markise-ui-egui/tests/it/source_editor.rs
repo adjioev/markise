@@ -374,3 +374,25 @@ fn rendered_pane_undo_maps_the_source_caret() {
     key(&mut h, Key::Backspace);
     assert!(text(&h).len() < 5);
 }
+
+/// Issue #308: Paragraph → Code Block and Math Block run in Source Code Mode and write what
+/// they write in the rendered view; undo takes each back in one step.
+#[test]
+fn code_and_math_blocks_in_source_mode() {
+    let (mut h, _f) = open("fences", "one\n");
+    source_mode(&mut h);
+    key(&mut h, Key::End);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().run_command(&ctx, "block.codeFence"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "```\none\n```\n");
+    assert!(h.state_mut().run_command(&ctx, "block.codeFence"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "one\n", "toggled back");
+    assert!(h.state_mut().run_command(&ctx, "block.mathBlock"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "$$\none\n$$\n");
+    assert!(h.state_mut().run_command(&ctx, "edit.undo"));
+    h.run_steps(2);
+    assert_eq!(text(&h), "one\n");
+}

@@ -55,6 +55,11 @@ pub mod planners {
     pub const HEADING_UP: PlannerId = PlannerId("block.headingUp");
     pub const HEADING_DOWN: PlannerId = PlannerId("block.headingDown");
     pub const QUOTE: PlannerId = PlannerId("block.quote");
+    /// Code Block (issue #308): the caret's paragraph or the selected lines into one fenced
+    /// code block; in a fenced code block, back to paragraphs.
+    pub const CODE_FENCE: PlannerId = PlannerId("block.codeFence");
+    /// Math Block (issue #308): as [`CODE_FENCE`] with a display-math block.
+    pub const MATH_BLOCK: PlannerId = PlannerId("block.mathBlock");
     pub const BULLET_LIST: PlannerId = PlannerId("block.bulletList");
     pub const ORDERED_LIST: PlannerId = PlannerId("block.orderedList");
     pub const TASK_LIST: PlannerId = PlannerId("block.taskList");

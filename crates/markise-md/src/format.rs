@@ -166,7 +166,7 @@ const fn review_cmd(
 }
 
 /// Commands implemented by the Markdown planners (spec 02 §10, §15; ADR 0006 §3.2).
-pub static MARKDOWN_COMMANDS: [CommandDescriptor; 59] = [
+pub static MARKDOWN_COMMANDS: [CommandDescriptor; 61] = [
     // issue #164: the app asks for the size first (a dialog); without params 3 × 3
     CommandDescriptor {
         params: TABLE_SIZE_PARAMS,
@@ -236,6 +236,9 @@ pub static MARKDOWN_COMMANDS: [CommandDescriptor; 59] = [
         S,
     ),
     cmd("block.quote", "Quote", &[key("Opt+Cmd+Q", "Ctrl+Shift+Q")], S),
+    cmd("block.codeFence", "Code Block", &[key("Opt+Cmd+C", "Ctrl+Shift+K")], S),
+    // no default chord: ⌥⌘B is Insert Block…, Ctrl+Shift+M switches a block's view
+    cmd("block.mathBlock", "Math Block", &[], S),
     cmd(
         "block.orderedList",
         "Ordered List",
@@ -2122,48 +2125,31 @@ impl Document {
     /// The typing step on the virtual empty paragraph (ADR 0006 §2.2): materialises the
     /// paragraph after the block at `gap` with the separator and the container prefix.
     pub(crate) fn typing_virtual(&self, gap: usize, virt: u16, typed: &str) -> TypingPlan {
+        let slot = self.virtual_slot(gap, virt);
+        let caret = slot.range.start + slot.head.len() + typed.len();
+        TypingPlan {
+            step: PlanStep::patches(slot.patch(typed)),
+            selection_after: Some(Selection::caret(caret)),
+            rule: None,
+        }
+    }
+
+    /// Where the virtual empty paragraph at `gap` is written (ADR 0006 §2.2): the separator and
+    /// the container prefix before its text, the blank line after it that keeps the next block
+    /// apart. Typing and the empty Code Block / Math Block (issue #308) fill it.
+    pub(crate) fn virtual_slot(&self, gap: usize, virt: u16) -> crate::edit::fences::Slot {
         let eol = self.line_ending().as_str();
         let text = self.text();
-        let levels = virt.saturating_sub(1) as usize;
-        let prefix = if levels > 0 {
-            // the paragraph goes after the `levels` innermost containers around the leaf
-            // (e.g. after a list the user left with Enter on an empty item)
-            let probe = if gap > 0 { gap - 1 } else { gap };
-            let path = self.block_path_at(probe);
-            let containers: Vec<usize> = (1..=path.len())
-                .filter(|&d| {
-                    self.block_at_path_rel(&path[..d])
-                        .is_some_and(|(b, _)| b.is_container())
-                })
-                .collect();
-            let keep = containers.len().saturating_sub(levels);
-            match containers.get(keep).and_then(|&d| self.block_at_path_rel(&path[..d])) {
-                Some((x, o)) => {
-                    let xs = x.span.start + o;
-                    crate::edit::blocks::cont_prefix(text, line_start(text, xs), xs)
-                }
-                None => String::new(),
-            }
-        } else {
-            match self.owner_leaf_view(gap, markise_doc::Affinity::Upstream) {
-                Some(l) if matches!(l.kind, LeafKind::Paragraph | LeafKind::Heading { .. }) => {
-                    self.line_prefix(&l, gap)
-                }
-                // other blocks (code, tables…): the prefix of the block's containers, from the
-                // containers themselves (not the block's line: indented code's own columns,
-                // tabs included, are not a container's; issue #166)
-                Some(l) => self.container_prefix(l.span.start, usize::MAX),
-                None => String::new(),
-            }
-        };
+        let prefix = self.virtual_prefix(gap, virt);
         let blank = prefix.trim_end();
         // a block whose span ends with its line (front matter): the gap is a line start
         let at_line_start = gap > 0 && text.as_bytes()[gap - 1] == b'\n';
-        let mut ins = if at_line_start {
-            format!("{blank}{eol}{prefix}{typed}")
+        let head = if at_line_start {
+            format!("{blank}{eol}{prefix}")
         } else {
-            format!("{eol}{blank}{eol}{prefix}{typed}")
+            format!("{eol}{blank}{eol}{prefix}")
         };
+        let levels = virt.saturating_sub(1) as usize;
         // a separator of two blank lines after the gap (C45 list split) gives one of them
         // to the new paragraph: `- a⏎⏎⏎- c` → `- a⏎⏎x⏎⏎- c`
         let triple = format!("{eol}{blank}{eol}{blank}{eol}");
@@ -2181,7 +2167,6 @@ impl Document {
         } else {
             (gap, end)
         };
-        let caret = gap + ins.len();
         // the next block starts on the very next line: a blank line ends the new paragraph
         // before it, so neither absorbs the other (a table row, lazy continuation, a setext
         // underline; issue #166)
@@ -2190,19 +2175,53 @@ impl Document {
             let (e, _) = line_end(text, ls);
             text[ls..e].bytes().all(|b| matches!(b, b'>' | b' ' | b'\t'))
         };
-        if at_line_start && !blank_line(end) {
+        let tail = if at_line_start && !blank_line(end) {
             // the next block starts on the gap's own line
-            ins.push_str(eol);
-            ins.push_str(blank);
-            ins.push_str(eol);
+            format!("{eol}{blank}{eol}")
         } else if text[end..le].trim().is_empty() && next > le && next < text.len() && !blank_line(next) {
-            ins.push_str(eol);
-            ins.push_str(blank);
+            format!("{eol}{blank}")
+        } else {
+            String::new()
+        };
+        crate::edit::fences::Slot {
+            range: gap..end,
+            head,
+            prefix,
+            tail,
         }
-        TypingPlan {
-            step: PlanStep::patches(PatchSet::single_verbatim(gap..end, ins)),
-            selection_after: Some(Selection::caret(caret)),
-            rule: None,
+    }
+
+    /// The container prefix of the virtual empty paragraph at `gap`.
+    fn virtual_prefix(&self, gap: usize, virt: u16) -> String {
+        let text = self.text();
+        let levels = virt.saturating_sub(1) as usize;
+        if levels > 0 {
+            // the paragraph goes after the `levels` innermost containers around the leaf
+            // (e.g. after a list the user left with Enter on an empty item)
+            let probe = if gap > 0 { gap - 1 } else { gap };
+            let path = self.block_path_at(probe);
+            let containers: Vec<usize> = (1..=path.len())
+                .filter(|&d| {
+                    self.block_at_path_rel(&path[..d])
+                        .is_some_and(|(b, _)| b.is_container())
+                })
+                .collect();
+            let keep = containers.len().saturating_sub(levels);
+            return match containers.get(keep).and_then(|&d| self.block_at_path_rel(&path[..d])) {
+                Some((x, o)) => {
+                    let xs = x.span.start + o;
+                    crate::edit::blocks::cont_prefix(text, line_start(text, xs), xs)
+                }
+                None => String::new(),
+            };
+        }
+        match self.owner_leaf_view(gap, markise_doc::Affinity::Upstream) {
+            Some(l) if matches!(l.kind, LeafKind::Paragraph | LeafKind::Heading { .. }) => self.line_prefix(&l, gap),
+            // other blocks (code, tables…): the prefix of the block's containers, from the
+            // containers themselves (not the block's line: indented code's own columns,
+            // tabs included, are not a container's; issue #166)
+            Some(l) => self.container_prefix(l.span.start, usize::MAX),
+            None => String::new(),
         }
     }
 
@@ -2311,11 +2330,18 @@ fn block_command(id: PlannerId) -> bool {
         )
 }
 
-/// Commands that would turn a block into another kind (heading, quote): a task item's text
-/// after its box cannot hold one while that text is literal.
+/// Commands that would turn a block into another kind (heading, quote, code, math): a task
+/// item's text after its box cannot hold one while that text is literal.
 fn block_kind_command(id: PlannerId) -> bool {
     planners::heading_level(id).is_some()
-        || matches!(id, planners::HEADING_UP | planners::HEADING_DOWN | planners::QUOTE)
+        || matches!(
+            id,
+            planners::HEADING_UP
+                | planners::HEADING_DOWN
+                | planners::QUOTE
+                | planners::CODE_FENCE
+                | planners::MATH_BLOCK
+        )
 }
 
 impl Document {

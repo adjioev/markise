@@ -4109,6 +4109,19 @@ fn lines_text(text: &str, lines: &[Span]) -> String {
     lines.iter().map(|l| l.slice(text)).collect::<Vec<_>>().join("\n")
 }
 
+/// The source map of a code box chunk: its lines, and for a block whose one line is empty the
+/// space shown in its place as a caret stop at that line (a new empty code block, issue #308).
+fn code_chunk_map(chunk: &[Span], origin: usize) -> SourceMap {
+    let mut map = lines_map(chunk, origin);
+    if map.pieces.is_empty()
+        && let Some(l) = chunk.first()
+    {
+        let at = (l.start - origin) as u32;
+        map.push(0..1, at..at, PieceKind::Atom);
+    }
+    map
+}
+
 /// Source map of `lines` joined with `\n`: each line `Visible`, each `\n` an `Atom` over the
 /// line break and container prefix between two lines (item-relative to `origin`).
 fn lines_map(lines: &[Span], origin: usize) -> SourceMap {
@@ -4308,7 +4321,7 @@ fn code_box_hl(
                 job
             }
         };
-        job.source_map = Some(Arc::new(lines_map(chunk, origin)));
+        job.source_map = Some(Arc::new(code_chunk_map(chunk, origin)));
         if let Some(c) = compose {
             crate::compose::apply(&mut job, c);
         }

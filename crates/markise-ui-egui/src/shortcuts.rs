@@ -103,6 +103,8 @@ pub(crate) fn aliases(id: &str) -> &'static str {
         "format.strike" => "strikethrough",
         "format.link" => "link url",
         "block.quote" => "blockquote",
+        "block.codeFence" => "fence fenced",
+        "block.mathBlock" => "formula equation latex tex",
         "block.bulletList" => "bullet",
         "block.orderedList" => "numbered",
         "block.insertRule" => "rule divider",

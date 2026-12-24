@@ -83,6 +83,8 @@ fn menu_enablement_in_a_huge_paragraph_is_cheap() {
     for id in [
         "block.bulletList",
         "block.quote",
+        "block.codeFence",
+        "block.mathBlock",
         "select.scope",
         "delete.scope",
         "review.addComment",

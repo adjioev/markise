@@ -330,6 +330,20 @@ impl DocViewer {
     }
 
     /// Starts editing the language of the block at `start`.
+    /// After Code Block made an empty block (issue #308): its language field opens with the
+    /// caret's block, so the language is typed first.
+    pub(super) fn open_lang_of_empty_fence(&mut self) {
+        let at = self.ed.session.selection().primary().focus.offset;
+        let Some(f) = self.ed.session.doc().code_fence(at) else {
+            return;
+        };
+        let text = self.ed.session.text();
+        let empty = f.lines.len() <= 1 && f.lines.iter().all(|l| l.is_empty()) && f.lang(text).is_empty();
+        if empty {
+            self.open_lang(f.opener.start);
+        }
+    }
+
     fn open_lang(&mut self, start: usize) {
         if !self.code.editable {
             return;

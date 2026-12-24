@@ -690,10 +690,18 @@ impl DocViewer {
         let r = with_shaper(parley, |sh| self.ed.execute(id, params, sh, &images, 600.0));
         self.ed.refresh_focus();
         self.blink_from = ctx.input(|i| i.time);
-        if id == "review.addComment" {
-            self.after_add_comment_result(&r);
-        }
+        self.after_command(id, &r);
         r
+    }
+
+    /// What follows a command's run: Add Comment opens the card, a new empty code block its
+    /// language field.
+    fn after_command(&mut self, id: &str, r: &Result<(), markise_engine::editor::command::CommandError>) {
+        match id {
+            "review.addComment" => self.after_add_comment_result(r),
+            "block.codeFence" if r.is_ok() => self.open_lang_of_empty_fence(),
+            _ => {}
+        }
     }
 
     /// `parley`: lay out and paint document text with the parley backend instead of epaint
@@ -2480,9 +2488,7 @@ impl DocViewer {
         let r = self.ed.execute(id, params, sh, images, vh);
         // each command sees the reveal state of the previous one's caret
         self.ed.refresh_focus();
-        if id == "review.addComment" {
-            self.after_add_comment_result(&r);
-        }
+        self.after_command(id, &r);
         r.is_ok() || matches!(r, Err(markise_engine::editor::command::CommandError::Disabled(_)))
     }
 }

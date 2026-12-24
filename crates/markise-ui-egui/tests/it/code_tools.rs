@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use markise_doc::Selection;
+use markise_ui_egui::menu::MenuAction;
 use markise_ui_egui::{AppOptions, MarkiseApp};
 
 type H = Harness<'static, MarkiseApp>;
@@ -493,4 +494,30 @@ fn mouse_scrolling_the_list_is_not_undone() {
     h.run_steps(30);
     let off = h.state_mut().viewer().unwrap().lang_edit().unwrap().list_offset;
     assert!(off < 60.0, "selected row 1 scrolled into view: {off}");
+}
+
+/// Issue #308: Code Block on an empty paragraph makes an empty block and opens its language
+/// field; the language picked goes into the fence and the caret into the block.
+#[test]
+fn code_block_on_an_empty_paragraph_opens_the_language_field() {
+    let mut h = harness("", "newfence");
+    caret_at(&mut h, 0);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().menu_action(&ctx, &MenuAction::Command("block.codeFence")));
+    h.run_steps(3);
+    assert_eq!(text(&h), "```\n\n```");
+    assert_eq!(editing(&mut h).as_deref(), Some(""), "the language field is open");
+    typ(&mut h, "rust");
+    press(&mut h, Key::Enter);
+    assert_eq!(text(&h), "```rust\n\n```");
+    assert!(editing(&mut h).is_none());
+    assert_eq!(caret(&mut h), "```rust\n".len(), "the caret on the empty line");
+    // a paragraph made into a block keeps the caret in the text: no field opens
+    let mut h = harness("intro\n", "parafence");
+    caret_at(&mut h, 2);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().menu_action(&ctx, &MenuAction::Command("block.codeFence")));
+    h.run_steps(3);
+    assert_eq!(text(&h), "```\nintro\n```\n");
+    assert!(editing(&mut h).is_none());
 }

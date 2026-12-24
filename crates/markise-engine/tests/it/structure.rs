@@ -240,11 +240,18 @@ fn backspace_twice_into_a_setext_heading_in_an_item() {
 }
 
 /// Codex review of #307 (round 2): the text after a task box is literal, so Heading and Quote
-/// are disabled there (bullet and ordered items, on any line of that paragraph) and insert
+/// (and Code Block / Math Block, issue #308) are disabled there (bullet and ordered items, on any line of that paragraph) and insert
 /// nothing; a later paragraph of the item takes them as before.
 #[test]
 fn heading_and_quote_are_disabled_in_task_text() {
-    let ids = ["block.heading1", "block.heading3", "block.headingUp", "block.quote"];
+    let ids = [
+        "block.heading1",
+        "block.heading3",
+        "block.headingUp",
+        "block.quote",
+        "block.codeFence",
+        "block.mathBlock",
+    ];
     for src in ["- [ ] to‸do\n", "1. [x] to‸do\n", "- [ ] a\n  b‸\n"] {
         let mut t = T::at(src);
         for id in ids {
@@ -257,4 +264,35 @@ fn heading_and_quote_are_disabled_in_task_text() {
         }
     }
     script("- [ ] a\n\n  b‸\n", &[("block.heading2", "- [ ] a\n\n  ## b‸\n")]);
+}
+
+/// Issue #308: Code Block and Math Block on the editing surface: a paragraph, an empty
+/// virtual paragraph, a list item; each one undo step; toggled back; disabled in a table.
+#[test]
+fn code_and_math_block_commands() {
+    script(
+        "one\ntw‸o\n",
+        &[
+            ("block.codeFence", "```\none\ntw‸o\n```\n"),
+            ("block.codeFence", "one\ntw‸o\n"),
+            ("block.mathBlock", "$$\none\ntw‸o\n$$\n"),
+            ("edit.undo", "one\ntw‸o\n"),
+        ],
+    );
+    script("- a‸\n", &[("block.codeFence", "- ```\n  a‸\n  ```\n")]);
+    // Enter after a paragraph's end: the virtual paragraph becomes an empty block whose empty
+    // line is a caret stop (it had none after another block)
+    script(
+        "a‸\n",
+        &[
+            ("edit.newline", "a(v)‸\n"),
+            ("block.codeFence", "a\n\n```\n‸\n```\n"),
+            ("edit.undo", "a(v)‸\n"),
+        ],
+    );
+    script("a\n\n‸\n", &[("block.mathBlock", "a\n\n$$\n‸\n$$\n")]);
+    let t = T::at("| a |\n|---|\n| b‸ |\n");
+    for id in ["block.codeFence", "block.mathBlock"] {
+        assert!(t.ed.registry.enabled(&t.ed.session, id).is_err(), "{id} in a table");
+    }
 }
