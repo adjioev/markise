@@ -2349,10 +2349,11 @@ impl Document {
     /// ([`crate::ParseOptions::literal_task_text`]): `- [ ] # todo` would stay a paragraph.
     fn selection_in_task_text(&self, req: &PlanRequest) -> bool {
         let sel = req.selection.primary();
+        // from the block tree: the leaves' lines are not copied (two huge ones, issue #302)
         [sel.anchor.offset, sel.focus.offset].into_iter().any(|at| {
-            self.leaf(at)
-                .filter(|l| l.kind == LeafKind::Paragraph)
-                .and_then(|l| l.lines.first().map(|f| f.start))
+            self.leaf_head_at(at)
+                .filter(|(_, b, _)| matches!(b.kind, BlockKind::Paragraph))
+                .and_then(|(_, b, o)| b.lines.first().map(|f| f.start + o))
                 .is_some_and(|start| self.after_literal_task_box(start))
         })
     }

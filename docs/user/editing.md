@@ -177,7 +177,9 @@ same with a `$$` formula block (when math blocks are on in Preferences → Markd
 just `$$` cannot go inside one. Both are in the toolbar's More menu and the Command Palette,
 work in Source Code Mode too, and undo in one step. They are not available in a heading, a
 table, an HTML block, the front matter, after a task box, or to turn indented code (four
-spaces) back into text.
+spaces) back into text. A block is not turned back into text when one of its lines would then
+start another block (a fence, `$$`, an HTML tag), since that block could take in the rest of the
+document.
 
 ## Links
 

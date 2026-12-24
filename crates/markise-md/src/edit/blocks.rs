@@ -105,6 +105,9 @@ impl Document {
         let text = self.text();
         let path = self.block_path_at(at);
         let (mut out, mut col, mut n) = (String::new(), 0usize, 0usize);
+        // columns the written prefix is ahead of the source: a compact `>x` quote marker gets
+        // its space, so the columns after it move by one (Codex review of #309)
+        let mut shift = 0usize;
         let pad = |out: &mut String, col: &mut usize, to: usize| {
             while *col < to {
                 out.push(' ');
@@ -124,19 +127,22 @@ impl Document {
             n += 1;
             match &b.kind {
                 BlockKind::BlockQuote { .. } => {
-                    let q = col_at(text, b.span.start + o);
-                    pad(&mut out, &mut col, q);
+                    let q = b.span.start + o;
+                    pad(&mut out, &mut col, col_at(text, q) + shift);
                     out.push_str("> ");
                     col += 2;
+                    if !matches!(text.as_bytes().get(q + 1), Some(b' ' | b'\t')) {
+                        shift += 1;
+                    }
                 }
                 BlockKind::ListItem {
                     marker, content_offset, ..
                 } => {
-                    let to = col_at(text, marker.start + o) + content_offset;
+                    let to = col_at(text, marker.start + o) + content_offset + shift;
                     pad(&mut out, &mut col, to);
                 }
                 BlockKind::FootnoteDef { .. } => {
-                    let to = col_at(text, b.span.start + o) + 4;
+                    let to = col_at(text, b.span.start + o) + 4 + shift;
                     pad(&mut out, &mut col, to);
                 }
                 _ => {}

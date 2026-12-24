@@ -146,7 +146,7 @@ impl Document {
         let end = last_selected(self.text(), r);
         if ![r.start, end]
             .iter()
-            .any(|&at| self.leaf(at).is_some_and(|l| opaque(&l.kind)))
+            .any(|&at| self.leaf_kind_cheap(at).is_some_and(|k| opaque(&k)))
         {
             return Ok(None);
         }
@@ -157,6 +157,13 @@ impl Document {
             return Err(PlanError::NotApplicable("in another kind of block"));
         }
         Ok(Some(a))
+    }
+
+    /// The kind of the leaf at `at` from the block tree: its lines are not copied (issue #302:
+    /// enablement asks at both selection ends, which may be two huge leaves).
+    fn leaf_kind_cheap(&self, at: usize) -> Option<LeafKind> {
+        let (_, b, o) = self.leaf_head_at(at)?;
+        Some(crate::format::leaf_kind_at(self.text(), b, o))
     }
 
     /// The fenced code block (not indented code) or math block at `at`, read from the tree
@@ -193,6 +200,9 @@ impl Document {
         if probe {
             return Ok(Plan::default()); // enablement: nothing to build (issue #302)
         }
+        if self.content_opens_block(f) {
+            return Err(PlanError::NotApplicable(UNFENCE_OPENS_BLOCK));
+        }
         let text = self.text();
         let eol = self.line_ending().as_str();
         let prefix = self.container_prefix(f.opener.start, usize::MAX);
@@ -211,7 +221,7 @@ impl Document {
         ed.delete(f.opener.start..first.start);
         if let Some(end) = closer_end {
             let after = line_end(text, end).1;
-            let gap = if self.sibling_touches(&f.path, true, after) {
+            let gap = if self.next_block_joins(&f.path, after) {
                 format!("{eol}{blank}")
             } else {
                 String::new()
@@ -221,13 +231,50 @@ impl Document {
         self.unfence_plan(ed, f)
     }
 
+    /// A content line would start a block of its own once it is paragraph text (a fence, a
+    /// math block, an HTML block, a directive marker): it could swallow the rest of the
+    /// document, so the block is not unfenced. Read only when the command runs.
+    fn content_opens_block(&self, f: &FencedBlock) -> bool {
+        let Some((b, o)) = self.block_at_path_rel(&f.path) else {
+            return false;
+        };
+        let text = self.text();
+        b.lines
+            .iter()
+            .any(|l| opens_block(&text[l.start + o..l.end + o], self.options()))
+    }
+
+    /// After unfencing, the first block after the line `after` that would join the content's
+    /// last paragraph: the block following the fence, or following one of its containers
+    /// (`> x` then an unquoted line would read it as a lazy continuation), when it starts on
+    /// that line. A new list item has its own marker and joins nothing.
+    fn next_block_joins(&self, path: &[usize], after: usize) -> bool {
+        for depth in (1..=path.len()).rev() {
+            let Some(next) = self.next_sibling(&path[..depth]) else {
+                continue;
+            };
+            let (b, o) = next;
+            let starts_there = line_start(self.text(), b.span.start + o) == after;
+            return starts_there && !matches!(b.kind, BlockKind::ListItem { .. });
+        }
+        false
+    }
+
+    fn next_sibling(&self, path: &[usize]) -> Option<(&crate::Block, usize)> {
+        let (&idx, parent) = path.split_last()?;
+        let mut p = parent.to_vec();
+        p.push(idx.checked_add(1)?);
+        self.block_at_path_rel(&p)
+    }
+
     fn unfence_plan(&self, ed: Edits, f: &FencedBlock) -> Result<Plan, PlanError> {
         let ps = ed.build().ok_or(PlanError::NotApplicable("overlap"))?;
         Ok(Plan::single(PlanStep::patches(ps), None).labeled(f.kind.label()))
     }
 
     /// The sibling block before (`forward == false`) or after the block at `path` sits on the
-    /// line next to it: it ends on the line before `line` / starts on line `line`.
+    /// line next to it: it ends on the line before `line` / starts on line `line`. Before a
+    /// fence that is not its container's first block only a sibling can join its text.
     fn sibling_touches(&self, path: &[usize], forward: bool, line: usize) -> bool {
         let Some((&idx, parent)) = path.split_last() else {
             return false;
@@ -435,10 +482,27 @@ struct Container {
 /// The selection's last selected position: a range ending at a line start leaves that line out.
 fn last_selected(text: &str, r: &Range<usize>) -> usize {
     if r.end > r.start && line_start(text, r.end) == r.end {
-        r.end - 1
+        // the previous line's content end, before its whole terminator (CRLF counts once)
+        crate::text::prev_line_content_end(text, r.end).max(r.start)
     } else {
         r.end
     }
+}
+
+/// Why a block is not unfenced ([`Document::content_opens_block`]).
+pub(crate) const UNFENCE_OPENS_BLOCK: &str = "a line of the block would start another block as text";
+
+/// `line` starts a fence, a math block, an HTML block or a directive (after ≤ 3 spaces).
+fn opens_block(line: &str, opts: &crate::ParseOptions) -> bool {
+    let b = line.as_bytes();
+    let p = b.iter().take_while(|&&c| c == b' ').count();
+    if p > 3 {
+        return false;
+    }
+    crate::scan::fence_open(b, p, b.len()).is_some()
+        || (opts.math_blocks && crate::scan::math_opener(&line[p..], opts.latex_delimiters).is_some())
+        || (opts.block_html && crate::scan::html_block_start(b, p, b.len()).is_some())
+        || super::rules::is_directive_line(line, opts)
 }
 
 /// Blocks a paragraph is not made of and a selection end may not lie in.

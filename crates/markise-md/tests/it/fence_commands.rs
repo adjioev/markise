@@ -56,7 +56,7 @@ fn plan_on(d: &Document, id: PlannerId, sel: Selection) -> Result<String, PlanEr
 
 /// Refusals that need the content: enablement does not read it.
 fn refused_on_run(plan: &Result<markise_doc::Plan, PlanError>) -> bool {
-    matches!(plan, Err(PlanError::NotApplicable(r)) if r.contains("$$"))
+    matches!(plan, Err(PlanError::NotApplicable(r)) if r.contains("$$") || r.contains("another block"))
 }
 
 fn run_with(opts: ParseOptions, src: &str, id: PlannerId) -> Result<String, PlanError> {
@@ -233,4 +233,55 @@ fn the_rest_of_the_document_keeps_its_bytes() {
         out.replace('‸', ""),
         "# T  \n\n* x\n+ y\n\n```\ntext with  \ntrailing\n```\n\n> q\n"
     );
+}
+
+/// Codex review of #309 (P1): a selection ending at a CRLF line boundary leaves the next line
+/// out, also when that line opens a code block.
+#[test]
+fn a_selection_ending_after_crlf_leaves_the_next_line_out() {
+    check("⟦a\r\n⟧b\r\n", CODE, "```\r\n⟦a\r\n```\r\n⟧b\r\n");
+    check(
+        "⟦a\r\n⟧```\r\nx\r\n```\r\n",
+        CODE,
+        "```\r\n⟦a\r\n```\r\n⟧```\r\nx\r\n```\r\n",
+    );
+}
+
+/// Codex review of #309: text after the block's container does not become a lazy continuation
+/// of the unfenced text; a next list item stays an item of a tight list.
+#[test]
+fn unfencing_keeps_text_after_the_container_apart() {
+    check("> ```\n> x‸\n> ```\noutside\n", CODE, "> x‸\n>\noutside\n");
+    check("- ```\n  x‸\n  ```\noutside\n", CODE, "- x‸\n\noutside\n");
+    check("- ```\n  x‸\n  ```\n- b\n", CODE, "- x‸\n- b\n");
+}
+
+/// Codex review of #309: in a compact `>- a` the block's lines stay in the item.
+#[test]
+fn compact_quote_markers_keep_the_block_in_the_item() {
+    let out = ">- ```\n>   a‸\n>   ```\n";
+    check(">- a‸\n", CODE, out);
+    let (text, sel) = marked(out);
+    let d = Document::parse(text, ParseOptions::default());
+    let leaf = FormatDoc::leaf(&d, sel.primary().focus.offset).unwrap();
+    assert!(matches!(leaf.kind, LeafKind::CodeBlock { .. }), "{leaf:?}");
+    assert_eq!(leaf.containers.len(), 3, "quote, list, item: {leaf:?}");
+}
+
+/// Codex review of #309: content that would open a block as text (a fence, math, HTML) is not
+/// unfenced: it could swallow the rest of the document.
+#[test]
+fn unfencing_refuses_content_that_would_open_a_block() {
+    for (src, id) in [
+        ("~~~\n```\nx‸\n~~~\n\nrest\n", CODE),
+        ("$$\n```‸\n$$\n", MATH),
+        ("```\n<div>‸\n```\n", CODE),
+        ("```\n$$‸\n```\n", CODE),
+    ] {
+        let r = run(src, id);
+        assert!(
+            matches!(&r, Err(PlanError::NotApplicable(w)) if w.contains("another block")),
+            "{src:?}: {r:?}"
+        );
+    }
 }
