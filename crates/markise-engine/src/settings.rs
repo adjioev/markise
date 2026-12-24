@@ -937,7 +937,11 @@ pub struct SettingsPatch {
     pub source: Option<SourceSettings>,
     pub markdown: Option<MarkdownSettings>,
     pub images: Option<ImageSettings>,
+    /// The `files` object except `restoreSession`, which has its own field below.
     pub files: Option<FileSettings>,
+    /// `files.restoreSession` on its own: an instance changing another `files` key must not
+    /// write back its stale copy of it (issue #299).
+    pub restore_session: Option<bool>,
     pub focus: Option<FocusSettings>,
     pub overrides: OverridesPatch,
     pub side_by_side_split: Option<f32>,
@@ -975,6 +979,9 @@ fn valid_split(v: &Value) -> Option<f32> {
 fn round_split(v: f32) -> Value {
     Value::from(((v as f64) * 1000.0).round() / 1000.0)
 }
+
+/// Key of [`SettingsPatch::restore_session`] in a pending patch file.
+const RESTORE_SESSION_PATCH_KEY: &str = "files.restoreSession";
 
 impl SettingsPatch {
     pub fn is_empty(&self) -> bool {
@@ -1019,7 +1026,13 @@ impl SettingsPatch {
             s.markdown = v;
         }
         if let Some(v) = self.files {
-            s.files = v;
+            s.files = FileSettings {
+                restore_session: s.files.restore_session,
+                ..v
+            };
+        }
+        if let Some(v) = self.restore_session {
+            s.files.restore_session = v;
         }
         if let Some(v) = self.focus {
             s.focus = v;
@@ -1108,6 +1121,9 @@ impl SettingsPatch {
         if saved.files.is_some() {
             self.files = None;
         }
+        if saved.restore_session.is_some() {
+            self.restore_session = None;
+        }
         if saved.focus.is_some() {
             self.focus = None;
         }
@@ -1178,6 +1194,9 @@ impl SettingsPatch {
         }
         if later.files.is_some() {
             self.files = later.files;
+        }
+        if later.restore_session.is_some() {
+            self.restore_session = later.restore_session;
         }
         if later.focus.is_some() {
             self.focus = later.focus;
@@ -1266,6 +1285,9 @@ impl SettingsPatch {
         if let Some(v) = self.files {
             m.insert("files".into(), v.to_json());
         }
+        if let Some(v) = self.restore_session {
+            m.insert(RESTORE_SESSION_PATCH_KEY.into(), Value::from(v));
+        }
         if let Some(v) = self.focus {
             m.insert("focus".into(), v.to_json());
         }
@@ -1330,6 +1352,7 @@ impl SettingsPatch {
             markdown: m.get("markdown").and_then(MarkdownSettings::from_json),
             images: m.get("images").and_then(ImageSettings::from_json),
             files: m.get("files").and_then(FileSettings::from_json),
+            restore_session: m.get(RESTORE_SESSION_PATCH_KEY).and_then(Value::as_bool),
             focus: m.get("focus").and_then(FocusSettings::from_json),
             ..Default::default()
         };
@@ -1819,17 +1842,31 @@ mod tests {
         assert_eq!(Settings::from_json(&changed.to_json()).unwrap().focus, on);
     }
 
+    /// Issue #299: a `files` patch of an instance with a stale copy of `restoreSession` (it
+    /// changed another key) leaves the saved `restoreSession` as it is.
+    #[test]
+    fn a_files_patch_keeps_the_saved_restore_session() {
+        let mut saved = Settings::from_json(r#"{"version":2,"files":{"restoreSession":false}}"#).unwrap();
+        let stale = FileSettings {
+            autosave: true,
+            ..FileSettings::default()
+        };
+        let patch = SettingsPatch {
+            files: Some(stale),
+            ..Default::default()
+        };
+        SettingsPatch::from_json(&patch.to_json()).unwrap().apply(&mut saved);
+        assert!(saved.files.autosave, "the changed key is written");
+        assert!(!saved.files.restore_session, "the other instance's choice stays");
+    }
+
     /// Issue #290: session restore defaults to on, round-trips off, and is kept when absent.
     #[test]
     fn restore_session_defaults_on_and_round_trips() {
         let s = Settings::from_json(r#"{"version":2,"files":{"enableAutoSave":true}}"#).unwrap();
         assert!(s.files.restore_session && FileSettings::default().restore_session);
-        let off = FileSettings {
-            restore_session: false,
-            ..s.files
-        };
         let patch = SettingsPatch {
-            files: Some(off),
+            restore_session: Some(false),
             ..Default::default()
         };
         let patch = SettingsPatch::from_json(&patch.to_json()).unwrap();

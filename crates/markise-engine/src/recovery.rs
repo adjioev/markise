@@ -48,9 +48,11 @@ pub enum Event {
         drafts: Vec<PathBuf>,
         recent: Vec<PathBuf>,
         recent_files: Vec<PathBuf>,
-        /// The last session (`session.json`, issue #290) with what of it is gone on disk;
-        /// `None` without one.
-        session: Option<(crate::last_session::LastSession, Vec<PathBuf>)>,
+        /// The last session (`session.json`, issue #290) as recorded, its paths not looked at:
+        /// resolving them can stall on an unavailable mount, so the caller checks them
+        /// ([`crate::last_session::LastSession::checked`]) only when it restores, off this
+        /// worker (issue #299). `None` without one.
+        session: Option<crate::last_session::LastSession>,
     },
     BackedUp(u64),
     Error(String),
@@ -101,8 +103,7 @@ impl Worker {
                         .unwrap_or_default();
                     recent.truncate(30);
                     let recent_files = recent.iter().filter(|p| p.is_file()).cloned().collect();
-                    let last =
-                        crate::last_session::load(&crate::last_session::session_path(&root)).map(|s| s.checked(&root));
+                    let last = crate::last_session::load(&crate::last_session::session_path(&root));
                     let _ = events.send(Event::Ready {
                         drafts,
                         recent: recent.clone(),
@@ -294,6 +295,33 @@ mod tests {
             .find(|p| p.extension().is_some_and(|e| e == "md"))
             .unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "\\# literal\n");
+    }
+
+    /// Issue #299: the worker reads the last session without touching its paths (a stalled
+    /// mount must not hold up recovery); a path that is gone is still there to check later.
+    #[test]
+    fn the_last_session_comes_back_unchecked() {
+        use crate::last_session::{self, LastSession, ScrollPos, SessionDoc, SessionView};
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("no-such-folder").join("note.md");
+        let s = LastSession {
+            folder: None,
+            documents: vec![SessionDoc {
+                path: gone.clone(),
+                caret: 0,
+                scroll: ScrollPos::default(),
+                view: SessionView::Rendered,
+                folds: Vec::new(),
+            }],
+            active: 0,
+        };
+        last_session::save(&last_session::session_path(dir.path()), &s).unwrap();
+        let w = worker(dir.path());
+        let Event::Ready { session, .. } = event(&w) else {
+            panic!("ready")
+        };
+        let paths: Vec<PathBuf> = session.unwrap().documents.into_iter().map(|d| d.path).collect();
+        assert_eq!(paths, vec![gone]);
     }
 
     #[test]

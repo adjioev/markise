@@ -375,11 +375,7 @@ impl SourceEditor {
             p.view.scroll_to_y(y);
         }
         if let Some(l) = self.top_line.take() {
-            let text = viewer.ed.session.text();
-            if let Some(p) = viewer.ed.source.as_mut() {
-                let y = p.view.y_of_line(text, l as f32);
-                p.view.scroll_to_y(y);
-            }
+            with_shaper(parley, |sh| viewer.ed.source_scroll_to_line(l as f32, sh));
         }
 
         // ---- wheel / trackpad (smooth scrolling, issue #86)
