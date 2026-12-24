@@ -12,6 +12,8 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   Open switches to it.
 - The palette and Quick Open find names typed in Cyrillic or with the Russian keyboard layout on
   (`zametki` finds `заметки.md`, `ыекщтп` finds Strong).
+- **Undo**, **Redo** and **Select All** chosen in the palette opened from the Find or Replace
+  field act on that field (issue #295; they did nothing).
 
 ## Session and focus
 

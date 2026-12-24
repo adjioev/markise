@@ -903,16 +903,7 @@ impl MarkiseApp {
                 if text_field_focused(ctx)
                     && let Some((_, modifiers, key)) = TEXT_FIELD_KEYS.iter().find(|(k, ..)| *k == id)
                 {
-                    // the text field reads this frame's events after this point
-                    ctx.input_mut(|i| {
-                        i.events.push(egui::Event::Key {
-                            key: *key,
-                            physical_key: None,
-                            pressed: true,
-                            repeat: false,
-                            modifiers: *modifiers,
-                        })
-                    });
+                    self.queue_field_key(ctx, *modifiers, *key);
                     return true;
                 }
                 if self.block_form_focused(ctx) || self.block_library().is_some() || self.section_form.is_some() {
@@ -923,6 +914,29 @@ impl MarkiseApp {
         }
         ctx.request_repaint();
         true
+    }
+
+    /// Queues a text field's own shortcut for the focused field; [`Self::give_field_keys`]
+    /// hands it over before the fields read their input.
+    fn queue_field_key(&mut self, ctx: &Context, modifiers: Modifiers, key: Key) {
+        self.field_keys.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        ctx.request_repaint();
+    }
+
+    /// Gives the queued text field shortcuts to this frame's input, before the Find bar and
+    /// the other text fields read it.
+    pub(super) fn give_field_keys(&mut self, ctx: &Context) {
+        if self.field_keys.is_empty() {
+            return;
+        }
+        let keys = std::mem::take(&mut self.field_keys);
+        ctx.input_mut(|i| i.events.extend(keys));
     }
 
     /// Native menu events of this frame, then the egui fallback menu bar when there is no

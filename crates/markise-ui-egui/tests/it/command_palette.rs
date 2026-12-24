@@ -334,3 +334,27 @@ fn code_and_math_blocks_are_listed_and_run() {
     assert!(!h.state().is_palette_open());
     assert_eq!(h.state().document_text().unwrap(), "$$\nx^2\n$$\n");
 }
+
+/// Issue #295: Select All and Undo chosen in the palette opened from the Find field act on that
+/// field (the key reached it only after the field had read its input for the frame).
+#[test]
+fn text_field_commands_act_on_the_find_field_it_was_opened_from() {
+    let mut h = open("find-field", "alpha\n");
+    h.state_mut().open_find(false);
+    steps(&mut h, 2);
+    type_text(&mut h, "abc");
+    assert_eq!(h.state().find_query_text(), "abc");
+    run_from_palette(&mut h, "select all");
+    type_text(&mut h, "z");
+    assert_eq!(h.state().find_query_text(), "z", "Select All selected the field's text");
+    run_from_palette(&mut h, "undo");
+    assert_ne!(h.state().find_query_text(), "z", "Undo undid the typing in the field");
+}
+
+fn run_from_palette(h: &mut H, query: &str) {
+    open_palette(h);
+    type_text(h, query);
+    h.key_press(Key::Enter);
+    steps(h, 3);
+    assert!(!h.state().is_palette_open());
+}
