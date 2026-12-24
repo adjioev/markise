@@ -70,6 +70,8 @@ still in the menu.
 | Paragraph | Cmd+0 | Ctrl+0 |
 | Increase / Decrease Heading Level | Cmd+= / Cmd+- | Ctrl+= / Ctrl+- |
 | Quote | Alt+Cmd+Q | Ctrl+Shift+Q |
+| Code Block | Alt+Cmd+C | Ctrl+Shift+K |
+| Math Block | — | — |
 | Ordered List | Alt+Cmd+O | Ctrl+Shift+[ |
 | Unordered List | Alt+Cmd+U | Ctrl+Shift+] |
 | Task List | Alt+Cmd+X | Ctrl+Alt+X |
@@ -189,10 +191,12 @@ While the keyboard is in the form. Other document commands wait until it closes.
 | Action | macOS | Windows and Linux |
 |---|---|---|
 | Word left / right | Alt+← / Alt+→ | Ctrl+← / Ctrl+→ |
-| Line start / end | Cmd+← / Cmd+→, Home / End | Home / End |
+| Line start / end | Cmd+← / Cmd+→, Home / End, Ctrl+A / Ctrl+E | Home / End |
 | Document start / end | Cmd+↑ / Cmd+↓ | Ctrl+Home / Ctrl+End |
 | Page up / down | Page Up / Page Down | Page Up / Page Down |
 | Delete word backward / forward | Alt+Backspace / Alt+Delete | Ctrl+Backspace / Ctrl+Delete |
+| Delete forward | Delete, Ctrl+D | Delete |
+| Delete to line start | Cmd+Backspace | — |
 | Line break inside a paragraph | Shift+Return | Shift+Enter |
 
 Every movement key with <kbd>Shift</kbd> extends the selection.
@@ -223,8 +227,10 @@ restart Markise:
 - Unknown command names, keys that cannot be read, and system keys are ignored. Reserved on
   macOS: Cmd+H, Alt+Cmd+H, Cmd+M, Cmd+Q, Cmd+,, Cmd+Tab, Cmd+&#96; and Cmd+Space; on Windows and
   Linux: Alt+F4 and Alt+Tab.
-- Editing and formatting commands can be changed this way. File, view and navigation commands
-  (Quick Open, Command Palette, Close, zoom, Side by Side, Back and Forward, Keyboard
-  Shortcuts) cannot be rebound yet.
+- Editing, formatting, paragraph, table and find commands can be changed this way, and New,
+  Open…, Save, Save As…, Source Code Mode and Toggle Sidebar. The other window commands keep
+  their keys for now: Quick Open, Command Palette, Open Folder, Close, Preferences, Cut, Copy
+  and Paste, the block and section commands, Side by Side, Focus Mode, the folding commands,
+  zoom, Full Screen, Back and Forward, and Keyboard Shortcuts.
 
 **Preferences → General → Custom key bindings** shows the changes in effect.

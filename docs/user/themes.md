@@ -36,7 +36,9 @@ outline and dialogs take their colours from the theme too.
 
 **Preferences → Appearance → Font & size** overrides the style's body font (with separate
 choices for Cyrillic, Greek and CJK text), base size (9–36), line height (1.0–3.0) and content
-width. Each override has a reset button that returns to the style's value. **Zoom** (**View →
+width. Each override has a reset button that returns to the style's value. Bold and italic
+text use the chosen font's own bold and italic faces when it has them, and its ligatures and
+kerning; see [Languages, scripts and input](editing.md#languages-scripts-and-input). **Zoom** (**View →
 Zoom In / Zoom Out / Actual Size**) scales the whole window between 50 % and 300 %.
 
 ## Import a CSS theme
@@ -71,8 +73,10 @@ with `@media (prefers-color-scheme)`, and `@import` of files inside the theme's 
 rules are skipped, so an imported theme can look different from the same theme in other
 editors. Some limits:
 
-- Fonts the theme loads with `@font-face` are not loaded; an installed font with the same name
-  is used instead.
+- Fonts the theme brings with `@font-face` are loaded from the theme's folder (TrueType,
+  OpenType, WOFF and WOFF2), matched by weight and style, with `unicode-range` splits;
+  `local()` names an installed font. Fonts at web addresses are never downloaded: an installed
+  font with the same name is used instead.
 - Generated content (`::before` / `::after` text and icons) is not drawn.
 - `:has()` selectors and layout tied to the window width are not supported.
 - Theme files may be up to 2 MiB each and 8 MiB together.

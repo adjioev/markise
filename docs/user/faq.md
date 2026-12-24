@@ -6,10 +6,11 @@ The beta covers everyday writing, but some things are not there yet:
 
 - **Signing:** the macOS and Windows builds are not code-signed; macOS builds are not notarized
   ([Getting started](getting-started.md#install)).
-- **Documents and files:** one document per window, no tabs; no search across a folder; links are
+- **Documents and files:** one document per window, no tabs; no full-text search across a folder (search by tag works); links are
   not updated when a file is renamed.
-- **Editing:** paste inserts plain text (rich text is not converted to Markdown); the text being
-  composed with an input method (IME) is not shown inline until it is committed; the spell
+- **Editing:** paste inserts plain text (rich text is not converted to Markdown); in Source Code
+  Mode the text being composed with an input method (IME) is not shown inline until it is
+  committed; the arrow keys move through right-to-left text in logical order; the spell
   checker has no grammar checking and checks one language per alphabet (a German word in an
   English sentence is flagged; [Editing → Spelling](editing.md#spelling)).
 - **Wikilinks:** note embeds (`![[note]]`, shown as a link) and block references (`#^id`) are
@@ -17,8 +18,16 @@ The beta covers everyday writing, but some things are not there yet:
 - **Diagrams:** of the Mermaid diagram types, only flowcharts and sequence diagrams are drawn.
 - **Export:** no export settings; PDF and PNG show math and diagrams as source text and use
   local images only; the Pandoc path cannot be set by hand ([Export](export.md#limitations-in-the-beta)).
-- **Themes:** a subset of CSS; web fonts in themes are not loaded ([Themes](themes.md#what-compatible-means)).
-- **Shortcuts:** changed in `settings.json` only; file and view commands cannot be rebound
+- **Screen readers:** reading on past the visible part without moving the caret stops at its
+  end; list numbers, callout titles, image descriptions and text formatting are not read
+  ([Editing](editing.md#languages-scripts-and-input)).
+- **Folders:** backlinks list linked mentions only, not a note's name in plain text; tags and
+  backlinks are read from saved files, not while you type
+  ([Folders and vaults](folders-and-vaults.md#backlinks)).
+- **Themes:** a subset of CSS; fonts at web addresses are not downloaded (a theme's own font
+  files are loaded) ([Themes](themes.md#what-compatible-means)).
+- **Shortcuts:** changed in `settings.json` only; file, view, folding, focus and block commands
+  cannot be rebound
   ([Keyboard shortcuts](shortcuts.md#change-a-shortcut)).
 - **Updates:** Markise tells you about a new version but never installs it.
 - **Linux:** no Flatpak and no apt repository. The AppImage and the `.deb` package are
