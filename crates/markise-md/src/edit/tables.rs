@@ -273,6 +273,11 @@ impl Document {
                 if matches!(leaf.kind, LeafKind::CodeBlock { .. }) && self.code_fence(leaf.span.start).is_none() {
                     prefix = self.container_prefix(leaf.span.start, usize::MAX);
                 }
+                // a compact `>-` marker: the line's own columns put the rows one column short
+                // of the item (Codex review of #309); the containers' prefix has the space
+                if super::blocks::has_compact_quote_marker(&text[ls..leaf.span.start]) {
+                    prefix = self.container_prefix(leaf.span.start, usize::MAX);
+                }
                 let end = leaf.span.end;
                 (end..end, prefix.clone(), format!("{eol}{}{eol}", prefix.trim_end()))
             }

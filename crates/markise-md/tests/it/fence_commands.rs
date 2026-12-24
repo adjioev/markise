@@ -143,9 +143,9 @@ fn empty_paragraphs_get_an_empty_block() {
     // the virtual paragraph after a block
     check("a‸(v)\n", CODE, "a\n\n```\n‸\n```\n");
     // an empty list item and an empty quote line
-    check("- ‸\n", CODE, "- ```\n‸\n  ```\n");
-    check("> ‸\n", CODE, "> ```\n>‸\n> ```\n");
-    assert!(is_code(kind_at("- ```\n‸\n  ```\n")));
+    check("- ‸\n", CODE, "- ```\n  ‸\n  ```\n");
+    check("> ‸\n", CODE, "> ```\n> ‸\n> ```\n");
+    assert!(is_code(kind_at("- ```\n  ‸\n  ```\n")));
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn a_callout_keeps_its_tag_line() {
 #[test]
 fn unfencing_keeps_the_text_apart_from_neighbours() {
     check("a\n```\nb‸\n```\nc\n", CODE, "a\n\nb‸\n\nc\n");
-    check("```\n---‸\n```\n", CODE, "---‸\n");
+    check("a\n\n```\n---‸\n```\n", CODE, "a\n\n---‸\n");
     // an empty block goes, its line stays
     check("a\n\n```\n‸\n```\n\nb\n", CODE, "a\n\n‸\n\nb\n");
     check("a\n\n```js\n```‸\n", CODE, "a\n\n‸\n");
@@ -284,4 +284,62 @@ fn unfencing_refuses_content_that_would_open_a_block() {
             "{src:?}: {r:?}"
         );
     }
+}
+
+/// Codex review of #309 (round 2): the compact `>-` marker is read on the list's own line,
+/// not the quote's first line; the shared container prefix serves tables and the virtual
+/// paragraph the same way.
+#[test]
+fn compact_markers_are_read_on_the_items_line() {
+    let out = "> intro\n>\n>- ```\n>   a‸\n>   ```\n";
+    check("> intro\n>\n>- a‸\n", CODE, out);
+    let containers = |shown: &str| {
+        let (text, sel) = marked(shown);
+        let d = Document::parse(text, ParseOptions::default());
+        FormatDoc::leaf(&d, sel.primary().focus.offset).map(|l| l.containers.len())
+    };
+    assert_eq!(containers(out), Some(3), "quote, list, item");
+    // Insert Table in the item: its rows stay in the item
+    let (text, sel) = marked("> intro\n>\n>- a‸\n");
+    let d = Document::parse(text, ParseOptions::default());
+    let plan = d.plan(PlannerId("table.insert"), &PlanRequest::at(sel)).unwrap();
+    let after = plan.steps[0].patches.apply_to(d.text());
+    let caret = plan.selection_after.unwrap().primary().focus.offset;
+    let t = Document::parse(after.clone(), ParseOptions::default());
+    let leaf = FormatDoc::leaf(&t, caret).unwrap();
+    assert!(matches!(leaf.kind, LeafKind::Table { .. }), "{after:?}");
+    assert_eq!(leaf.containers.len(), 3, "{after:?}");
+    // typing on the virtual paragraph after a code block of the item: it stays in the item
+    let src = "> intro\n>\n>- ```\n>   x\n>   ```\n";
+    let d = Document::parse(src, ParseOptions::default());
+    let gap = src.len() - 1;
+    let req = PlanRequest::at(Selection::caret_at(DocPos::with_virt(gap, 1)));
+    let tp = d.on_text(&req, "y");
+    let after = tp.step.patches.apply_to(src);
+    let t = Document::parse(after.clone(), ParseOptions::default());
+    let at = after.find('y').unwrap();
+    assert_eq!(
+        FormatDoc::leaf(&t, at).map(|l| l.containers.len()),
+        Some(3),
+        "{after:?}"
+    );
+}
+
+/// Codex review of #309 (round 2): an unclosed fence's text keeps apart from what follows its
+/// container too.
+#[test]
+fn unclosed_fences_keep_the_next_line_apart() {
+    check("> ```\n> x‸\noutside\n", CODE, "> x‸\n>\noutside\n");
+}
+
+/// Codex review of #309 (round 2): a block at the document's start whose first line is `---`
+/// is not unfenced: it would open front matter that a later `---` closes.
+#[test]
+fn unfencing_refuses_a_front_matter_opener_at_the_start() {
+    let r = run("```\n---\na‸: 1\n```\n\n---\n", CODE);
+    assert!(
+        matches!(&r, Err(PlanError::NotApplicable(w)) if w.contains("another block")),
+        "{r:?}"
+    );
+    // not at the document's start: unfenced (unfencing_keeps_the_text_apart_from_neighbours)
 }

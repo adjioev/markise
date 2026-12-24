@@ -4,7 +4,7 @@
 
 use crate::common;
 use common::T;
-use markise_doc::Params;
+use markise_doc::{LeafKind, Params};
 use markise_layout::block::NoImages;
 
 fn script(src: &str, steps: &[(&str, &str)]) {
@@ -294,5 +294,47 @@ fn code_and_math_block_commands() {
     let t = T::at("| a |\n|---|\n| b‸ |\n");
     for id in ["block.codeFence", "block.mathBlock"] {
         assert!(t.ed.registry.enabled(&t.ed.session, id).is_err(), "{id} in a table");
+    }
+}
+
+/// Codex review of #309 (round 2): text typed into a new empty block inside a list item, a
+/// quote, or a list in a quote stays in the block and its containers.
+#[test]
+fn typing_into_a_new_empty_block_stays_inside_its_containers() {
+    let cases = [
+        (
+            "- ‸\n",
+            "block.codeFence",
+            "- ```\n  ‸\n  ```\n",
+            "- ```\n  x‸\n  ```\n",
+            2,
+        ),
+        (
+            "> ‸\n",
+            "block.codeFence",
+            "> ```\n> ‸\n> ```\n",
+            "> ```\n> x‸\n> ```\n",
+            1,
+        ),
+        (
+            "> - ‸\n",
+            "block.codeFence",
+            "> - ```\n>   ‸\n>   ```\n",
+            "> - ```\n>   x‸\n>   ```\n",
+            3,
+        ),
+        ("- ‸\n", "block.mathBlock", "- $$\n  ‸\n  $$\n", "- $$\n  x‸\n  $$\n", 2),
+    ];
+    for (src, id, made, typed, depth) in cases {
+        script(src, &[(id, made), ("type:x", typed)]);
+        let mut t = T::at(src);
+        t.run(id);
+        t.typ("x");
+        let leaf = t.ed.session.doc().leaf(t.caret().offset).expect("a block");
+        assert!(
+            matches!(leaf.kind, LeafKind::CodeBlock { .. } | LeafKind::Math),
+            "{src:?}: {leaf:?}"
+        );
+        assert_eq!(leaf.containers.len(), depth, "{src:?}: {leaf:?}");
     }
 }

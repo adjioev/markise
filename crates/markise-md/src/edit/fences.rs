@@ -200,7 +200,7 @@ impl Document {
         if probe {
             return Ok(Plan::default()); // enablement: nothing to build (issue #302)
         }
-        if self.content_opens_block(f) {
+        if self.content_opens_block(f) || self.content_opens_front_matter(f) {
             return Err(PlanError::NotApplicable(UNFENCE_OPENS_BLOCK));
         }
         let text = self.text();
@@ -219,14 +219,22 @@ impl Document {
             ed.insert(ols, format!("{blank}{eol}"));
         }
         ed.delete(f.opener.start..first.start);
-        if let Some(end) = closer_end {
-            let after = line_end(text, end).1;
-            let gap = if self.next_block_joins(&f.path, after) {
-                format!("{eol}{blank}")
-            } else {
-                String::new()
-            };
-            ed.push(last.end..end, gap);
+        match closer_end {
+            Some(end) => {
+                let gap = if self.next_block_joins(&f.path, line_end(text, end).1) {
+                    format!("{eol}{blank}")
+                } else {
+                    String::new()
+                };
+                ed.push(last.end..end, gap);
+            }
+            // an unclosed fence ends with its content: a blank line goes before the next line
+            None => {
+                let after = line_end(text, last.end).1;
+                if after < text.len() && self.next_block_joins(&f.path, after) {
+                    ed.insert(after, format!("{blank}{eol}"));
+                }
+            }
         }
         self.unfence_plan(ed, f)
     }
@@ -242,6 +250,20 @@ impl Document {
         b.lines
             .iter()
             .any(|l| opens_block(&text[l.start + o..l.end + o], self.options()))
+    }
+
+    /// The block starts the document and its first content line would open front matter there
+    /// once the fence line is gone (a later `---` would close it).
+    fn content_opens_front_matter(&self, f: &FencedBlock) -> bool {
+        let opts = self.options();
+        let Some((first, _)) = f.content else {
+            return false;
+        };
+        let line = &self.text()[first.start..first.end];
+        opts.front_matter
+            && line_start(self.text(), f.opener.start) == 0
+            && f.path.len() == 1
+            && crate::scan::fm_open(line, opts.remap_unicode_punctuation)
     }
 
     /// After unfencing, the first block after the line `after` that would join the content's
@@ -420,9 +442,11 @@ impl Document {
             FenceKind::Code => "```",
             FenceKind::Math => "$$",
         };
-        let blank = slot.prefix.trim_end();
-        let body = format!("{fence}{eol}{blank}{eol}{}{fence}", slot.prefix);
-        let caret = slot.range.start + slot.head.len() + fence.len() + eol.len() + blank.len();
+        // the empty line keeps the whole prefix: text typed there stays in the block and in
+        // its containers (a list item's indentation, Codex review of #309)
+        let prefix = &slot.prefix;
+        let body = format!("{fence}{eol}{prefix}{eol}{prefix}{fence}");
+        let caret = slot.range.start + slot.head.len() + fence.len() + eol.len() + prefix.len();
         Plan::single(PlanStep::patches(slot.patch(&body)), Some(Selection::caret(caret))).labeled(kind.label())
     }
 

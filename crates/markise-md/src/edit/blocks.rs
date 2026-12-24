@@ -87,6 +87,25 @@ pub(crate) fn cont_prefix(text: &str, ls: usize, upto: usize) -> String {
         .collect()
 }
 
+/// On the line of the container starting at `next`, the `k`-th quote marker before it has no
+/// space after it (`>- a`): the parser reads that line's columns from right after the `>`.
+fn compact_quote_marker(text: &str, next: usize, k: usize) -> bool {
+    let ls = line_start(text, next);
+    let Some((i, _)) = text[ls..next].match_indices('>').nth(k.saturating_sub(1)) else {
+        return false;
+    };
+    !matches!(text.as_bytes().get(ls + i + 1), Some(b' ' | b'\t'))
+}
+
+/// A line prefix (`text` before a block) with a quote marker followed by neither a space nor a
+/// tab, before more container syntax (`>- `).
+pub(crate) fn has_compact_quote_marker(prefix: &str) -> bool {
+    let b = prefix.as_bytes();
+    b.iter()
+        .enumerate()
+        .any(|(i, &c)| c == b'>' && b.get(i + 1).is_some_and(|n| !matches!(n, b' ' | b'\t')))
+}
+
 /// The column of byte `at` on its line (a tab advances to the next multiple of four).
 pub(crate) fn col_at(text: &str, at: usize) -> usize {
     text[line_start(text, at)..at]
@@ -103,35 +122,27 @@ impl Document {
     /// (Codex review of PR #167: tabs partially consumed by indented code).
     pub(crate) fn container_prefix(&self, at: usize, keep: usize) -> String {
         let text = self.text();
-        let path = self.block_path_at(at);
-        let (mut out, mut col, mut n) = (String::new(), 0usize, 0usize);
+        let chain = self.container_chain(at, keep);
+        let (mut out, mut col) = (String::new(), 0usize);
         // columns the written prefix is ahead of the source: a compact `>x` quote marker gets
         // its space, so the columns after it move by one (Codex review of #309)
         let mut shift = 0usize;
+        let mut quotes = 0usize;
         let pad = |out: &mut String, col: &mut usize, to: usize| {
             while *col < to {
                 out.push(' ');
                 *col += 1;
             }
         };
-        for d in 1..=path.len() {
-            if n >= keep {
-                break;
-            }
-            let Some((b, o)) = self.block_at_path_rel(&path[..d]) else {
-                break;
-            };
-            if !b.is_container() {
-                break;
-            }
-            n += 1;
+        for (i, &(b, o)) in chain.iter().enumerate() {
             match &b.kind {
                 BlockKind::BlockQuote { .. } => {
-                    let q = b.span.start + o;
-                    pad(&mut out, &mut col, col_at(text, q) + shift);
+                    pad(&mut out, &mut col, col_at(text, b.span.start + o) + shift);
                     out.push_str("> ");
                     col += 2;
-                    if !matches!(text.as_bytes().get(q + 1), Some(b' ' | b'\t')) {
+                    quotes += 1;
+                    let next = chain.get(i + 1).map(|&(n, no)| n.span.start + no);
+                    if next.is_some_and(|n| compact_quote_marker(text, n, quotes)) {
                         shift += 1;
                     }
                 }
@@ -149,6 +160,15 @@ impl Document {
             }
         }
         out
+    }
+
+    /// The `keep` outermost containers holding the leaf at `at`, with their origins.
+    fn container_chain(&self, at: usize, keep: usize) -> Vec<(&Block, usize)> {
+        let path = self.block_path_at(at);
+        (1..=path.len())
+            .map_while(|d| self.block_at_path_rel(&path[..d]).filter(|(b, _)| b.is_container()))
+            .take(keep)
+            .collect()
     }
 
     fn item_of(&self, b: &Block, o: usize, path: Vec<usize>) -> Option<Item> {
