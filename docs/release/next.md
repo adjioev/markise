@@ -90,6 +90,9 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
   an empty block, and Code Block opens its language field. Run again in such a block, they turn it
   back into paragraphs. One undo step; also in the toolbar's More menu, the Command Palette and
   Source Code Mode.
+- Typing ```` ``` ```` and <kbd>Enter</kbd> in a list item or a quote keeps the new code line in
+  the item or quote (issue #310): before, its indentation was dropped and typed text left the
+  item.
 
 ## Task lists
 

@@ -1688,15 +1688,15 @@ impl Document {
             ));
         }
         if let Some((ch, len, _)) = scan::fence_open(b, p, b.len()) {
-            // S-2.5: code block, caret on its first (empty) line
-            let blank = prefix.trim_end();
-            let insert = format!("{eol}{blank}{eol}{prefix}{}", (ch as char).to_string().repeat(len));
+            // S-2.5: code block, caret on its first (empty) line. That line keeps the whole
+            // container prefix, so typed text stays in the block and its containers (#310)
+            let insert = format!("{eol}{prefix}{eol}{prefix}{}", (ch as char).to_string().repeat(len));
             return Ok(Plan::single(
                 PlanStep {
                     patches: PatchSet::single_verbatim(at..at, insert),
                     hints_after: Some(hints),
                 },
-                Some(Selection::caret(at + eol.len() + blank.len())),
+                Some(Selection::caret(at + eol.len() + prefix.len())),
             ));
         }
         let front_matter = self.options().front_matter;
