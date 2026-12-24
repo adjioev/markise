@@ -81,6 +81,8 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
   HTML elements, comments and suggestions, strikethrough and emphasis read exactly as without them. Two marks
   in one word do pair up (`x^2+y^2` raises `2+y`); `\^` and `\~` show the character itself.
   In Source Code Mode the marks are dimmed.
+- A tag, inline code box, link underline or strikethrough inside a subscript or superscript is
+  drawn raised or lowered and sized with its text (issue #286; a tag's pill sat on the line).
 - Footnote references have the same size as superscripts (five sixths of the text, as in a
   browser), in the editor and in PDF and PNG exports.
 
