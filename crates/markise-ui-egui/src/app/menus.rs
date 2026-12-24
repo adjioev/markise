@@ -135,7 +135,13 @@ impl MarkiseApp {
         let toggle = (id.starts_with("format.") && !matches!(id, "format.link" | "format.image" | "format.clear"))
             || matches!(
                 id,
-                "block.quote" | "block.bulletList" | "block.orderedList" | "block.taskList" | "block.paragraph"
+                "block.quote"
+                    | "block.bulletList"
+                    | "block.orderedList"
+                    | "block.taskList"
+                    | "block.paragraph"
+                    | "block.codeFence"
+                    | "block.mathBlock"
             )
             || id.starts_with("block.heading") && !matches!(id, "block.headingUp" | "block.headingDown");
         if !toggle {

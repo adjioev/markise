@@ -311,3 +311,26 @@ fn a_command_disabled_meanwhile_does_not_run() {
     steps(&mut h, 2);
     assert_eq!(h.state().comment_view(), before, "not run");
 }
+
+/// Issue #308: the palette lists Code Block and Math Block (found by other words too) and runs
+/// them like their menu items.
+#[test]
+fn code_and_math_blocks_are_listed_and_run() {
+    let mut h = open("fences", "x^2\n");
+    let ctx = h.ctx.clone();
+    let surface = h.state_mut().viewer().unwrap().surface_id().unwrap();
+    ctx.memory_mut(|m| m.request_focus(surface));
+    steps(&mut h, 1);
+    open_palette(&mut h);
+    type_text(&mut h, "code block");
+    assert_eq!(listed_keys(&h).first().map(String::as_str), Some("block.codeFence"));
+    h.key_press(Key::Escape);
+    steps(&mut h, 2);
+    open_palette(&mut h);
+    type_text(&mut h, "formula");
+    assert_eq!(listed_keys(&h).first().map(String::as_str), Some("block.mathBlock"));
+    h.key_press(Key::Enter);
+    steps(&mut h, 3);
+    assert!(!h.state().is_palette_open());
+    assert_eq!(h.state().document_text().unwrap(), "$$\nx^2\n$$\n");
+}

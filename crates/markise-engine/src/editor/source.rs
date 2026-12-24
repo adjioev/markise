@@ -20,7 +20,8 @@
 //! - **Commands**: caret and selection commands run through the shared command registry with
 //!   the source view as [`CaretGeometry`]; Undo/Redo use the session; typing, Backspace/Delete
 //!   (grapheme, word, to line start), Enter, Tab/Shift+Tab (indent unit / line indent) are the
-//!   source editor's own verbatim versions. Format and block commands are not available in the
+//!   source editor's own verbatim versions; Code Block and Math Block write what they write in
+//!   the rendered view (issue #308). Other format and block commands are not available in the
 //!   source pane yet (M2d slice 2).
 //! - **Selection**: the source pane keeps its own selection and hands it to the session before
 //!   each edit (the rendered pane of Side by Side may hold another one).
@@ -260,6 +261,8 @@ pub fn source_command_available(id: &str) -> bool {
             | "edit.indentOrNextCell"
             | "edit.outdentOrPrevCell"
             | "select.all"
+            | "block.codeFence"
+            | "block.mathBlock"
     ) || id.starts_with("caret.")
         || id.starts_with("select.")
         || id.starts_with("nav.")
@@ -504,6 +507,18 @@ impl EditorView {
         r.map_err(CommandError::Edit)
     }
 
+    /// A planned block command at the source selection (Code Block, Math Block; issue #308):
+    /// the text the rendered view's command writes, as its own undo step.
+    fn source_planned(&mut self, id: &str, params: &Params) -> Result<(), CommandError> {
+        self.source_selection_to_session();
+        self.release();
+        self.session.close_typing();
+        let r = self.registry.execute(&mut self.session, id, params);
+        self.sync();
+        self.source_selection_from_session();
+        r
+    }
+
     /// Inserts `text` verbatim at the source selection: typing (`own_step == false`), or a
     /// paste / IME commit (its own undo step).
     pub fn source_insert(&mut self, text: &str, own_step: bool) -> Result<(), CommandError> {
@@ -649,6 +664,7 @@ impl EditorView {
                     )
                 })
             }
+            "block.codeFence" | "block.mathBlock" => self.source_planned(id, params),
             "edit.indentOrNextCell" | "edit.outdentOrPrevCell" => {
                 let indent = self.source.as_ref().map_or(4, |p| p.indent.max(1));
                 let outdent = id == "edit.outdentOrPrevCell";

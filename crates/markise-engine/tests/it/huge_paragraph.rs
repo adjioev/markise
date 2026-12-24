@@ -83,12 +83,35 @@ fn menu_enablement_in_a_huge_paragraph_is_cheap() {
     for id in [
         "block.bulletList",
         "block.quote",
+        "block.codeFence",
+        "block.mathBlock",
         "select.scope",
         "delete.scope",
         "review.addComment",
     ] {
         assert!(reg.enabled(&s, id).is_ok(), "{id}");
     }
+}
+
+/// Codex review of #309: a selection from one huge paragraph into another; enablement of the
+/// block commands asked at both ends does not copy either leaf's lines again and again.
+#[test]
+fn menu_enablement_across_two_huge_paragraphs_is_cheap() {
+    let one = paragraph(LINES, 10, ["first start", FILL]);
+    let two = paragraph(LINES, 10, ["second start", FILL]);
+    let text = format!("{one}\n{two}");
+    let mut s = session(&text);
+    let reg = registry();
+    let (a, b) = (at(&text, "first start", 2), at(&text, "second start", 3));
+    s.set_selection(Selection::range(a, b));
+    let before = work();
+    for id in ["block.codeFence", "block.mathBlock", "block.quote", "block.heading1"] {
+        let _ = reg.enabled(&s, id);
+    }
+    let w = work().since(before);
+    assert!(w.leaf_lines <= 4 * LINES as u64, "{w:?}");
+    assert!(reg.enabled(&s, "block.codeFence").is_ok());
+    assert_cheap("enablement", menu_work(&reg, &s), 2 * LINES);
 }
 
 /// Review marks in the paragraph: the accept / reject / comment commands' enablement does not

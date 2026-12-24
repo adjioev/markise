@@ -167,6 +167,20 @@ Fenced code blocks (three backticks and a language name) are syntax-highlighted.
 language label to change the language, or the copy button to copy the code. **View → Highlight
 Code** turns highlighting off for the session.
 
+**Paragraph → Code Block** (<kbd>Opt+Cmd+C</kbd>, <kbd>Ctrl+Shift+K</kbd> on Windows and Linux)
+turns the paragraph at the caret into a code block, or the selected lines (whole lines, across
+blocks) into one. On an empty paragraph it makes an empty block and opens its language field:
+type the language, then <kbd>Enter</kbd> to write the code. In a list item or a quote the block
+stays inside it. Text with backtick fence lines gets a fence of tildes, so it stays inside. The
+same command in a code block turns it back into paragraphs. **Paragraph → Math Block** does the
+same with a `$$` formula block (when math blocks are on in Preferences → Markdown); a line of
+just `$$` cannot go inside one. Both are in the toolbar's More menu and the Command Palette,
+work in Source Code Mode too, and undo in one step. They are not available in a heading, a
+table, an HTML block, the front matter, after a task box, or to turn indented code (four
+spaces) back into text. A block is not turned back into text when one of its lines would then
+start another block (a fence, `$$`, an HTML tag), since that block could take in the rest of the
+document.
+
 ## Links
 
 Links open with <kbd>Cmd</kbd>-click (<kbd>Ctrl</kbd>-click on Windows and Linux), so a plain

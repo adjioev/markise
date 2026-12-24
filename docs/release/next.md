@@ -82,6 +82,15 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
 - Footnote references have the same size as superscripts (five sixths of the text, as in a
   browser), in the editor and in PDF and PNG exports.
 
+## Code and math blocks
+
+- **Paragraph → Code Block** (Opt+Cmd+C, Ctrl+Shift+K) and **Paragraph → Math Block** work (issue
+  #308; they did nothing before): the caret's paragraph or the selected lines become a fenced code
+  block or a `$$` math block, inside the list item or quote they are in; an empty paragraph gets
+  an empty block, and Code Block opens its language field. Run again in such a block, they turn it
+  back into paragraphs. One undo step; also in the toolbar's More menu, the Command Palette and
+  Source Code Mode.
+
 ## Task lists
 
 - Numbered task items: `1. [ ] step` is a task item, as on GitHub. The box is drawn and clicked

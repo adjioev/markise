@@ -458,3 +458,26 @@ fn source_deletion_keeps_flags_and_zwj_sequences_whole() {
         assert_eq!(s.caret(), (n - 2) * c.len());
     }
 }
+
+/// Issue #308: Code Block and Math Block write in the source pane what they write in the
+/// rendered view (a paragraph, a selection, a blank line), each as one undo step.
+#[test]
+fn source_code_and_math_blocks_insert_the_same_text() {
+    let mut s = S::new("a\n\nbc\n");
+    s.set(4);
+    s.run("block.codeFence");
+    assert_eq!(s.text(), "a\n\n```\nbc\n```\n");
+    assert_eq!(s.caret(), 8, "the caret keeps its place in the text");
+    s.run("block.codeFence");
+    assert_eq!(s.text(), "a\n\nbc\n", "toggled back");
+    s.ed.source_set_selection(Selection::range(0, 5));
+    s.run("block.mathBlock");
+    assert_eq!(s.text(), "$$\na\n\nbc\n$$\n");
+    s.run("edit.undo");
+    assert_eq!(s.text(), "a\n\nbc\n", "one undo step");
+    // the blank line between the paragraphs: an empty block, the caret on its empty line
+    s.set(2);
+    s.run("block.codeFence");
+    assert_eq!(s.text(), "a\n\n```\n\n```\n\nbc\n");
+    assert_eq!(s.caret(), 7);
+}
