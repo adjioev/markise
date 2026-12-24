@@ -34,7 +34,10 @@ apply only while focus mode is on:
 
 When Markise quits it remembers the open folder and document with the caret, the scroll
 position and the view (Rendered, Source Code Mode or Side by Side), and reopens them at the next
-start. Turn this off in **Preferences → General → Reopen the last folder and document at start**.
+start. Files given to open at start (command line, double-click) win, a moved or deleted file
+is skipped with a notice, and unsaved drafts are not reopened this way: they come back through
+[recovery](saving-and-recovery.md). Turn this off in **Preferences → General → Reopen the last
+folder and document at start**.
 
 ## Formatting
 
@@ -297,14 +300,16 @@ composed is shown in place in the document, underlined, and the candidate window
 caret. Committing it is one undo step; switching the view or leaving the window cancels it. In
 Source Code Mode the composition is not shown inline yet.
 
-**Screen readers.** VoiceOver on macOS, and screen readers on Windows and Linux through the
-same accessibility interface, can read the document's text with its headings, paragraphs, list
+**Screen readers.** In the rendered view (and the rendered side of Side by Side), VoiceOver on
+macOS, and screen readers on Windows and Linux through the same accessibility interface, can
+read the document's text with its headings, paragraphs, list
 items, quotes, code, tables and links; they follow the caret and the selection as you edit, and
 can move the caret or select text themselves. Tags are read as their text, and task boxes as
 checkboxes with their state, which can be toggled. Limits: a reader moving on its own past what
 is on screen (as "read all" does) stops at the end of the visible part until the caret moves or
 the page scrolls; list numbers and bullets, callout titles and images' descriptions are not
-read; and bold, italic or code formatting is not announced.
+read; bold, italic or code formatting is not announced; and Source Code Mode's editor does not
+offer screen readers this view of the document yet.
 
 The sidebar, menus and dialogs draw their text more simply: right-to-left names and complex
 scripts may not be shaped correctly there yet.

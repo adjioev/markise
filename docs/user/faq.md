@@ -26,8 +26,9 @@ The beta covers everyday writing, but some things are not there yet:
   ([Folders and vaults](folders-and-vaults.md#backlinks)).
 - **Themes:** a subset of CSS; fonts at web addresses are not downloaded (a theme's own font
   files are loaded) ([Themes](themes.md#what-compatible-means)).
-- **Shortcuts:** changed in `settings.json` only; file, view, folding, focus and block commands
-  cannot be rebound
+- **Shortcuts:** changed in `settings.json` only; window commands such as Quick Open, the
+  Command Palette, Close, Focus Mode, folding, zoom and the block commands cannot be rebound
+  yet (New, Open, Save, Source Code Mode and Toggle Sidebar can)
   ([Keyboard shortcuts](shortcuts.md#change-a-shortcut)).
 - **Updates:** Markise tells you about a new version but never installs it.
 - **Linux:** no Flatpak and no apt repository. The AppImage and the `.deb` package are
