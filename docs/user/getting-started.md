@@ -130,5 +130,10 @@ There is no Flatpak yet.
 - **File → Save** (<kbd>Cmd+S</kbd>) saves; the first save of a new document asks for a name.
 - Autosave is off by default, but unsaved changes are backed up as drafts and offered again
   after a crash; see [Saving and recovery](saving-and-recovery.md).
+- At the next start Markise reopens the folder and document you had open, with the caret where
+  you left it, unless you start it with files to open. Only saved files are reopened; unsaved
+  drafts come back through recovery ([Editing → The last session](editing.md#the-last-session)).
+- **View → Command Palette…** (<kbd>Shift+Cmd+P</kbd>, <kbd>Ctrl+Shift+P</kbd>) finds and runs
+  menu commands by name ([Keyboard shortcuts](shortcuts.md)).
 
 Next: [Editing](editing.md).

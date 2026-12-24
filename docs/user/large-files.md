@@ -46,5 +46,8 @@ banner, and disables saving so the file on disk is never replaced by a partial c
 
 - Memory use grows with the file: in the test above, the heap peaked at about 270–480 MB
   for the 100 MiB documents.
+- Typing in one very long paragraph (megabytes of text without a blank line) redoes only the
+  work around the edit, so letters and Backspace stay quick. Enter in such a paragraph, and
+  typing in a single multi-megabyte line, still take noticeably longer.
 - Files that are not valid UTF-8 open with replacement characters and cannot be saved, so they
   are never damaged; draft backups are not made for them either.

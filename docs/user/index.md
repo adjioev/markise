@@ -4,7 +4,13 @@ Markise is a Markdown editor for macOS, Windows and Linux. You write in the rend
 plain Markdown source, or in both side by side; the file on disk is always plain Markdown that
 any other tool can read.
 
-This guide describes the second public beta, **0.1.0-beta.2**. New to Markise? Start with
+This guide describes the second public beta, **0.1.0-beta.2**, and what has been added since:
+tags and backlinks, the command palette, spell checking, folding, focus mode and session
+restore, subscript and superscript, a new text engine (theme fonts, complex scripts,
+right-to-left text, colour emoji, input methods, screen readers) and more. Those additions come
+with the next beta; the list is in the
+[notes for the next release](https://github.com/adjioev/markise/blob/main/docs/release/next.md).
+New to Markise? Start with
 [Getting started](getting-started.md), then open **Help → Tutorial** in the app: a hands-on tour
 in a scratch document that never touches your own files.
 
@@ -14,9 +20,12 @@ in a scratch document that never touches your own files.
 |---|---|
 | Download, install and launch Markise | [Getting started](getting-started.md) |
 | Write and format text, tables, lists and images; find and replace | [Editing](editing.md) |
+| Fold sections, write in focus mode, check spelling | [Editing](editing.md#folding) |
+| Write in any script or direction, use an input method or a screen reader | [Editing](editing.md#languages-scripts-and-input) |
 | Open a folder or an Obsidian vault, follow and create linked notes | [Folders and vaults](folders-and-vaults.md) |
-| Look up a key or change one | [Keyboard shortcuts](shortcuts.md) |
-| Change the look, import a CSS theme | [Themes](themes.md) |
+| Tag notes, see which notes link here | [Folders and vaults](folders-and-vaults.md#tags) |
+| Run any command from the keyboard; look up a key or change one | [Keyboard shortcuts](shortcuts.md) |
+| Change the look, use a theme's fonts, import a CSS theme | [Themes](themes.md) |
 | Write formulas and diagrams | [Math and diagrams](math-and-diagrams.md) |
 | Review a text with comments and suggested changes | [Comments and suggestions](comments-and-suggestions.md) |
 | Write in a site's blocks with a block package | [Blocks](blocks.md) |

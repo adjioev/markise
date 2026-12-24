@@ -99,6 +99,12 @@ All preferences are stored in one JSON file:
 | Windows | `%APPDATA%\markise\settings.json` |
 | Linux | `~/.config/markise/settings.json` (or `$XDG_CONFIG_HOME/markise/settings.json`) |
 
+A few keys have no control in Preferences: `"monocolorEmoji": true` draws emoji in the text
+colour instead of in colour ([Editing](editing.md#languages-scripts-and-input)), and
+`keyBinding` changes shortcuts ([Keyboard shortcuts](shortcuts.md#change-a-shortcut)). The
+**View** menu's **Typewriter Scrolling** and **Dim Other Paragraphs** are remembered there too
+(`focus`).
+
 You can edit it by hand while Markise is closed; changes made while it runs are read at the
 next start. Keys Markise does not know are kept. If the file cannot be read, Markise starts with
 the defaults and does not overwrite the file until you change a setting. Several running
