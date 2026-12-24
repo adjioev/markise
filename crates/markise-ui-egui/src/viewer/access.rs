@@ -5,7 +5,8 @@
 //! plus the items holding the selection ends: one node per item (paragraph, heading with its
 //! level, list item, quote, code, table with rows and cells), link nodes inside them, and one
 //! text run per visual line from [`ItemAccess`] (character lengths, positions, widths, word
-//! starts and bounds from the `TextBlock` geometry). The surface node
+//! starts and bounds from the `TextBlock` geometry), and one checkbox node per task box drawn
+//! on an item (its checked state; `Click` toggles it as the pointer does). The surface node
 //! carries the caret and selection as its text selection, is a multi-line text input when the
 //! document is editable (a document otherwise) and takes `SetTextSelection`, `ScrollUp` and
 //! `ScrollDown`; text nodes take `ScrollIntoView`. Node ids derive from the item's source
@@ -14,12 +15,14 @@
 
 use std::sync::Arc;
 
-use egui::accesskit::{self, Action, ActionData, ActionRequest, Role, TextDirection, TextPosition, TextSelection};
+use egui::accesskit::{
+    self, Action, ActionData, ActionRequest, Role, TextDirection, TextPosition, TextSelection, Toggled,
+};
 use egui::{Event, Id, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use markise_doc::{DocPos, Selection};
 use markise_layout::access::{AccessRun, ItemAccess, Preedit};
 use markise_layout::block::BlockLayout;
-use markise_layout::model::{Container, ItemKind};
+use markise_layout::model::{Container, ItemKind, Marker};
 use markise_layout::text::FragmentKind;
 use markise_layout::view::Visible;
 use markise_layout::{Images, TextShaper};
@@ -39,12 +42,20 @@ pub(super) struct Exposed {
     access: Arc<ItemAccess>,
     node: Id,
     runs: Vec<Id>,
+    /// The task boxes drawn on the item: node and list item ordinal ([`BlockLayout::tasks`]).
+    tasks: Vec<(Id, u16)>,
+    /// The item by source position ([`DocViewer::item_key`]): an assistive technology's click
+    /// names the item it saw, whatever the item's index is by the time it arrives.
+    key: (usize, usize),
 }
 
 /// What the surface exposed in its last frame.
 #[derive(Default)]
 pub(super) struct AccessState {
     exposed: Vec<Exposed>,
+    /// The document's change count when the tree was published: a task box click names the
+    /// text of that moment (as a pointer press held across an edit, it does nothing after one).
+    changes: u64,
     /// The preedit drawn as an overlay this frame (an empty paragraph or cell, the virtual
     /// paragraph) and its top-left on screen.
     pub(super) overlay: Option<(Arc<dyn markise_layout::TextBlock>, Pos2)>,
@@ -90,6 +101,7 @@ impl DocViewer {
         let ours = |r: &ActionRequest| match r.action {
             Action::SetTextSelection | Action::ScrollDown | Action::ScrollUp => r.target_node == doc,
             Action::ScrollIntoView => self.access.owns(r.target_node),
+            Action::Click => self.access.find_task(r.target_node).is_some(),
             _ => false,
         };
         let mut taken = Vec::new();
@@ -106,11 +118,12 @@ impl DocViewer {
     }
 
     /// Handles the accessibility requests taken this frame (against the last frame's tree).
-    /// Returns `true` when the selection changed.
+    /// Returns `true` when the selection or (`editable`: a task box clicked) the text changed.
     pub(super) fn access_actions(
         &mut self,
         requests: &[ActionRequest],
         vh: f32,
+        editable: bool,
         parley: &mut ParleyText,
         images: &dyn Images,
     ) -> bool {
@@ -127,11 +140,28 @@ impl DocViewer {
                     (Action::ScrollDown, _) => self.ed.view.scroll_by(vh * 0.9),
                     (Action::ScrollUp, _) => self.ed.view.scroll_by(-vh * 0.9),
                     (Action::ScrollIntoView, _) => self.scroll_node_into_view(r.target_node, vh),
+                    (Action::Click, _) if editable => moved |= self.click_task_node(r.target_node),
                     _ => {}
                 }
             }
         });
         moved
+    }
+
+    /// Toggles the task box of checkbox node `node`, as a click on the painted box does: only
+    /// while the document is the one the tree was published for, on the item found again by its
+    /// source position.
+    fn click_task_node(&mut self, node: accesskit::NodeId) -> bool {
+        let Some((exposed, li)) = self.access.find_task(node) else {
+            return false;
+        };
+        if self.access.changes != self.ed.changes() {
+            return false;
+        }
+        let Some(idx) = self.item_by_key(self.access.exposed[exposed].key) else {
+            return false;
+        };
+        self.toggle_task(idx, li)
     }
 
     /// Sets the selection an assistive technology asked for, ending a composition first.
@@ -193,6 +223,7 @@ impl DocViewer {
         }
         let items = with_shaper(parley, |sh| self.exposed_items(f, sh, images));
         self.access.exposed = self.describe(f, items);
+        self.access.changes = self.ed.changes();
         if let Some(sel) = self.access_selection() {
             ctx.accesskit_node_builder(f.id, |n| n.set_text_selection(sel));
         }
@@ -263,6 +294,8 @@ impl DocViewer {
             };
             let node = f.id.with(("a11y-item", self.item_key(idx)));
             let runs = access.runs.iter().map(|r| run_id(node, r)).collect();
+            let tasks = self.task_node_ids(idx, &layout, node);
+            let key = self.item_key(idx);
             out.push(Exposed {
                 idx,
                 y,
@@ -271,9 +304,24 @@ impl DocViewer {
                 access,
                 node,
                 runs,
+                tasks,
+                key,
             });
         }
         out
+    }
+
+    /// The checkbox node ids of the task boxes on item `idx`. None for a Practice answer: that
+    /// one is a control of its own (`practice_tools`). The ids carry the document's change
+    /// count: a click sent for a box of an older text names no box of the current one, even
+    /// where an edit put another task at the same place.
+    fn task_node_ids(&self, idx: usize, layout: &BlockLayout, node: Id) -> Vec<(Id, u16)> {
+        if self.ed.view.native_item(idx).is_some() {
+            return Vec::new();
+        }
+        let revision = self.ed.changes();
+        let id = |li: u16| node.with(("a11y-task", li, revision));
+        layout.tasks.iter().map(|&(_, li)| (id(li), li)).collect()
     }
 
     /// The description of `layout` (item `idx`): the last frame's when the layout is the same.
@@ -374,6 +422,27 @@ impl DocViewer {
         } else {
             run_group_nodes(&mut block, e, 0..e.runs.len(), origin);
         }
+        self.task_nodes(&mut block, e, &item.containers, origin, f.editable);
+    }
+
+    /// The checkbox nodes of the task boxes drawn on an item: bounds, checked state, and `Click`
+    /// when the view is `editable` (read-only otherwise).
+    fn task_nodes(&self, block: &mut Ui, e: &Exposed, containers: &[Container], origin: Pos2, editable: bool) {
+        for (&(id, li), &(rect, _)) in e.tasks.iter().zip(&e.layout.tasks) {
+            let checked = task_checked(containers, li);
+            let bounds = rect.translate(origin.to_vec2());
+            let _ = child(block, id, e.node, Role::CheckBox, bounds);
+            block.ctx().accesskit_node_builder(id, |n| {
+                n.set_bounds(ak_rect(bounds));
+                n.set_label(if checked { "Done" } else { "To do" });
+                n.set_toggled(Toggled::from(checked));
+                if editable {
+                    n.add_action(Action::Click);
+                } else {
+                    n.set_read_only();
+                }
+            });
+        }
     }
 }
 
@@ -386,6 +455,14 @@ impl AccessState {
     /// The exposed item whose node is `node`.
     fn find_item(&self, node: accesskit::NodeId) -> Option<usize> {
         self.exposed.iter().position(|e| e.node.accesskit_id() == node)
+    }
+
+    /// The exposed item (index into the exposed list) and list item ordinal of a task node.
+    fn find_task(&self, node: accesskit::NodeId) -> Option<(usize, u16)> {
+        self.exposed.iter().enumerate().find_map(|(s, e)| {
+            let task = e.tasks.iter().find(|(id, _)| id.accesskit_id() == node);
+            task.map(|&(_, li)| (s, li))
+        })
     }
 
     /// The exposed item and run of a run node.
@@ -411,6 +488,20 @@ fn item_role(kind: &ItemKind, containers: &[Container]) -> (Role, Option<usize>)
         ItemKind::Table => (Role::Table, None),
         _ => (container_role(containers), None),
     }
+}
+
+/// Whether the task box of list item `li` (ordinal among the item's list item containers,
+/// 0 = outermost) is checked.
+fn task_checked(containers: &[Container], li: u16) -> bool {
+    let items = containers.iter().filter(|c| matches!(c, Container::ListItem { .. }));
+    let marker = items.clone().nth(usize::from(li));
+    matches!(
+        marker,
+        Some(Container::ListItem {
+            marker: Some(Marker::Task { checked: true }),
+            ..
+        })
+    )
 }
 
 /// A paragraph's role from its innermost container: list item, quote or plain paragraph.

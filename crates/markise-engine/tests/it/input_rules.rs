@@ -73,6 +73,9 @@ fn spec02_2_1_rules_one_per_row() {
     script("‸", &[("type:- [x] ", "- [x] ‸", "li[x]")]);
     // `[ ] ` at the start of a bullet item's first paragraph
     script("- ‸text\n", &[("type:[ ] ", "- [ ] ‸text\n", "li[ ]")]);
+    // and of an ordered item's (owner, 2026-12-23; spec 99 C57)
+    script("1. ‸text\n", &[("type:[ ] ", "1. [ ] ‸text\n", "li[ ]")]);
+    script("‸", &[("type:1. [x] ", "1. [x] ‸", "li[x]")]);
     // callout: the tag line of a quote, the body is a fresh (virtual) paragraph
     script(
         "> ‸",

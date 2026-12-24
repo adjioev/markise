@@ -9,7 +9,7 @@ const DOCS: &[&str] = &[
     "\u{feff}Word one\r\nword two\r\n\r\n> - nested list item text\r\n>   continued here\r\n",
     "Para\n\n$$\nunclosed math\n\nmore text below\n\nand more\n",
     "```rust\nlet a = 1; // x\n  b `c` d\n~~~ e\n$x\n```\n\n    indented code line\n    more  code\n\n> ```\n> quoted code\n> ```\n\n- item\n  ```\n  in item code\n  ```\n\n$$\nmath line\n\\] not closer\n$$\n\n$$\nunclosed math\n\ntext\n\n~~~~\ncode ~~~\n~~~~\n",
-    "abc def\n---\n\nabc\n===\n\nword 1. two\nnext 1) x\nline <div> tag\nsee *emph* and **strong** `code` <span>html</span>\nterm: definition\nalpha [link](u) [ref] [^fn]\n\n[ref]: /url\n\n[^fn]: note text\n\n  indented text line\n\n<div>\nhtml block text\n</div>\n\n- [ ] task text\n- [x] done text\n\n> [!NOTE]\n> note body text\n\nabc\n    code like\n",
+    "abc def\n---\n\nabc\n===\n\nword 1. two\nnext 1) x\nline <div> tag\nsee *emph* and **strong** `code` <span>html</span>\nterm: definition\nalpha [link](u) [ref] [^fn]\n\n[ref]: /url\n\n[^fn]: note text\n\n  indented text line\n\n<div>\nhtml block text\n</div>\n\n- [ ] task text\n- [x] done text\n\n1. [x] # not a heading\n2. [ ] > not a quote\n\n> [!NOTE]\n> note body text\n\nabc\n    code like\n",
 ];
 
 /// Characters typed or deleted (punctuation included: the rule must reject what matters).

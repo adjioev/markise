@@ -297,3 +297,52 @@ fn leaving_an_outer_list_from_a_nested_item_gives_a_top_level_paragraph() {
         &[("edit.newline", "- a\n  - b(v)‸\n"), ("type:x", "- a\n  - b\n\nx‸\n")],
     );
 }
+
+/// Ordered task items (owner, 2026-12-23; spec 99 C57, MT-1) edit like bullet task items:
+/// Enter continues the number with an unchecked box, an empty task item leaves the list,
+/// Backspace at the first item's text unwraps it (C46, the box goes with the marker), the
+/// task toggle rewrites only the box and keeps `3)` and `[X]` style markers.
+#[test]
+fn ordered_task_items_edit_like_bullet_tasks() {
+    script(
+        "1. [x] a‸\n",
+        &[
+            ("edit.newline", "1. [x] a\n2. [ ] ‸\n"),
+            ("type:b", "1. [x] a\n2. [ ] b‸\n"),
+            ("block.toggleTask", "1. [x] a\n2. [x] b‸\n"),
+        ],
+    );
+    script("- [ ] a\n- [ ] ‸\n", &[("edit.newline", "- [ ] a(v)‸\n")]);
+    script("1. [ ] a\n2. [ ] ‸\n", &[("edit.newline", "1. [ ] a(v)‸\n")]);
+    script("1. [ ] ‸a\n", &[("edit.deleteBackward", "‸a\n")]);
+    script("3) [X] c‸\n", &[("block.toggleTask", "3) [ ] c‸\n")]);
+    script(
+        "1. [x] ab‸cd\n2. [ ] e\n",
+        &[("edit.newline", "1. [x] ab\n2. [ ] ‸cd\n3. [ ] e\n")],
+    );
+}
+
+/// The text after a task box is paragraph text (owner, 2026-12-23): Enter after `# h` there
+/// continues the list instead of making a heading.
+#[test]
+fn block_syntax_after_a_task_box_stays_text() {
+    script(
+        "- [ ] ‸\n",
+        &[("type:# h", "- [ ] # h‸\n"), ("edit.newline", "- [ ] # h\n- [ ] ‸\n")],
+    );
+    script(
+        "1. [ ] ‸\n",
+        &[
+            ("type:> q", "1. [ ] > q‸\n"),
+            ("edit.newline", "1. [ ] > q\n2. [ ] ‸\n"),
+        ],
+    );
+    for typed in ["```", "---", "[toc]", "$$", ":::box", "| a |"] {
+        let typed_line = format!("- [x] {typed}‸\n");
+        let continued = format!("- [x] {typed}\n- [ ] ‸\n");
+        script(
+            "- [x] ‸\n",
+            &[(&format!("type:{typed}"), &typed_line), ("edit.newline", &continued)],
+        );
+    }
+}

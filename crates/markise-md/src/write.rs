@@ -207,7 +207,7 @@ pub fn list_item(marker: &str, task: Option<bool>, content: &str, opts: &WriteOp
     out
 }
 
-/// A new list. `items` are (task state, content).
+/// A new list. `items` are (task state, content); ordered items take boxes too (spec 99 C57).
 pub fn list(ordered: bool, items: &[(Option<bool>, &str)], opts: &WriteOptions) -> String {
     items
         .iter()
@@ -222,7 +222,7 @@ pub fn list(ordered: bool, items: &[(Option<bool>, &str)], opts: &WriteOptions) 
             } else {
                 opts.unordered_bullet.to_string()
             };
-            list_item(&marker, if ordered { None } else { *task }, content, opts)
+            list_item(&marker, *task, content, opts)
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -298,6 +298,10 @@ mod tests {
         let o = WriteOptions::default();
         assert_eq!(list(false, &[(None, "a"), (Some(true), "b")], &o), "- a\n- [x] b");
         assert_eq!(list(true, &[(None, "a"), (None, "b\nc")], &o), "1. a\n2. b\n   c");
+        assert_eq!(
+            list(true, &[(Some(false), "a"), (Some(true), "b")], &o),
+            "1. [ ] a\n2. [x] b"
+        );
         assert_eq!(blockquote("a\n\nb", &o), "> a\n>\n> b");
     }
 }

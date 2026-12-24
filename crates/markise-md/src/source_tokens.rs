@@ -580,6 +580,22 @@ mod tests {
         assert!(has(&v, " quote", SourceTok::Quote), "{v:?}");
     }
 
+    /// Task items, bullet and ordered (spec 99 C57): marker and box are dimmed; the text after
+    /// the box is text, not a heading (literal task text, owner 2026-12-23).
+    #[test]
+    fn task_boxes_are_markers() {
+        let v = toks("- [x] done\n3) [ ] # todo\n");
+        assert!(
+            has(&v, "-", SourceTok::Marker) && has(&v, "[x]", SourceTok::Marker),
+            "{v:?}"
+        );
+        assert!(
+            has(&v, "3)", SourceTok::Marker) && has(&v, "[ ]", SourceTok::Marker),
+            "{v:?}"
+        );
+        assert!(!v.iter().any(|(_, t)| *t == SourceTok::Heading1), "{v:?}");
+    }
+
     #[test]
     fn fences_are_markers_and_code_is_code() {
         let v = toks("```rust\nfn main() {}\n```\n");

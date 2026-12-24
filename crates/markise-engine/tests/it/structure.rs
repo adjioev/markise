@@ -4,6 +4,8 @@
 
 use crate::common;
 use common::T;
+use markise_doc::Params;
+use markise_layout::block::NoImages;
 
 fn script(src: &str, steps: &[(&str, &str)]) {
     let mut t = T::at(src);
@@ -60,6 +62,9 @@ fn quote_and_list_toggles() {
         &[
             ("block.bulletList", "- a‸\n"),
             ("block.orderedList", "1. a‸\n"),
+            ("block.taskList", "1. [ ] a‸\n"),
+            ("block.orderedList", "1. a‸\n"),
+            ("block.bulletList", "- a‸\n"),
             ("block.taskList", "- [ ] a‸\n"),
             ("block.bulletList", "- a‸\n"),
             ("block.bulletList", "a‸\n"),
@@ -67,6 +72,32 @@ fn quote_and_list_toggles() {
     );
     script("- a\n- b‸\n", &[("block.orderedList", "1. a\n2. b‸\n")]);
     script("x‸\n", &[("block.insertRule", "x\n\n---(v)‸\n")]);
+}
+
+/// Ordered task lists (owner, 2026-12-23): Task List keeps the numbers and delimiters and
+/// adds the boxes, the list then shows as a task list; Task List again makes paragraphs,
+/// Ordered List removes the boxes, Bullet List makes bullets without boxes.
+#[test]
+fn task_list_toggle_on_ordered_lists() {
+    script(
+        "3) a\n4) b‸\n",
+        &[
+            ("block.taskList", "3) [ ] a\n4) [ ] b‸\n"),
+            ("block.taskList", "a\n\nb‸\n"),
+        ],
+    );
+    script("1. [x] a\n2. [ ] b‸\n", &[("block.orderedList", "1. a\n2. b‸\n")]);
+    // Codex review of #307: removing the boxes keeps numbers and delimiters as written
+    script("3) [x] a\n7) [ ] b‸\n", &[("block.orderedList", "3) a\n7) b‸\n")]);
+    script("1. [x] a\n2. [ ] b‸\n", &[("block.bulletList", "- a\n- b‸\n")]);
+    script("1. [x] a\n2. b‸\n", &[("block.taskList", "1. [x] a\n2. [ ] b‸\n")]);
+    let t = T::at("1. [x] a\n2. [ ] b‸\n");
+    let checked = |id| t.ed.registry.checked(&t.ed.session, id);
+    assert!(checked("block.taskList"));
+    assert!(!checked("block.orderedList") && !checked("block.bulletList"));
+    let t = T::at("1. a\n2. [ ] b‸\n");
+    assert!(t.ed.registry.checked(&t.ed.session, "block.orderedList"));
+    assert!(!t.ed.registry.checked(&t.ed.session, "block.taskList"));
 }
 
 #[test]
@@ -206,4 +237,24 @@ fn backspace_twice_into_a_setext_heading_in_an_item() {
         ],
     );
     script("- # A #\n\n  ‸b\n", &[("edit.deleteBackward", "- # A‸b #\n")]);
+}
+
+/// Codex review of #307 (round 2): the text after a task box is literal, so Heading and Quote
+/// are disabled there (bullet and ordered items, on any line of that paragraph) and insert
+/// nothing; a later paragraph of the item takes them as before.
+#[test]
+fn heading_and_quote_are_disabled_in_task_text() {
+    let ids = ["block.heading1", "block.heading3", "block.headingUp", "block.quote"];
+    for src in ["- [ ] to‸do\n", "1. [x] to‸do\n", "- [ ] a\n  b‸\n"] {
+        let mut t = T::at(src);
+        for id in ids {
+            assert!(t.ed.registry.enabled(&t.ed.session, id).is_err(), "{id} in {src:?}");
+            let mut f = &mut t.fonts;
+            let r = t.ed.execute(id, &Params::new(), &mut f, &NoImages, 800.0);
+            assert!(r.is_err(), "{id} in {src:?}");
+            t.frame();
+            assert_eq!(t.shown(), src, "{id} inserts nothing in {src:?}");
+        }
+    }
+    script("- [ ] a\n\n  b‸\n", &[("block.heading2", "- [ ] a\n\n  ## b‸\n")]);
 }

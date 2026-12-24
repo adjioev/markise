@@ -328,23 +328,25 @@ impl AstWriter<'_> {
         }
     }
 
+    /// A list item's blocks; a task item's box prefixes its first paragraph, or stands as a
+    /// `Plain` of its own when the item starts with another block (a nested list) or is empty.
     fn item(&self, it: &ExItem, tight: bool) -> Vec<Value> {
         let mut out = Vec::new();
-        for (i, b) in it.blocks.iter().enumerate() {
-            if i == 0
-                && let Some(checked) = it.task
-                && let ExBlock::Paragraph(c) = b
-            {
-                let mut inl = vec![node("Str", json!(if checked { "☒" } else { "☐" })), tag("Space")];
-                inl.extend(self.inlines(c));
-                out.push(node(if tight { "Plain" } else { "Para" }, json!(inl)));
-                continue;
+        let mut blocks = it.blocks.iter();
+        if let Some(checked) = it.task {
+            let mark = node("Str", json!(if checked { "☒" } else { "☐" }));
+            match it.blocks.first() {
+                Some(ExBlock::Paragraph(c)) => {
+                    blocks.next();
+                    let mut inl = vec![mark, tag("Space")];
+                    inl.extend(self.inlines(c));
+                    out.push(node(if tight { "Plain" } else { "Para" }, json!(inl)));
+                }
+                _ => out.push(node("Plain", json!([mark]))),
             }
-            self.block(b, &mut out, tight);
         }
-        if out.is_empty() && it.task.is_some() {
-            let mark = if it.task == Some(true) { "☒" } else { "☐" };
-            out.push(node("Plain", json!([node("Str", json!(mark))])));
+        for b in blocks {
+            self.block(b, &mut out, tight);
         }
         out
     }
@@ -761,6 +763,39 @@ mod tests {
         assert_eq!(blocks[3]["t"], "BulletList");
         assert_eq!(blocks[3]["c"][0][0]["c"][0]["c"], "☒");
         assert_eq!(blocks.len(), 4, "toc omitted from the body");
+    }
+
+    /// Codex review of #307: a task item whose first block is a nested list keeps its box, as
+    /// a `Plain` before the list (bullet and ordered outer items).
+    #[test]
+    fn task_item_starting_with_a_list_keeps_its_box() {
+        for (md, list) in [
+            ("- [x]\n  - child\n", "BulletList"),
+            ("1. [x]\n   - child\n", "OrderedList"),
+        ] {
+            let a = ast(md);
+            let outer = &a["blocks"][0];
+            assert_eq!(outer["t"], list, "{md:?}");
+            let item = if list == "OrderedList" {
+                &outer["c"][1][0]
+            } else {
+                &outer["c"][0]
+            };
+            assert_eq!(item[0], node("Plain", json!([node("Str", json!("☒"))])), "{md:?}");
+            assert_eq!(item[1]["t"], "BulletList", "{md:?}");
+        }
+    }
+
+    /// Ordered task items (spec 99 C57) keep their list and take the box prefix too.
+    #[test]
+    fn ordered_task_items_map_to_box_prefixes() {
+        let a = ast("1. [x] done\n2. [ ] # todo\n");
+        let list = &a["blocks"][0];
+        assert_eq!(list["t"], "OrderedList");
+        let items = list["c"][1].as_array().unwrap();
+        assert_eq!(items[0][0]["c"][0]["c"], "☒");
+        assert_eq!(items[1][0]["c"][0]["c"], "☐");
+        assert_eq!(items[1][0]["c"][2]["c"], "#");
     }
 
     #[test]

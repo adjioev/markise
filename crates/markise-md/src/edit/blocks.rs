@@ -10,6 +10,7 @@ use markise_doc::{
     DocPos, FormatDoc, LeafKind, Plan, PlanError, PlanRequest, PlanStep, PlannerId, Selection, planners,
 };
 
+use super::structure::{ListKind, list_kind};
 use super::{Edits, is_sp};
 use crate::block::{Block, BlockKind};
 use crate::text::{Span, line_end};
@@ -1341,13 +1342,9 @@ impl Document {
                     Some(markise_doc::ContainerKind::Quote | markise_doc::ContainerKind::Callout(_))
                 )
             }),
-            planners::BULLET_LIST => {
-                list().is_some_and(|c| !c.ordered && !c.items.iter().all(|i| i.syntax_end > i.marker.end))
-            }
-            planners::ORDERED_LIST => list().is_some_and(|c| c.ordered),
-            planners::TASK_LIST => {
-                list().is_some_and(|c| !c.ordered && c.items.iter().all(|i| i.syntax_end > i.marker.end))
-            }
+            planners::BULLET_LIST => list().is_some_and(|c| list_kind(&c) == ListKind::Bullet),
+            planners::ORDERED_LIST => list().is_some_and(|c| list_kind(&c) == ListKind::Ordered),
+            planners::TASK_LIST => list().is_some_and(|c| list_kind(&c) == ListKind::Task),
             planners::PARAGRAPH => leaf().is_some_and(|l| l.kind == LeafKind::Paragraph),
             _ => planners::heading_level(id)
                 .is_some_and(|n| leaf().is_some_and(|l| l.kind == LeafKind::Heading { level: n })),

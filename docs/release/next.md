@@ -82,6 +82,23 @@ See [Editing → Spelling](https://github.com/adjioev/markise/blob/main/docs/use
 - Footnote references have the same size as superscripts (five sixths of the text, as in a
   browser), in the editor and in PDF and PNG exports.
 
+## Task lists
+
+- Numbered task items: `1. [ ] step` is a task item, as on GitHub. The box is drawn and clicked
+  like a bullet task's (one undo step); <kbd>Enter</kbd> continues with `2. [ ] `; typing
+  `[ ] ` at the start of a numbered item makes it a task; **Paragraph → Task List** adds boxes
+  to a numbered list and keeps its numbers (**Ordered List** removes them again). HTML, PDF,
+  PNG and Pandoc exports show the boxes; screen readers get each task box as a checkbox with
+  its state, which they can toggle.
+- **Changed:** a numbered item that starts with `[ ]`, `[x]` or `[X]` and a space (`1. [x] done`)
+  used to show that text literally; it is now a task item with a box. The file is unchanged
+  until you edit it.
+- **Changed:** the text after a task box is plain paragraph text, as on GitHub: `- [x] # hello`
+  is a task item whose text is `# hello`, not a heading inside the item (also `> quote`,
+  `- item`, ```` ``` ```` and the other block markers on that line). Typing such text after a
+  box keeps it text, and <kbd>Enter</kbd> continues the list. Lines after the first still take
+  block syntax. The file is unchanged until you edit it.
+
 ## Command line
 
 - `markise-cli html --commonmark FILE.md` writes plain CommonMark as an HTML fragment in the

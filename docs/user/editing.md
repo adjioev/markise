@@ -70,6 +70,10 @@ turns each of them off.
   for a quote. The **Paragraph** menu has the same commands.
 - <kbd>Tab</kbd> indents a list item, <kbd>Shift+Tab</kbd> outdents it, and <kbd>Enter</kbd> on an
   empty item ends the list. Click a task box to tick it.
+- Numbered items take task boxes too: `1. [ ] ` starts a numbered task, and **Paragraph → Task
+  List** adds boxes to a numbered list and keeps its numbers.
+- The text after a task box is plain text, whatever it starts with: `- [ ] # Plan` is a task
+  named "# Plan", not a heading. Lines after the first take block syntax as usual.
 - <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> move the current block or list item up or down.
 
 ## Callouts

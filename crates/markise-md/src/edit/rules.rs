@@ -247,6 +247,19 @@ impl Document {
         None
     }
 
+    /// `cs` (a rule context's content start) follows a task box on its item's marker line
+    /// while [`crate::ParseOptions::literal_task_text`] is on: the rest of that line is
+    /// paragraph text, so no block opens there (`- [ ] # h` stays text).
+    pub(crate) fn after_literal_task_box(&self, cs: usize) -> bool {
+        if !self.options().literal_task_text {
+            return false;
+        }
+        self.item_at(cs).is_some_and(|it| {
+            let boxed = it.syntax_end > it.marker.end;
+            boxed && it.ls == line_start(self.text(), cs) && cs >= it.syntax_end
+        })
+    }
+
     /// The typing pipeline step (ADR 0006 §5.1).
     pub(crate) fn md_on_text(&self, req: &PlanRequest, typed: &str) -> TypingPlan {
         let mut tp = plain_typing(req, typed);
@@ -349,6 +362,9 @@ impl Document {
             self.soft_line_hint(&mut tp, r.clone(), &typed_s);
             return tp;
         };
+        if self.after_literal_task_box(cs) {
+            return tp; // paragraph text whatever it looks like: no rule, no hint
+        }
         let ls = line_start(text, r.start);
         let (ce, _) = line_end(text, r.end);
         if line_start(text, r.end) != ls || r.start < cs {
@@ -674,11 +690,15 @@ mod tests {
         assert_eq!(opener_of("[^n]: x", &off), Some(Opener::EnterOnly));
         assert!(is_directive_line(":::box", &on));
         assert!(!is_directive_line(":::box", &off));
-        assert!(task_item(Some(false), &on) && !task_item(Some(true), &on));
+        assert!(task_item(Some(false), &on) && task_item(Some(true), &on));
         assert!(!task_item(Some(false), &off));
-        let gfm = ParseOptions::gfm();
-        assert!(task_item(Some(true), &gfm));
-        assert_eq!(immediate_rule("[x] ", Some(true), false, &gfm), Some("Task List"));
+        let bullet_tasks_only = ParseOptions {
+            ordered_task_lists: false,
+            ..ParseOptions::default()
+        };
+        assert!(!task_item(Some(true), &bullet_tasks_only));
+        assert_eq!(immediate_rule("[x] ", Some(true), false, &on), Some("Task List"));
+        assert_eq!(immediate_rule("[x] ", Some(true), false, &bullet_tasks_only), None);
         assert_eq!(immediate_rule("[x] ", Some(false), false, &off), None);
     }
 }

@@ -61,7 +61,36 @@ fn docs() -> Vec<String> {
     s.push_str("\n- a\n  $$\n  x\n  $$\n- b\n");
     v.push(s);
     v.push(merge_doc());
+    v.push(task_doc());
     v
+}
+
+/// Bullet and ordered task lists whose first lines look like block syntax after the box (it is
+/// paragraph text there), with nested items, continuation paragraphs and code.
+fn task_doc() -> String {
+    let firsts = ["# h", "> q", "- n", "```", "1. o", "plain", "[ ] twice", "| a |"];
+    let mut s = String::from("intro\n\n");
+    for i in 0..48 {
+        let marker = if i % 2 == 0 {
+            "-".to_string()
+        } else {
+            format!("{}.", i / 2 + 1)
+        };
+        let pad = " ".repeat(marker.len() + 1);
+        let state = if i % 3 == 0 { "x" } else { " " };
+        s.push_str(&format!("{marker} [{state}] {} {i}\n", firsts[i % firsts.len()]));
+        if i % 5 == 2 {
+            s.push_str(&format!("{pad}continued\n"));
+        }
+        if i % 7 == 3 {
+            s.push_str(&format!("{pad}- [ ] nested\n{pad}  1. [x] deeper\n"));
+        }
+        if i % 11 == 6 {
+            s.push_str(&format!("\n{pad}```\n{pad}code\n{pad}```\n"));
+        }
+    }
+    s.push_str("\nafter\n");
+    s
 }
 
 /// Containers holding the neighbour-dependent cases (Codex review of PR #17): empty quotes /
@@ -136,6 +165,11 @@ const SNIPS: &[&str] = &[
     "2) ",
     "\n\n\n",
     ">",
+    "[ ] ",
+    "[x]",
+    "\n1. [ ] ",
+    "\n- [x] # ",
+    "] ",
 ];
 
 fn floor(s: &str, mut i: usize) -> usize {
@@ -183,7 +217,7 @@ proptest! {
     ))]
     #[test]
     fn prop_nested_restart_equals_full_parse(
-        doc in 0usize..5,
+        doc in 0usize..6,
         ops in proptest::collection::vec((0usize..8192, 0usize..6, 0usize..SNIPS.len(), any::<bool>()), 1..16),
     ) {
         let docs = docs();
@@ -235,6 +269,56 @@ fn enter_in_a_long_list_reparses_one_item() {
     let r = d.apply_patches(&PatchSet::single_verbatim(at..at, "\n- new"));
     assert!(r.nested_from.is_some(), "{r:?}");
     assert_eq!(d.blocks(), parse(d.text()).blocks());
+}
+
+/// A 1 MB task list document (a bullet and an ordered list, block syntax after the boxes):
+/// typing in an item's text, Enter after it, toggling a box (unchecked ↔ checked) and typing
+/// `# ` after a box re-parse one item, not the document; one item of each list is edited.
+#[test]
+fn edits_in_a_large_task_list_reparse_one_item() {
+    let s = large_task_lists(1 << 20);
+    let base = parse(&s);
+    let bullet = s.find("- [ ] # task 5000 words").unwrap() + 6;
+    let ordered = s[s.len() * 3 / 4..].find(". [x] # task").unwrap() + s.len() * 3 / 4 + 6;
+    assert!(
+        s[..ordered].contains("\n\n"),
+        "the second needle is in the ordered list"
+    );
+    for (line, item) in [(bullet, "\n- [ ] new"), (ordered, "\n9. [ ] new")] {
+        let end = line + s[line..].find('\n').unwrap();
+        let toggled = if &s[line - 3..line - 2] == "x" { " " } else { "x" };
+        let edits = [
+            (line + 7..line + 7, "x"),
+            (end..end, item),
+            (line - 3..line - 2, toggled),
+            (line..line, "# "),
+        ];
+        for (r, ins) in edits {
+            let mut d = base.clone();
+            let res = d.apply_patches(&PatchSet::single_verbatim(r.clone(), ins));
+            assert_ne!(d.text(), s, "{ins:?} at {r:?} changes the text");
+            let from = res.nested_from.or(res.inline_leaf);
+            let local = from.is_some_and(|f| res.reparsed.end - f < 4096);
+            assert!(local, "{ins:?} at {r:?}: {res:?}");
+            assert_eq!(d.blocks(), parse(d.text()).blocks(), "{ins:?} at {r:?}");
+        }
+    }
+}
+
+/// About `size` bytes: a bullet task list, a blank line, an ordered task list.
+fn large_task_lists(size: usize) -> String {
+    let mut s = String::new();
+    let mut i = 0;
+    while s.len() < size / 2 {
+        s.push_str(&format!("- [ ] # task {i} words\n"));
+        i += 1;
+    }
+    s.push('\n');
+    while s.len() < size {
+        s.push_str(&format!("{}. [x] # task {i} words\n", i + 1));
+        i += 1;
+    }
+    s
 }
 
 /// List tightness after a nested splice is decided from the spliced region when possible
