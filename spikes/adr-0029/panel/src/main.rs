@@ -352,17 +352,14 @@ fn now_ms() -> f64 {
 
 #[cfg(target_os = "macos")]
 fn process_start_ms() -> f64 {
-    let mut info: libc::kinfo_proc = unsafe { std::mem::zeroed() };
-    let mut size = std::mem::size_of::<libc::kinfo_proc>();
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, std::process::id() as i32];
-    let ok = unsafe {
-        libc::sysctl(mib.as_mut_ptr(), 4, (&mut info as *mut libc::kinfo_proc).cast(), &mut size, std::ptr::null_mut(), 0)
-    };
-    if ok != 0 {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let pid = std::process::id() as i32;
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
+    if got != size {
         return now_ms();
     }
-    let t = info.kp_proc.p_starttime;
-    t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3
+    info.pbi_start_tvsec as f64 * 1e3 + info.pbi_start_tvusec as f64 / 1e3
 }
 
 #[cfg(not(target_os = "macos"))]

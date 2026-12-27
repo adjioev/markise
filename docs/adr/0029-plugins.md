@@ -1,7 +1,8 @@
 # ADR 0029: plugins
 
-Status: **proposed** (2026-12-24, issue #171). Nothing here is built. The runtime choice (§3) is a
-hypothesis until the spike of §14 has run; its go/no-go criteria decide.
+Status: **accepted, with the spike gate** (owner, 2026-12-24, issue #171). The owner's decisions are in
+§16. Nothing here is built. The runtime choice (§3) holds only as far as the spike of §14 says; its
+result is recorded there.
 
 ## Context
 
@@ -178,8 +179,8 @@ Reasons:
 **This narrows a line of ADR 0023.** Its alternatives say "A web view in the editor's process. Its
 window, its run loop, its crash. The owner's decision excludes it." That was decided for drawing blocks,
 which needs no window. A panel must be seen and typed into. This ADR proposes the exception for panels
-only, and only if the spike's numbers hold. Blocks stay in the helper, with no bridge. It is the first
-open question for the owner (§16).
+only, and only if the spike's numbers hold. Blocks stay in the helper, with no bridge. The owner
+accepted this on 2026-12-24 (§16, decision 1); ADR 0023 carries a note.
 
 **Requirements.** macOS 14, as for ADR 0023's helper (the feature switches and the proxy). Windows 10
 with the WebView2 runtime; where it is missing, plugins are unavailable and the manager says how to get
@@ -505,24 +506,25 @@ Not needed: files, a remote origin, anything running in the background. The agen
 example server in the plugin's folder, outside the package. Issue #171's example, a search panel talking
 to a local tool over HTTP, needs the same set minus `write`.
 
-## 16. Open questions for the owner
+## 16. Decisions of the owner (2026-12-24)
 
-1. **A web view in the editor's process, for panels only** (§3). The page's code still runs in the
-   engine's own process. This narrows a line of ADR 0023. Accept it if the spike passes? The other way
-   is a separate panel window on every platform.
-2. **Linux: the panel as a separate window** in v1, since a winit window cannot hold the GTK view on
-   Wayland. Acceptable, or should Linux wait?
-3. **No network in the page at all**, only `net.fetch` through the host. A plugin then cannot load
-   remote scripts, frames or sockets. Accept that limit?
-4. **Local commands** (running an agent or a search tool directly) are out of v1, so "Review with AI"
-   needs an agent that listens on loopback. Enough for a first version? And should this plugin and the
-   planned MCP server share one set of methods?
-5. **Secrets.** A plugin that calls a hosted model needs a key. Add a keychain-backed
-   `storage.setSecret` to v1, or keep v1 to local agents?
-6. **Scope of reading.** v1 gives the active document only. A search plugin over a folder needs more.
-   Wait for a real plugin that needs it?
-7. **Shipping.** Plugins behind an experimental setting for the first release, and first-party plugins
-   in this repository: yes?
+The owner answered the open questions as recommended.
+
+1. **A web view in the editor's process, for plugin panels only** (§3): accepted, if the spike (§14)
+   passes. The page's code still runs in the engine's own process. This is an exception to ADR 0023,
+   which now says so; blocks stay in the helper, with no bridge.
+2. **Linux v1: the panel as a separate window** of the helper process, kept above the editor's window.
+   Accepted.
+3. **No network in the page at all.** Only `net.fetch`, made by the host, to the granted origins
+   (§5). No remote scripts, frames or sockets in a page. Accepted.
+4. **"Review with AI" talks to a local agent on loopback.** Running local commands stays out of v1.
+   Enough for v1. Whether this plugin and the planned MCP server share one set of methods is decided
+   when `markise-plugin-host` is built (§10 already places them side by side).
+5. **No secrets in v1.** No keychain-backed storage; v1 targets local agents only.
+6. **Plugins read only the active document in v1.** Reading a folder waits for a real plugin that
+   needs it.
+7. **Shipping:** plugins are behind an experimental setting in the first release, and first-party
+   plugins live in this repository (`plugins/`, §11).
 
 ## Alternatives
 

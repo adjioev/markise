@@ -271,6 +271,9 @@ The proxy's functions are looked up when it runs: the app starts on macOS 11, an
 ## Alternatives
 
 - **A web view in the editor's process.** Its window, its run loop, its crash. The owner's decision excludes it.
+  Narrowed on 2026-12-24 for plugin panels only (ADR 0029 §3, §16): a panel must be seen and typed
+  into, so its web view may live in the editor's process if ADR 0029's spike passes. Blocks stay in the
+  helper, with no bridge.
 - **Reading files in the helper, validated there.** A second implementation of the containment rules in the process nearest
   the untrusted code, and a process that needs read access at all.
 - **A pure-Rust engine.** It would not run the site's script, which is the point (measured on the prototype).

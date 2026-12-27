@@ -155,7 +155,8 @@ pub fn usable() -> bool {
     let mtm = mtm();
     let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
-    lockdown::usable(&store, &unsafe { config.preferences() })
+    let prefs = unsafe { config.preferences() };
+    lockdown::usable(&store, &prefs)
 }
 
 /// Opens `page` (a file of the plugin), after the content rules are compiled.
