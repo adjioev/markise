@@ -537,18 +537,9 @@ impl FormatDoc for Document {
             InlineSource::Cell { span, cap } => {
                 let raw = span.slice(text);
                 let (capped, truncated) = cap_str(raw, cap);
-                // GFM: `\|` in a cell is a literal pipe before inline parsing; keep a content →
-                // source offset table (one entry per removed backslash)
-                let mut content = String::with_capacity(capped.len() + 4);
-                let mut removed: Vec<usize> = Vec::new(); // content offsets after which 1 byte was dropped
-                let mut rest = capped;
-                while let Some(i) = rest.find("\\|") {
-                    content.push_str(&rest[..i]);
-                    removed.push(content.len());
-                    content.push('|');
-                    rest = &rest[i + 2..];
-                }
-                content.push_str(rest);
+                // GFM: `\|` in a cell is a literal pipe before inline parsing
+                let cell = crate::table::CellText::of(capped);
+                let mut content = cell.text.to_string();
                 let capped_len = content.len();
                 if truncated {
                     content.push_str(" …");
@@ -556,11 +547,7 @@ impl FormatDoc for Document {
                 crate::work::inline_parsed(content.len());
                 let nodes = parse_inlines(&content, self.options(), ctx);
                 let start = span.start - base;
-                let map = |k: usize| -> u32 {
-                    let k = k.min(capped_len);
-                    let dropped = removed.partition_point(|&r| r <= k);
-                    (start + k + dropped) as u32
-                };
+                let map = |k: usize| -> u32 { (start + cell.source_offset(k.min(capped_len))) as u32 };
                 neutral_tree(&content, &nodes, &map)
             }
         }

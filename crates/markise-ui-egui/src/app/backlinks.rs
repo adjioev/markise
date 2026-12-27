@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use egui::{RichText, Ui};
 use markise_engine::vault::VaultIndex;
-use markise_engine::vault::links::{Backlink, BacklinkIndex};
+use markise_engine::vault::links::{self, Backlink, BacklinkIndex};
+use markise_md::note_links::LinkDest;
 
 use super::MarkiseApp;
 use crate::sidebar::{RowKind, SideLook, virtual_rows};
@@ -46,25 +47,34 @@ pub(crate) struct BacklinksView {
 }
 
 /// Where a clicked backlink points: a note, the offset the link had when it was read, and the
-/// link as written there.
+/// link as written there; the vault paths of that note and of the note it links to.
 #[derive(Clone, Debug)]
 struct Jump {
     path: PathBuf,
     offset: usize,
     literal: Arc<str>,
+    source: String,
+    target: String,
 }
 
 /// How far from its old offset a moved link is looked for (bytes, each way).
 const RELOCATE_WINDOW: usize = 64 << 10;
 
 /// The offset of the link `literal` read at `offset` in `doc` now: a link (as the index reads
-/// links) with the same text, at `offset` or the nearest within [`RELOCATE_WINDOW`]; `None`
-/// when there is none (the same text in code or in a reference definition is no link).
-fn locate(doc: &markise_md::Document, offset: usize, literal: &str) -> Option<usize> {
+/// links) with the same text that still names the same note (`names_target`, issue #297), at
+/// `offset` or the nearest within [`RELOCATE_WINDOW`]; `None` when there is none (the same text
+/// in code or in a reference definition is no link).
+fn locate(
+    doc: &markise_md::Document,
+    offset: usize,
+    literal: &str,
+    names_target: impl Fn(&LinkDest) -> bool,
+) -> Option<usize> {
     let near = offset.saturating_sub(RELOCATE_WINDOW)..offset.saturating_add(RELOCATE_WINDOW);
     markise_md::note_links::links_near(doc, near)
         .into_iter()
-        .filter(|l| l.literal == literal)
+        .filter(|l| l.offset.abs_diff(offset) <= RELOCATE_WINDOW)
+        .filter(|l| l.literal == literal && names_target(&l.dest))
         .map(|l| l.offset)
         .min_by_key(|&at| at.abs_diff(offset))
 }
@@ -173,6 +183,8 @@ impl MarkiseApp {
                 path: ix.abs(&p.source),
                 offset: p.offset,
                 literal: p.literal,
+                source: p.source,
+                target: rel,
             };
             self.open_backlink(jump);
         }
@@ -232,7 +244,11 @@ impl MarkiseApp {
             .doc()
             .as_any()
             .downcast_ref::<markise_md::Document>();
-        if let Some(at) = doc.and_then(|doc| locate(doc, jump.offset, &jump.literal)) {
+        let ix = self.vault_index();
+        // without the index (the folder closed meanwhile) the link's text is all to go by
+        let names_target =
+            |d: &LinkDest| ix.is_none_or(|ix| links::resolve(ix, d, &jump.source) == Some(jump.target.as_str()));
+        if let Some(at) = doc.and_then(|doc| locate(doc, jump.offset, &jump.literal, names_target)) {
             self.jump_to(at);
         }
     }
@@ -329,7 +345,7 @@ mod tests {
     fn links_are_located_again() {
         let at = |text: &str, offset: usize, literal: &str| {
             let doc = markise_md::Document::parse(text, markise_md::ParseOptions::default());
-            locate(&doc, offset, literal)
+            locate(&doc, offset, literal, |_| true)
         };
         assert_eq!(at("ab [[x]] cd\n", 3, "[[x]]"), Some(3));
         assert_eq!(at("new text ab [[x]] cd\n", 3, "[[x]]"), Some(12));
@@ -339,6 +355,24 @@ mod tests {
         // the shortcut reference removed, its definition kept; the same text in code
         assert_eq!(at("No link.\n\n[plan]: Plan.md\n", 0, "[plan]"), None);
         assert_eq!(at("Code `[[x]]` only.\n", 9, "[[x]]"), None);
+    }
+
+    /// Issue #297: a link whose reference definition now names another note is not the
+    /// backlink any more, and a link outside the window is not taken (its top-level block
+    /// reaches into the window).
+    #[test]
+    fn located_links_name_the_same_note_within_the_window() {
+        let plan = |d: &LinkDest| *d == LinkDest::Path("Plan.md".into());
+        let at = |text: &str, offset: usize, literal: &str| {
+            let doc = markise_md::Document::parse(text, markise_md::ParseOptions::default());
+            locate(&doc, offset, literal, plan)
+        };
+        assert_eq!(at("See [plan].\n\n[plan]: Plan.md\n", 4, "[plan]"), Some(4));
+        assert_eq!(at("See [plan].\n\n[plan]: Other.md\n", 4, "[plan]"), None);
+        let far = format!("[[x]] {}\n", "word ".repeat(40_000));
+        let doc = markise_md::Document::parse(&far, markise_md::ParseOptions::default());
+        assert_eq!(locate(&doc, 0, "[[x]]", |_| true), Some(0));
+        assert_eq!(locate(&doc, 150_000, "[[x]]", |_| true), None, "beyond the window");
     }
 
     #[test]
