@@ -1,0 +1,5 @@
+/* the page's background is a colour the spike looks for in pictures of its window */
+html, body { margin: 0; height: 100%; background: rgb(255, 0, 255); }
+main { background: #fff; padding: 8px 12px; font: 13px -apple-system, sans-serif; }
+h1 { font-size: 15px; margin: 0 0 8px; }
+input { width: 90%; font-size: 13px; }

@@ -1,0 +1,40 @@
+# THROWAWAY SPIKE S0 for docs/adr/0029-plugins.md: a WKWebView as a docked egui side panel with a
+# JSON bridge, measured against the go/no-go criteria of ADR 0029 §14. Not a workspace member, not
+# wired into the app, not production code. Results: ../README.md.
+[package]
+name = "spike-adr-0029-panel"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[workspace]
+
+[features]
+default = ["webkit"]
+# Off: the same app with no web engine linked, for the start-up comparison (criterion 9).
+webkit = ["dep:objc2-web-kit"]
+
+[dependencies]
+# the repository's versions and features (root Cargo.toml)
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "web_screen_reader", "wgpu", "x11"] }
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
+# the real editor, so typing is measured in the real 10 MB document
+markise-ui-egui = { path = "../../../crates/markise-ui-egui" }
+markise-engine = { path = "../../../crates/markise-engine" }
+markise-doc = { path = "../../../crates/markise-doc" }
+markise-corpus = { path = "../../../crates/markise-corpus" }
+serde_json = "1"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext"] }
+objc2-foundation = { version = "0.3.2" }
+objc2-app-kit = { version = "0.3.2" }
+objc2-web-kit = { version = "0.3.2", optional = true }
+
+[profile.release]
+debug = "line-tables-only"
