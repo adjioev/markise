@@ -327,6 +327,9 @@ pub struct ThemeManager {
     user_dir: Option<PathBuf>,
     builtin_root: PathBuf,
     settings: Settings,
+    /// The settings as this instance last read or wrote them: the base its changes are
+    /// written against.
+    saved: Settings,
     settings_loaded: bool,
     /// Choices made before the settings file was read win over it, each on its own.
     chose_style: bool,
@@ -425,6 +428,7 @@ impl ThemeManager {
             user_dir: None,
             builtin_root,
             settings: Settings::default(),
+            saved: Settings::default(),
             settings_loaded: false,
             chose_style: false,
             chose_colors: false,
@@ -764,14 +768,10 @@ impl ThemeManager {
     pub fn file_settings(&self) -> markise_engine::settings::FileSettings {
         self.settings.files
     }
-    /// Changes the file settings; persisted like the other settings. `restoreSession` is
-    /// written only when it changes (the `files` patch leaves it alone), so a stale copy never
-    /// overwrites another instance's choice (issue #299).
+    /// Changes the file settings; persisted like the other settings (key by key, see
+    /// [`Self::send_save`]).
     pub fn set_file_settings(&mut self, value: markise_engine::settings::FileSettings) {
         self.chose_files = true;
-        if value.restore_session != self.settings.files.restore_session {
-            self.dirty.restore_session = Some(value.restore_session);
-        }
         self.settings.files = value;
         self.dirty.files = Some(value);
         self.schedule_save();
@@ -1154,11 +1154,16 @@ impl ThemeManager {
         }
     }
 
+    /// Hands the pending changes to the worker. The patch carries what this instance last read
+    /// or wrote ([`Self::saved`]), so its settings objects are written key by key: only what
+    /// it changed, never its stale copies of another instance's newer values (issue #299).
     fn send_save(&mut self) {
-        let patch = std::mem::take(&mut self.dirty);
+        let mut patch = std::mem::take(&mut self.dirty);
         if patch.is_empty() {
             return;
         }
+        patch.base = Some(Box::new(self.saved.clone()));
+        patch.apply(&mut self.saved);
         if self.worker.is_some() {
             self.next_save += 1;
             self.in_flight.push((self.next_save, patch.clone()));
@@ -1339,6 +1344,7 @@ impl ThemeManager {
                 // each part chosen before the file arrived wins; the others come from the file
                 // (the chosen parts are already pending as a patch: only they are written)
                 let chosen = self.settings.clone();
+                self.saved = (*loaded).clone();
                 self.settings = *loaded;
                 if self.chose_style {
                     self.settings.style = chosen.style;

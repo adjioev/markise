@@ -73,6 +73,12 @@ const TEXT_FIELD_KEYS: [(&str, Modifiers, Key); 3] = [
 /// menu search claims ⌘? (opening the cheat sheet twice is harmless).
 const MAC_SYSTEM_MENU_COMMANDS: [&str; 2] = ["view.fullScreen", "help.shortcuts"];
 
+/// `keys` before the frame's own `events`: they were chosen first (Select All, then typing;
+/// Codex review of the beta.3 stack).
+fn put_first(events: &mut Vec<egui::Event>, keys: Vec<egui::Event>) {
+    events.splice(0..0, keys);
+}
+
 fn text_field_focused(ctx: &Context) -> bool {
     ctx.memory(|m| m.focused())
         .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
@@ -929,14 +935,14 @@ impl MarkiseApp {
         ctx.request_repaint();
     }
 
-    /// Gives the queued text field shortcuts to this frame's input, before the Find bar and
-    /// the other text fields read it.
+    /// Gives the queued text field shortcuts to this frame's input, ahead of its own events and
+    /// before the Find bar and the other text fields read it.
     pub(super) fn give_field_keys(&mut self, ctx: &Context) {
         if self.field_keys.is_empty() {
             return;
         }
         let keys = std::mem::take(&mut self.field_keys);
-        ctx.input_mut(|i| i.events.extend(keys));
+        ctx.input_mut(|i| put_first(&mut i.events, keys));
     }
 
     /// Native menu events of this frame, then the egui fallback menu bar when there is no
@@ -1029,5 +1035,26 @@ impl MarkiseApp {
     /// Builds menus for `platform` (tests of the other platform's menus).
     pub fn set_menu_platform(&mut self, platform: Platform) {
         self.menu_platform = platform;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Codex review of the beta.3 stack: a deferred Select All goes before a key typed in the
+    /// same frame, not after it.
+    #[test]
+    fn deferred_field_keys_come_before_the_frame_s_events() {
+        let select_all = egui::Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let mut events = vec![egui::Event::Text("z".into())];
+        put_first(&mut events, vec![select_all.clone()]);
+        assert_eq!(events, [select_all, egui::Event::Text("z".into())]);
     }
 }

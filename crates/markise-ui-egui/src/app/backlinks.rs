@@ -79,6 +79,13 @@ fn locate(
         .min_by_key(|&at| at.abs_diff(offset))
 }
 
+/// Link `dest` of the note at vault path `source` names the note `target`. Without the index
+/// (the folder was closed meanwhile) nothing can be told, so no link is taken for the backlink
+/// and the note opens at its top (Codex review of the beta.3 stack).
+fn names_note(ix: Option<&VaultIndex>, dest: &LinkDest, source: &str, target: &str) -> bool {
+    ix.is_some_and(|ix| links::resolve(ix, dest, source) == Some(target))
+}
+
 impl BacklinksView {
     /// The rows for `rel`, from the cache when the index and the note are unchanged.
     fn rows(&mut self, generation: u64, rel: &str, links: &[Backlink]) -> (Arc<[Row]>, usize) {
@@ -244,10 +251,8 @@ impl MarkiseApp {
             .doc()
             .as_any()
             .downcast_ref::<markise_md::Document>();
-        let ix = self.vault_index();
-        // without the index (the folder closed meanwhile) the link's text is all to go by
-        let names_target =
-            |d: &LinkDest| ix.is_none_or(|ix| links::resolve(ix, d, &jump.source) == Some(jump.target.as_str()));
+        let ix = self.vault_index().map(|ix| &**ix);
+        let names_target = |d: &LinkDest| names_note(ix, d, &jump.source, &jump.target);
         if let Some(at) = doc.and_then(|doc| locate(doc, jump.offset, &jump.literal, names_target)) {
             self.jump_to(at);
         }
@@ -373,6 +378,16 @@ mod tests {
         let doc = markise_md::Document::parse(&far, markise_md::ParseOptions::default());
         assert_eq!(locate(&doc, 0, "[[x]]", |_| true), Some(0));
         assert_eq!(locate(&doc, 150_000, "[[x]]", |_| true), None, "beyond the window");
+    }
+
+    /// Codex review of the beta.3 stack: without the index no link is taken for a backlink.
+    #[test]
+    fn without_the_index_no_link_names_the_note() {
+        let ix = VaultIndex::from_rels("/v".into(), ["Plan.md", "Notes.md"].map(String::from), 1);
+        let plan = LinkDest::Path("Plan.md".into());
+        assert!(names_note(Some(&ix), &plan, "Notes.md", "Plan.md"));
+        assert!(!names_note(Some(&ix), &plan, "Notes.md", "Notes.md"));
+        assert!(!names_note(None, &plan, "Notes.md", "Plan.md"));
     }
 
     #[test]

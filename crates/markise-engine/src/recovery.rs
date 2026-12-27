@@ -46,8 +46,9 @@ impl Request {
 pub enum Event {
     Ready {
         drafts: Vec<PathBuf>,
+        /// The recent paths as recorded, not looked at (the caller checks which are still
+        /// files, off this worker: Codex review of the beta.3 stack).
         recent: Vec<PathBuf>,
-        recent_files: Vec<PathBuf>,
         /// The last session (`session.json`, issue #290) as recorded, its paths not looked at:
         /// resolving them can stall on an unavailable mount, so the caller checks them
         /// ([`crate::last_session::LastSession::checked`]) only when it restores, off this
@@ -102,12 +103,10 @@ impl Worker {
                         .and_then(|b| serde_json::from_slice(&b).ok())
                         .unwrap_or_default();
                     recent.truncate(30);
-                    let recent_files = recent.iter().filter(|p| p.is_file()).cloned().collect();
                     let last = crate::last_session::load(&crate::last_session::session_path(&root));
                     let _ = events.send(Event::Ready {
                         drafts,
                         recent: recent.clone(),
-                        recent_files,
                         session: last,
                     });
                     wake();

@@ -22,11 +22,12 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   drafts stay with crash recovery. Preferences → General → **Reopen the last folder and document
   at start** (setting `files.restoreSession`, on by default) turns it off.
 - Fixes from review (issue #299): in Source Code Mode the restored top line is exact also when short
-  and long wrapped lines are mixed; a second Markise window changing another Files setting no
-  longer turns **Reopen the last folder and document** back on; the last session's files are
-  looked up only when it is reopened, and a folder that does not answer within 3 seconds (an
-  unavailable network drive) skips the restore with a notice instead of holding up crash
-  recovery.
+  and long wrapped lines are mixed; a preference changed in one Markise window is saved on its
+  own and no longer writes back the window's older copy of the other preferences of its group
+  (another window's newer **Reopen the last folder and document**, autosave or editing choices
+  stay); the last session's files and the recent files are looked up only off crash recovery,
+  and a folder that does not answer within 3 seconds (an unavailable network drive) skips the
+  restore with a notice instead of holding up crash recovery.
 - **View → Focus Mode** (Shift+Cmd+J, Ctrl+Shift+J) hides the sidebar, toolbar and status bar
   and centres the text column; Esc or the same command leaves it, also in full screen.
   **Typewriter Scrolling** and **Dim Other Paragraphs** are separate View menu toggles

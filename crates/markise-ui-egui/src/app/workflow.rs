@@ -1,9 +1,12 @@
 //! Background draft backups, autosave deadlines and persisted recent paths.
+use super::path_check::{Checked, PathCheck};
 use super::*;
 use markise_engine::recovery::{Event, Request, Worker};
 
 pub(super) struct Workflow {
     pub worker: Option<Worker>,
+    /// Which recorded recent paths are still files, checked off the recovery worker.
+    recent_check: Option<PathCheck<Vec<PathBuf>>>,
     pub(super) started: bool,
     pub recent: Vec<PathBuf>,
     pub drafts: Vec<PathBuf>,
@@ -18,6 +21,7 @@ impl Default for Workflow {
     fn default() -> Self {
         Self {
             worker: None,
+            recent_check: None,
             started: false,
             recent: Vec::new(),
             drafts: Vec::new(),
@@ -83,6 +87,37 @@ impl MarkiseApp {
         }
         self.workflow.backed = None;
     }
+    /// Checks which of the recorded recent paths are still files, on a thread of its own.
+    fn recent_check_start(&mut self, recent: Vec<PathBuf>) {
+        let check = move || recent.into_iter().filter(|p| p.is_file()).collect::<Vec<_>>();
+        let hooks = self.hooks.clone();
+        self.workflow.recent_check = PathCheck::start("markise-recent-check", &hooks, self.wake_handle(), check);
+    }
+
+    /// The recent files are checked: the sidebar's list gets them, after the ones opened since
+    /// the start. A check that does not answer in time is dropped (the list stays as it is).
+    fn recent_check_poll(&mut self, ctx: &Context) {
+        let Some(c) = self.workflow.recent_check.as_ref() else {
+            return;
+        };
+        match c.poll() {
+            Checked::Done(files) => {
+                self.workflow.recent_check = None;
+                let current = self.side.recent().to_vec();
+                for p in files.into_iter().rev().chain(current.into_iter().rev()) {
+                    self.side.opened(&p);
+                }
+            }
+            Checked::Waiting(left) => ctx.request_repaint_after(left),
+            Checked::GaveUp => self.workflow.recent_check = None,
+        }
+    }
+
+    /// No recent-files check is outstanding (tests: background settled).
+    pub(super) fn recent_settled(&self) -> bool {
+        self.workflow.recent_check.is_none()
+    }
+
     pub(super) fn workflow_poll(&mut self, ctx: &Context) {
         if !self.workflow.started {
             self.workflow.started = true;
@@ -104,20 +139,13 @@ impl MarkiseApp {
                 Event::Ready {
                     drafts,
                     recent,
-                    recent_files,
                     session,
                 } => {
                     self.session_read(session);
                     self.workflow.drafts = drafts;
                     self.workflow.show_recovery = !self.workflow.drafts.is_empty();
                     if self.themes.file_settings().record_recent {
-                        let current = self.side.recent().to_vec();
-                        for p in recent_files.into_iter().rev() {
-                            self.side.opened(&p);
-                        }
-                        for p in current.into_iter().rev() {
-                            self.side.opened(&p);
-                        }
+                        self.recent_check_start(recent.clone());
                         if let Some(w) = &self.workflow.worker {
                             for p in self.workflow.recent.iter().rev() {
                                 let _ = w.tx.send(Request::Recent(p.clone()));
@@ -146,6 +174,7 @@ impl MarkiseApp {
                 }
             }
         }
+        self.recent_check_poll(ctx);
         let prefs = self.themes.file_settings();
         // (a progressively opened document holding only the first part of its file is neither
         // backed up nor autosaved: the timers run on once the whole document is in, issue #126)

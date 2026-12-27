@@ -69,6 +69,7 @@ mod insert_table;
 mod menus;
 mod package;
 mod palette;
+mod path_check;
 mod prefs;
 mod progressive;
 mod quick_open;
@@ -1102,6 +1103,7 @@ impl MarkiseApp {
             && self.package.is_idle()
             && self.session_settled()
             && self.find_settled()
+            && self.recent_settled()
             && self.block_form.is_idle()
             && self.word_count.as_ref().is_none_or(|(_, w)| w.settled())
             && self.doc.as_ref().is_none_or(|d| d.viewer.comments_settled())

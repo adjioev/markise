@@ -344,8 +344,12 @@ fn text_field_commands_act_on_the_find_field_it_was_opened_from() {
     steps(&mut h, 2);
     type_text(&mut h, "abc");
     assert_eq!(h.state().find_query_text(), "abc");
-    run_from_palette(&mut h, "select all");
+    // typed in the very next frame: the deferred Select All comes before it (Codex review)
+    open_palette(&mut h);
+    type_text(&mut h, "select all");
+    h.key_press(Key::Enter);
     type_text(&mut h, "z");
+    assert!(!h.state().is_palette_open());
     assert_eq!(h.state().find_query_text(), "z", "Select All selected the field's text");
     run_from_palette(&mut h, "undo");
     assert_ne!(h.state().find_query_text(), "z", "Undo undid the typing in the field");

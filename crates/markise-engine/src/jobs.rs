@@ -32,6 +32,11 @@ pub struct JobHooks {
     /// On the block package worker before it withdraws a consent (tests hold it there to switch
     /// documents meanwhile).
     pub before_package_forget: Option<Box<dyn Fn() + Send + Sync>>,
+    /// On the thread that looks at user paths for the UI (the last session's files, the recent
+    /// files) before it does (tests stall it, as an unavailable network mount would).
+    pub before_path_check: Option<Box<dyn Fn() + Send + Sync>>,
+    /// How long the UI waits for such a check (tests: shorter than the default 3 s).
+    pub path_check_timeout: Option<std::time::Duration>,
 }
 
 pub type Hooks = Arc<JobHooks>;
