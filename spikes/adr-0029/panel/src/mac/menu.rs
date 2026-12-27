@@ -113,7 +113,36 @@ fn submenu(mtm: MainThreadMarker, title: &str, items: &[Retained<NSMenuItem>]) -
     holder
 }
 
+/// While the panel has the keyboard, a chord goes to the menu before the page sees it: WebKit takes
+/// every key equivalent for the page and, measured, the menu never gets it back. `SPIKE_NO_MONITOR=1`
+/// leaves this out, to measure without.
+fn install_monitor() {
+    if std::env::var_os("SPIKE_NO_MONITOR").is_some() {
+        return;
+    }
+    let block = block2::RcBlock::new(|event: std::ptr::NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
+        let e = unsafe { event.as_ref() };
+        let flags = e.modifierFlags();
+        let chord = flags.contains(NSEventModifierFlags::Command) || e.keyCode() == input::F6;
+        if chord && panel::panel_focused() {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().expect("main"));
+            if app.mainMenu().is_some_and(|m| m.performKeyEquivalent(e)) {
+                return std::ptr::null_mut();
+            }
+        }
+        event.as_ptr()
+    });
+    let mask = objc2_app_kit::NSEventMask::KeyDown;
+    let monitor = unsafe { objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
+    MONITOR.with(|m| *m.borrow_mut() = monitor);
+}
+
+thread_local! {
+    static MONITOR: std::cell::RefCell<Option<Retained<AnyObject>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn install() {
+    install_monitor();
     let mtm = MainThreadMarker::new().expect("main");
     let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
     let t = Some(&*target);

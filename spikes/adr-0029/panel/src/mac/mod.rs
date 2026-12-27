@@ -21,6 +21,10 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
 pub fn activate() -> bool {
     let mtm = objc2::MainThreadMarker::new().expect("main");
     let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    if app.isActive() {
+        // already in front: the key window (the panel's, maybe) stays as it is
+        return true;
+    }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
     if let Some(w) = panel::window() {

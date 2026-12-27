@@ -38,10 +38,12 @@ pub fn start(jobs: Sender<Job>, ctx: egui::Context, timing: Arc<Mutex<Timing>>, 
         let d = D { jobs, ctx, timing };
         d.main(|| mac::activate());
         d.wait_doc();
+        let load_before = load();
         let result = run(&d, &args);
+        let active = d.main(mac::is_active);
         let out = json!({
             "scenario": args.scenario, "renderer": args.renderer, "variant": args.variant,
-            "load": load(), "result": result,
+            "load_before": load_before, "load": load(), "active_at_end": active, "result": result,
         });
         println!("SPIKE-RESULT {out}");
         if let Some(p) = &args.out {
@@ -169,6 +171,7 @@ impl D {
 
     fn key(&self, c: char) {
         self.main(move || {
+            mac::activate();
             let w = key_window();
             input::key(&w, &c.to_string(), input::key_code(c), input::no_flags());
         });
@@ -177,11 +180,12 @@ impl D {
     fn chord(&self, c: char, flags: objc2_app_kit::NSEventModifierFlags, code: u16) {
         let flags = flags.bits();
         self.main(move || {
+            mac::activate();
             let w = key_window();
             let f = objc2_app_kit::NSEventModifierFlags::from_bits_retain(flags);
             input::key(&w, &c.to_string(), code, f);
         });
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(Duration::from_millis(600));
     }
 
     fn doc_state(&self) -> (u64, usize) {
@@ -211,6 +215,11 @@ impl D {
         });
         self.wait_frames(3);
     }
+}
+
+fn first_responder() -> String {
+    let w = panel::window().expect("window");
+    w.firstResponder().map_or("none".into(), |r| r.class().name().to_string_lossy().into_owned())
 }
 
 fn key_window() -> objc2::rc::Retained<objc2_app_kit::NSWindow> {
@@ -310,8 +319,19 @@ fn measure_slice_handoff(d: &D) -> Value {
 // ---- focus, IME, shortcuts (criterion 2) ----
 
 fn focus(d: &D) -> Value {
+    d.caret_mid();
     d.open("fixture.html");
     let mut r = serde_json::Map::new();
+    // control: the same chords with the document focused
+    d.main(panel::focus_document);
+    let p0 = menu::COUNTS.palette.load(Ordering::SeqCst);
+    d.chord('p', input::command_shift(), input::key_code('p'));
+    r.insert("control_palette_chord_from_document".into(), json!(menu::COUNTS.palette.load(Ordering::SeqCst) > p0));
+    let n0 = menu::COUNTS.next_pane.load(Ordering::SeqCst);
+    d.chord(input::F6_CHAR, input::function_key(), input::F6);
+    r.insert("control_f6_from_document".into(), json!(menu::COUNTS.next_pane.load(Ordering::SeqCst) > n0));
+    r.insert("control_f6_moved_focus_to_panel".into(), json!(d.main(panel::panel_focused)));
+    d.main(panel::focus_document);
     let (rev0, _) = d.doc_state();
     let text0 = d.timing.lock().unwrap().text_events;
     let keys0 = d.timing.lock().unwrap().key_events;
@@ -319,6 +339,7 @@ fn focus(d: &D) -> Value {
     let field = rects.get("field").cloned().unwrap_or(json!([10, 40, 100, 20]));
     let (fx, fy) = (field[0].as_f64().unwrap() + 10.0, field[1].as_f64().unwrap() + field[3].as_f64().unwrap() / 2.0);
     d.main(move || {
+        mac::activate();
         let w = panel::web_window().expect("the page's window");
         if let Some(p) = panel::page_point_in_window(fx, fy) {
             input::click(&w, p);
@@ -357,14 +378,28 @@ fn focus(d: &D) -> Value {
     let (rev1, _) = d.doc_state();
     r.insert("document_untouched_while_panel_focused".into(), json!(rev0 == rev1));
     // F6: back to the document, type there, and into the panel again
-    d.chord(input::F6_CHAR, input::no_flags(), input::F6);
+    d.chord(input::F6_CHAR, input::function_key(), input::F6);
     r.insert("f6_to_document".into(), json!(!d.main(panel::panel_focused)));
     let (_, len0) = d.doc_state();
+    let text_before = d.timing.lock().unwrap().text_events;
     d.key('q');
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(Duration::from_millis(500));
     let (_, len1) = d.doc_state();
     r.insert("typing_after_f6_lands_in_document".into(), json!(len1 == len0 + 1));
-    d.chord(input::F6_CHAR, input::no_flags(), input::F6);
+    r.insert("egui_text_events_after_f6".into(), json!(d.timing.lock().unwrap().text_events - text_before));
+    r.insert("first_responder_after_f6".into(), json!(d.main(first_responder)));
+    // the same after a click on the document
+    d.main(|| {
+        let w = panel::window().expect("window");
+        input::click(&w, objc2_foundation::NSPoint::new(400.0, 400.0));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let (_, len2) = d.doc_state();
+    d.key('q');
+    std::thread::sleep(Duration::from_millis(500));
+    let (_, len3) = d.doc_state();
+    r.insert("typing_after_click_on_document_lands".into(), json!(len3 == len2 + 1));
+    d.chord(input::F6_CHAR, input::function_key(), input::F6);
     r.insert("f6_to_panel".into(), json!(d.main(panel::panel_focused)));
     // a click on the document takes the keyboard back
     d.main(|| {
@@ -444,10 +479,11 @@ fn check_place(d: &D) -> Value {
         capture::screen(bounds, window.windowNumber() as u32)
     });
     let Some(p) = picture else { return json!({ "error": "no picture of the window" }) };
-    let row = (y + h * 0.85) as usize;
-    let col = (x + w * 0.5) as usize;
+    let row = (y + h * 0.15) as usize;
+    let col = (x + w * 0.85) as usize;
+    let center = p.pixel((x + w * 0.85) as usize, (y + h * 0.15) as usize);
     let (Some((l, r)), Some((t, b))) = (p.page_run_x(row), p.page_run_y(col)) else {
-        return json!({ "page_visible": false, "body": [x, y, w, h] });
+        return json!({ "page_visible": false, "body": [x, y, w, h], "pixel_at_scan": center });
     };
     let edges = [l as f64 - x, (r + 1) as f64 - (x + w), t as f64 - y, (b + 1) as f64 - (y + h)];
     let worst = edges.iter().fold(0f64, |m, e| m.max(e.abs()));
@@ -543,28 +579,48 @@ fn overlay(d: &D) -> Value {
 
 fn accessibility(d: &D) -> Value {
     d.open("fixture.html");
-    std::thread::sleep(Duration::from_millis(500));
-    let tree = d.main(|| {
-        let w = panel::window().expect("window");
-        let mut lines = ax::in_process(&w, 400);
-        if let Some(ww) = panel::web_window().filter(|ww| ww.windowNumber() != w.windowNumber()) {
-            lines.push("-- child window --".into());
-            lines.extend(ax::in_process(&ww, 200));
-        }
-        lines
-    });
+    // the first question wakes AccessKit up; its tree comes with a later frame
+    let first = d.main(ax_trees);
+    for _ in 0..10 {
+        d.wait_frames(1);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let tree = d.main(ax_trees);
     let trusted = ax::trusted();
     let served = if trusted { ax::as_server_sees(std::process::id() as i32, 600) } else { Vec::new() };
     let has = |lines: &[String], s: &str| lines.iter().any(|l| l.contains(s));
+    let view_children = d.main(|| {
+        let view = panel::view().expect("view");
+        let kids: Option<objc2::rc::Retained<objc2_foundation::NSArray<objc2::runtime::AnyObject>>> =
+            unsafe { objc2::msg_send![&*view, accessibilityChildren] };
+        let kids = kids.map(|k| k.to_vec()).unwrap_or_default();
+        kids.iter().map(|k| k.class().name().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    });
     json!({
-        "in_process": { "web_area": has(&tree, "AXWebArea"), "egui_reload_button": has(&tree, "\"Reload\""),
-                        "page_text_field": has(&tree, "AXTextField"), "lines": tree.len() },
+        "first_look_lines": first.0.len(),
+        "window": { "lines": tree.0.len(), "web_area": has(&tree.0, "AXWebArea"),
+                    "egui_reload_button": has(&tree.0, "\"Reload\""), "page_text_field": has(&tree.0, "AXTextField") },
+        "winit_view_accessibility_children": view_children,
+        "web_view_alone": { "lines": tree.1.len(), "web_area": has(&tree.1, "AXWebArea") },
         "trusted_for_ax_api": trusted,
         "as_server_sees": { "web_area": has(&served, "AXWebArea"), "egui_reload_button": has(&served, "\"Reload\""),
                             "page_apply_button": has(&served, "\"Apply\""), "page_text_field": has(&served, "AXTextField"),
                             "tree": served },
-        "in_process_tree": tree,
+        "window_tree": tree.0,
+        "web_view_tree": tree.1,
     })
+}
+
+/// The tree from the window (and the panel's child window), and from the web view by itself.
+fn ax_trees() -> (Vec<String>, Vec<String>) {
+    let w = panel::window().expect("window");
+    let mut lines = ax::in_process(&w, 400);
+    if let Some(ww) = panel::web_window().filter(|ww| ww.windowNumber() != w.windowNumber()) {
+        lines.push("-- child window --".into());
+        lines.extend(ax::in_process(&ww, 200));
+    }
+    let web = panel::web().map(|web| ax::in_process(&web, 200)).unwrap_or_default();
+    (lines, web)
 }
 
 // ---- typing with a hostile page (criterion 3) ----
@@ -606,6 +662,7 @@ fn type_series(d: &D) -> Value {
     d.caret_mid();
     std::thread::sleep(Duration::from_millis(300));
     d.timing.lock().unwrap().reset_series();
+    let (_, len0) = d.doc_state();
     let cpu0 = self_cpu_ms();
     let in0 = mac::host::STATS.in_ns.load(Ordering::Relaxed);
     let rx0 = mac::host::STATS.received.load(Ordering::Relaxed);
@@ -624,10 +681,11 @@ fn type_series(d: &D) -> Value {
     std::thread::sleep(Duration::from_millis(400));
     let secs = t.elapsed().as_secs_f64();
     let lag = probe.stop();
+    let (_, len1) = d.doc_state();
     let tm = d.timing.lock().unwrap();
     let in_ms = (mac::host::STATS.in_ns.load(Ordering::Relaxed) - in0) as f64 / 1e6;
     json!({
-        "keys": KEYS, "seen": tm.latencies_ms.len(),
+        "keys": KEYS, "seen": tm.latencies_ms.len(), "document_grew_by": len1 as i64 - len0 as i64,
         "latency_ms": percentiles(&tm.latencies_ms),
         "frame_cpu_ms": percentiles(&tm.frame_cpu_ms),
         "main_thread_lag_ms": lag,
@@ -712,6 +770,7 @@ fn idle(d: &D) -> Value {
 // ---- killing the page's process (criterion 6) ----
 
 fn crash(d: &D) -> Value {
+    d.caret_mid();
     d.open("fixture.html");
     let Some(pid) = d.main(panel::pid) else { return json!({ "error": "no pid" }) };
     let crashed0 = panel::EVENTS.crashed.load(Ordering::SeqCst);

@@ -1,6 +1,5 @@
-//! Input made in this process, as AppKit would deliver it: key and mouse events sent through
-//! `NSApp.sendEvent`, so key equivalents go to the menu and the view hierarchy exactly as real
-//! ones do. Needs this app active with its window key (the driver activates it). IME and dead keys
+//! Input made in this process, as AppKit would deliver it: key and mouse events posted to
+//! `NSApp`'s queue, so monitors, key equivalents and the view hierarchy see them as real ones. Needs this app active with its window key (the driver activates it). IME and dead keys
 //! cannot be made this way: they come from the input method, so they are on the owner's checklist.
 
 use objc2::MainThreadMarker;
@@ -49,11 +48,12 @@ fn key_event(kind: NSEventType, window: &NSWindow, chars: &str, code: u16, flags
     .expect("a key event")
 }
 
-/// One key press and release, to the key window, through the application.
+/// One key press and release, posted to the application's queue: it is taken from there as a real
+/// key is (local event monitors, key equivalents, the key window), on the next turn of the run loop.
 pub fn key(window: &NSWindow, chars: &str, code: u16, flags: NSEventModifierFlags) {
     let app = NSApplication::sharedApplication(mtm());
-    app.sendEvent(&key_event(NSEventType::KeyDown, window, chars, code, flags));
-    app.sendEvent(&key_event(NSEventType::KeyUp, window, chars, code, flags));
+    app.postEvent_atStart(&key_event(NSEventType::KeyDown, window, chars, code, flags), false);
+    app.postEvent_atStart(&key_event(NSEventType::KeyUp, window, chars, code, flags), false);
 }
 
 pub fn command() -> NSEventModifierFlags {
@@ -66,6 +66,11 @@ pub fn command_shift() -> NSEventModifierFlags {
 
 pub fn no_flags() -> NSEventModifierFlags {
     NSEventModifierFlags::empty()
+}
+
+/// What a real F-key press carries.
+pub fn function_key() -> NSEventModifierFlags {
+    NSEventModifierFlags::Function
 }
 
 fn mouse_event(kind: NSEventType, window: &NSWindow, at: NSPoint) -> Retained<NSEvent> {
@@ -86,11 +91,11 @@ fn mouse_event(kind: NSEventType, window: &NSWindow, at: NSPoint) -> Retained<NS
 /// A click at `at` (the window's coordinates, from the bottom left).
 pub fn click(window: &NSWindow, at: NSPoint) {
     let app = NSApplication::sharedApplication(mtm());
-    app.sendEvent(&mouse_event(NSEventType::LeftMouseDown, window, at));
-    app.sendEvent(&mouse_event(NSEventType::LeftMouseUp, window, at));
+    app.postEvent_atStart(&mouse_event(NSEventType::LeftMouseDown, window, at), false);
+    app.postEvent_atStart(&mouse_event(NSEventType::LeftMouseUp, window, at), false);
 }
 
 pub fn mouse(window: &NSWindow, kind: NSEventType, at: NSPoint) {
     let app = NSApplication::sharedApplication(mtm());
-    app.sendEvent(&mouse_event(kind, window, at));
+    app.postEvent_atStart(&mouse_event(kind, window, at), false);
 }

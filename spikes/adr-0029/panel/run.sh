@@ -41,4 +41,18 @@ fi
 
 trap 'pkill -9 -f "$bin" 2>/dev/null; true' EXIT INT TERM
 mkdir -p "$here/results"
-"$heavy" "$0" --inner "$1" "${2:-wgpu}" "${3:-subview}"
+out=$here/results/$1-${2:-wgpu}-${3:-subview}.json
+# Chords need this app in front (posted keys and clicks reach their window without), and macOS refuses to bring it there while someone works in
+# another app: scenarios with input are tried again, a minute apart.
+case $1 in focus) needs_front=1 ;; *) needs_front=0 ;; esac
+for attempt in 1 2 3 4; do
+  rm -f "$out"
+  "$heavy" "$0" --inner "$1" "${2:-wgpu}" "${3:-subview}"
+  status=$?
+  [ -f "$out" ] || { echo "attempt $attempt: no result (exit $status)"; sleep 60; continue; }
+  [ $needs_front = 0 ] && exit 0
+  grep -q '"active_at_end": true' "$out" && exit 0
+  echo "attempt $attempt: the app lost the front; not valid"
+  sleep 60
+done
+exit 1
