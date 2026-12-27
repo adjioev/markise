@@ -266,6 +266,10 @@ fn bridge_scenario(d: &D) -> Value {
     })
 }
 
+/// An immutable `NSString` (made by `from_str`), which is safe to hand to another thread.
+struct Immutable(objc2::rc::Retained<objc2_foundation::NSString>);
+unsafe impl Send for Immutable {}
+
 /// Handing 1 MiB to the page, timed on the UI thread alone: making the engine's string and the call.
 fn measure_slice_handoff(d: &D) -> Value {
     let ascii = "a".repeat(1 << 20);
@@ -285,6 +289,20 @@ fn measure_slice_handoff(d: &D) -> Value {
             std::thread::sleep(Duration::from_millis(30));
         }
         out.insert(name.to_string(), percentiles(&times));
+        // the engine's string made on this thread (as the bridge worker would): the UI thread only calls
+        let mut prebuilt = Vec::new();
+        for _ in 0..20 {
+            let json = json!({ "event": "spike.slice", "data": { "text": text } }).to_string();
+            let ns = Immutable(objc2_foundation::NSString::from_str(&json));
+            prebuilt.push(d.main(move || {
+                let ns = ns;
+                let start = Instant::now();
+                panel::eval_ns("window.__markiseEvent(arg); return 1;", &ns.0, |_| {});
+                start.elapsed().as_secs_f64() * 1e3
+            }));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        out.insert(format!("{name}_string_made_off_ui_thread"), percentiles(&prebuilt));
     }
     Value::Object(out)
 }

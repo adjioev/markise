@@ -420,12 +420,16 @@ pub fn page_point_in_window(x: f64, y: f64) -> Option<NSPoint> {
 
 /// Runs `body` in the page's world with one string argument `arg`; the answer is text.
 pub fn eval(body: &str, arg: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+    eval_ns(body, &NSString::from_str(arg), done);
+}
+
+/// As [`eval`], with the argument already made (off the UI thread, say).
+pub fn eval_ns(body: &str, value: &NSString, done: impl FnOnce(Result<String, String>) + 'static) {
     let Some(web) = web() else {
         return done(Err("no panel".into()));
     };
     let key = NSString::from_str("arg");
-    let value = NSString::from_str(arg);
-    let args = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[&*value as &AnyObject]);
+    let args = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[value as &AnyObject]);
     let done = RefCell::new(Some(done));
     let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
         let Some(done) = done.borrow_mut().take() else { return };
