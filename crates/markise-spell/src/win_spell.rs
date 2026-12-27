@@ -148,11 +148,11 @@ mod tests {
     fn system_english_smoke() {
         let r = std::thread::spawn(|| {
             let Some(mut w) = WinSpell::new() else {
-                eprintln!("skipped: the spell checking API is unavailable");
+                crate::smoke::skipped("system_english_smoke", "the spell checking API is unavailable", true);
                 return;
             };
             let Some(lang) = w.resolve("en-US") else {
-                eprintln!("skipped: the system has no English dictionary");
+                crate::smoke::skipped("system_english_smoke", "no English dictionary", true);
                 return;
             };
             assert!(w.check(&lang, "spelling"));
@@ -160,7 +160,7 @@ mod tests {
             assert!(w.suggest(&lang, "speling").iter().any(|s| s == "spelling"));
             // a second language next to the first, as for a mixed note
             let Some(ru) = w.resolve("ru") else {
-                eprintln!("skipped Russian: the system has no Russian dictionary");
+                crate::smoke::skipped("system_english_smoke (Russian part)", "no Russian dictionary", false);
                 return;
             };
             assert!(w.check(&ru, "проверка"));

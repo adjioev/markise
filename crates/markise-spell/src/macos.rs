@@ -111,7 +111,7 @@ mod tests {
         let r = std::thread::spawn(|| {
             let mut m = MacSpell::new();
             let Some(lang) = m.resolve("en-US") else {
-                eprintln!("skipped: the system has no English dictionary");
+                crate::smoke::skipped("system_english_smoke", "no English dictionary", true);
                 return;
             };
             assert!(m.check(&lang, "spelling"));
@@ -153,7 +153,8 @@ mod tests {
         .join()
         .unwrap();
         if !has_both {
-            eprintln!("skipped: the system lacks an English or a Russian dictionary");
+            let why = "no English or no Russian dictionary";
+            crate::smoke::skipped("system_mixed_russian_and_english_smoke", why, false);
             return;
         }
         let factory: crate::BackendFactory =

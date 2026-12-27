@@ -22,3 +22,6 @@ pub mod words;
 
 pub use backend::{Backend, BackendFactory, WordList, system_backend};
 pub use service::{Lookup, Miss, Misses, Speller, Wake};
+
+#[cfg(test)]
+mod smoke;
