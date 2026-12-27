@@ -76,15 +76,32 @@ fn abs(s: Span, o: usize) -> Span {
 }
 
 /// The container prefix to repeat for a continuation line: `text[ls..upto]` with everything but
-/// quote markers and tabs turned into spaces.
+/// quote markers and tabs turned into spaces. A compact quote marker (`>-`, no space after the
+/// `>`) inside the prefix gets its space, as [`Document::container_prefix`] writes it: the
+/// continuation line's quote then consumes that space, and the columns after it line up with
+/// the source's (Codex review of the beta.3 stack: `>- ```` + Enter left the item). A `>` that
+/// ends the prefix stays as written (a list marker copied after it keeps `>- `).
 pub(crate) fn cont_prefix(text: &str, ls: usize, upto: usize) -> String {
-    text[ls..upto.max(ls)]
-        .chars()
-        .map(|c| match c {
-            '>' | '\t' => c,
-            _ => ' ',
-        })
-        .collect()
+    let upto = upto.max(ls);
+    let mut out = String::with_capacity(upto - ls + 2);
+    for (i, c) in text[ls..upto].char_indices() {
+        match c {
+            '>' => {
+                out.push('>');
+                if ls + i + 1 < upto && is_compact_quote(text, ls + i) {
+                    out.push(' ');
+                }
+            }
+            '\t' => out.push('\t'),
+            _ => out.push(' '),
+        }
+    }
+    out
+}
+
+/// The quote marker at byte `at` is followed by neither a space nor a tab, nor ends its line.
+fn is_compact_quote(text: &str, at: usize) -> bool {
+    !matches!(text.as_bytes().get(at + 1), None | Some(b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// On the line of the container starting at `next`, the `k`-th quote marker before it has no
