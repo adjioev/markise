@@ -490,18 +490,33 @@ mod tests {
     /// many small ones).
     #[test]
     fn varied_paragraphs_share_one_reference_map() {
-        let mut text = format!("[big]: {}\n\n", "x".repeat(100_000));
-        for i in 0..30_000 {
-            text.push_str(&format!("[d{i}]: n{i}.md\n"));
-        }
-        for k in 64..1400 {
-            text.push_str(&"[x] ".repeat(k));
-            text.push_str("[l][d7]\n\n");
-        }
+        // the default suite checks what is found; the time bound is the heavy suite's (#285)
+        let got = links(&varied_paragraphs(64..200));
+        assert_eq!(got.len(), 200 - 64);
+    }
+
+    #[test]
+    #[ignore = "heavy: 4 MB of brackets against a wall-clock bound (issue #285)"]
+    fn heavy_suite_varied_paragraphs_share_one_reference_map() {
+        let text = varied_paragraphs(64..1400);
         let t = std::time::Instant::now();
         let got = links(&text);
         assert_eq!(got.len(), 1400 - 64);
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    }
+
+    /// One oversized definition, 30,000 small ones, and a paragraph per bracket count in
+    /// `counts`, each ending in one reference link.
+    fn varied_paragraphs(counts: Range<usize>) -> String {
+        let mut text = format!("[big]: {}\n\n", "x".repeat(100_000));
+        for i in 0..30_000 {
+            text.push_str(&format!("[d{i}]: n{i}.md\n"));
+        }
+        for k in counts {
+            text.push_str(&"[x] ".repeat(k));
+            text.push_str("[l][d7]\n\n");
+        }
+        text
     }
 
     /// Review of #292 (P1): a note's distinct destinations are bounded in bytes.
@@ -525,13 +540,27 @@ mod tests {
     /// line and context are found without rescanning the paragraph or the line).
     #[test]
     fn many_links_on_one_long_line_stay_linear() {
-        let filler = "word ".repeat(80);
-        let text: String = (0..MAX_NOTE_LINKS).map(|i| format!("[[N{i}]] {filler}")).collect();
+        // the default suite checks what is found; the time bound is the heavy suite's (#285)
+        let got = links(&one_long_line(500));
+        assert_eq!(got.len(), 500);
+        assert!(got[400].2.contains("[[N400]]"));
+    }
+
+    #[test]
+    #[ignore = "heavy: the note's link cap on one line against a wall-clock bound (issue #285)"]
+    fn heavy_suite_many_links_on_one_long_line_stay_linear() {
+        let text = one_long_line(MAX_NOTE_LINKS);
         let t = std::time::Instant::now();
         let got = links(&text);
         assert_eq!(got.len(), MAX_NOTE_LINKS);
         assert!(got[4000].2.contains("[[N4000]]"));
         assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
+    }
+
+    /// One line of `n` wikilinks with words between them.
+    fn one_long_line(n: usize) -> String {
+        let filler = "word ".repeat(80);
+        (0..n).map(|i| format!("[[N{i}]] {filler}")).collect()
     }
 
     /// Review of #292 (P2): an image inside a link's text is a link of its own.

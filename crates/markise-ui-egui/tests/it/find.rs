@@ -251,3 +251,24 @@ fn highlights_inside_an_inline_code_token_stay_visible_in_source_mode_t9_r1() {
         assert!(bg < sel, "background {bg} under the selection {sel}");
     }
 }
+
+/// Issue #285: the background is not settled while a search is outstanding, so a test that
+/// settles sees the search's answer (instead of waiting a number of frames).
+#[test]
+fn settling_waits_for_the_find_result() {
+    let mut h = harness();
+    common::settle(&mut h);
+    h.state_mut().open_find(false);
+    h.state_mut().set_find_query(Query {
+        text: "alpha".into(),
+        ..Default::default()
+    });
+    common::settle(&mut h);
+    assert_eq!(h.state().find_results().map(|r| r.matches.len()), Some(3));
+    h.state_mut().set_find_query(Query {
+        text: "beta".into(),
+        ..Default::default()
+    });
+    common::settle(&mut h);
+    assert_eq!(h.state().find_results().map(|r| r.matches.len()), Some(1));
+}
