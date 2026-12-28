@@ -4,6 +4,7 @@
 //! to open. The file is read by the recovery worker (no I/O on the UI thread) and written at
 //! quit. Only files on disk are recorded: an unsaved or recovered draft is never reopened from
 //! here (crash recovery offers those).
+use super::path_check::{Checked, PathCheck};
 use super::*;
 use markise_engine::last_session::{self, LastSession, ScrollPos, SessionDoc, SessionView};
 
@@ -18,7 +19,7 @@ pub(super) struct SessionRestore {
     /// The last session as read (its paths not checked yet), waiting for the settings.
     waiting: Option<LastSession>,
     /// Its paths being checked on a thread of their own (issue #299).
-    checking: Option<SessionCheck>,
+    checking: Option<PathCheck<(LastSession, Vec<PathBuf>)>>,
     /// The document being reopened: its place is applied once it is installed whole.
     doc: Option<SessionDoc>,
     /// The reopened document's revision, caret and top block when its first part was shown
@@ -37,34 +38,6 @@ impl SessionRestore {
             doc: None,
             seen: None,
         }
-    }
-}
-
-/// How long resolving the last session's paths may take before the restore is given up (an
-/// unavailable network mount can block a path lookup for much longer).
-const SESSION_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// The last session's paths being resolved off the UI thread and the recovery worker.
-pub(super) struct SessionCheck {
-    rx: std::sync::mpsc::Receiver<(LastSession, Vec<PathBuf>)>,
-    deadline: Instant,
-}
-
-impl SessionCheck {
-    /// Starts resolving `s` against the state folder `state_dir` ([`LastSession::checked`]);
-    /// `wake` is called when the answer is there.
-    fn start(s: LastSession, state_dir: PathBuf, wake: Wake) -> Option<Self> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("markise-session-check".into())
-            .spawn(move || {
-                let _ = tx.send(s.checked(&state_dir));
-                wake();
-            });
-        spawned.ok().map(|_| SessionCheck {
-            rx,
-            deadline: Instant::now() + SESSION_CHECK_TIMEOUT,
-        })
     }
 }
 
@@ -182,7 +155,8 @@ impl MarkiseApp {
     /// never on the recovery worker (issue #299).
     fn session_check_start(&mut self, s: LastSession) {
         let Some(state) = self.state_dir() else { return };
-        self.session.checking = SessionCheck::start(s, state, self.wake_handle());
+        let check = move || s.checked(&state);
+        self.session.checking = PathCheck::start("markise-session-check", &self.hooks, self.wake_handle(), check);
     }
 
     /// The paths are resolved: the restore starts; they did not answer in time: it is given up.
@@ -190,20 +164,19 @@ impl MarkiseApp {
         let Some(c) = self.session.checking.as_ref() else {
             return;
         };
-        match c.rx.try_recv() {
-            Ok((s, missing)) => {
+        match c.poll() {
+            Checked::Done((s, missing)) => {
                 self.session.checking = None;
                 if self.session_may_start() {
                     self.session_start(s, &missing);
                 }
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < c.deadline => {
-                let left = c.deadline.saturating_duration_since(Instant::now());
+            Checked::Waiting(left) => {
                 if let Some(ctx) = &self.ctx {
                     ctx.request_repaint_after(left);
                 }
             }
-            Err(_) => {
+            Checked::GaveUp => {
                 self.session.checking = None;
                 self.banner = Some(Banner::Info(
                     "The last session was not reopened: its files did not answer in time.".into(),

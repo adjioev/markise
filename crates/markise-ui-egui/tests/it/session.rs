@@ -355,6 +355,102 @@ fn the_source_top_line_comes_back_with_mixed_line_lengths() {
     assert!((top.floor() - before.floor()).abs() < 1.0, "top line {top} vs {before}");
 }
 
+/// Codex review of the beta.3 stack: turning only restoring off writes only that key, not this
+/// instance's stale copy of the other Files settings another instance changed since.
+#[test]
+fn changing_only_restore_keeps_another_instance_s_files_settings() {
+    use markise_ui_egui::prefs::Change;
+    let (cfg, _folder, file) = notes("only-restore");
+    let mut b = harness(vec![file], &cfg);
+    wait_until(&mut b, "open", started);
+    {
+        let mut a = harness(vec![], &cfg);
+        wait_until(&mut a, "start", started);
+        let autosave_on = markise_engine::settings::FileSettings {
+            autosave: true,
+            ..a.state().theme_manager().file_settings()
+        };
+        let ctx = a.ctx.clone();
+        a.state_mut().apply_preference(&ctx, Change::Files(autosave_on));
+        a.run_steps(2);
+        quit(a);
+    }
+    b.state_mut().set_restore_session(false);
+    b.run_steps(2);
+    quit(b);
+    let saved = markise_engine::settings::Settings::load(&markise_engine::settings::settings_path(&cfg));
+    assert!(!saved.files.restore_session, "B's change is saved");
+    assert!(saved.files.autosave, "A's newer setting stays");
+}
+
+/// A path checker that waits until it is released, as one on an unavailable network mount
+/// would (bounded by the hang guard).
+fn stalled_paths(
+    timeout: Option<std::time::Duration>,
+) -> (Arc<(Mutex<bool>, Condvar)>, markise_engine::jobs::JobHooks) {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let held = gate.clone();
+    let hooks = markise_engine::jobs::JobHooks {
+        before_path_check: Some(Box::new(move || {
+            let (m, cv) = &*held;
+            let open = m.lock().unwrap();
+            let _ = cv.wait_timeout_while(open, common::HANG_GUARD, |open| !*open).unwrap();
+        })),
+        path_check_timeout: timeout,
+        ..Default::default()
+    };
+    (gate, hooks)
+}
+
+fn open_gate(gate: &(Mutex<bool>, Condvar)) {
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+}
+
+/// Codex review of the beta.3 stack: the last session's and the recent files' paths are looked
+/// at off the recovery worker; when that does not answer in time the start goes on without
+/// them, with a notice, and nothing waits for it.
+#[test]
+fn a_stalled_path_check_gives_up_the_restore_with_a_notice() {
+    let (cfg, _folder, file) = notes("stalled");
+    let mut h = harness(vec![file.clone()], &cfg);
+    wait_until(&mut h, "open", started);
+    quit(h);
+    let (gate, hooks) = stalled_paths(Some(std::time::Duration::ZERO));
+    let mut h = harness_with(vec![], &cfg, |o| o.hooks = Arc::new(hooks));
+    wait_until(&mut h, "start", started);
+    assert!(h.state().model().is_none(), "not restored");
+    let notice = h.state().banner_text().unwrap_or_default();
+    assert!(notice.contains("did not answer in time"), "{notice:?}");
+    assert!(h.state().recent_files().is_empty(), "recents unchecked");
+    open_gate(&gate);
+}
+
+/// Codex review of the beta.3 stack: a slow path check holds up neither the start nor crash
+/// recovery; once it answers, the session comes back and the recent files are listed.
+#[test]
+fn a_slow_path_check_restores_once_it_answers() {
+    let (cfg, _folder, file) = notes("slow");
+    let mut h = harness(vec![file.clone()], &cfg);
+    wait_until(&mut h, "open", started);
+    quit(h);
+    let (gate, hooks) = stalled_paths(None);
+    let mut h = harness_with(vec![], &cfg, |o| o.hooks = Arc::new(hooks));
+    wait_until(&mut h, "recovery ready", |a| {
+        a.theme_manager().settings_loaded() && a.session_restoring()
+    });
+    h.run_steps(3);
+    assert!(h.state().model().is_none(), "waiting for the check");
+    open_gate(&gate);
+    wait_until(&mut h, "restored", |a| started(a) && a.model().is_some());
+    assert_eq!(h.state().document_path(), Some(file.as_path()));
+    assert!(
+        h.state().recent_files().contains(&file),
+        "{:?}",
+        h.state().recent_files()
+    );
+}
+
 /// Codex review of #290: the record is shared by every instance; one quitting after another
 /// turned the setting off does not write it back from its stale copy of the setting.
 #[test]

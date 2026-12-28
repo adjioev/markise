@@ -54,3 +54,15 @@ fn front_matter_that_comes_or_goes_by_an_edit_elsewhere_is_seen() {
     d.edit(0..0, "\u{feff}");
     assert_eq!(d.language(), Some("ru"));
 }
+
+/// Issue #301 (Codex review of the beta.3 stack): a `lang` too long to be a language tag is no
+/// language, before the UI copies and hashes it on every frame.
+#[test]
+fn a_lang_too_long_for_a_tag_is_no_language() {
+    let long = "x".repeat(markise_md::MAX_LANGUAGE_BYTES + 1);
+    let d = parse(&format!("---\nlang: {long}\n---\n\nText\n"));
+    assert_eq!(d.language(), None);
+    let fits = "x".repeat(markise_md::MAX_LANGUAGE_BYTES);
+    let d = parse(&format!("---\nlang: {fits}\n---\n\nText\n"));
+    assert_eq!(d.language(), Some(fits.as_str()));
+}

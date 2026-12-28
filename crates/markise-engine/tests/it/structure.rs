@@ -347,6 +347,8 @@ fn typing_a_fence_and_enter_stays_inside_its_containers() {
         ("- ‸\n", "- ```\n  ‸\n  ```\n", "- ```\n  x‸\n  ```\n", 2),
         ("> ‸\n", "> ```\n> ‸\n> ```\n", "> ```\n> x‸\n> ```\n", 1),
         ("> - ‸\n", "> - ```\n>   ‸\n>   ```\n", "> - ```\n>   x‸\n>   ```\n", 3),
+        // a compact quote marker: the item's content is one column further (Codex review)
+        (">- ‸\n", ">- ```\n>   ‸\n>   ```\n", ">- ```\n>   x‸\n>   ```\n", 3),
     ];
     for (src, entered, typed, depth) in cases {
         script(
@@ -365,4 +367,20 @@ fn typing_a_fence_and_enter_stays_inside_its_containers() {
         assert!(matches!(leaf.kind, LeafKind::CodeBlock { .. }), "{src:?}: {leaf:?}");
         assert_eq!(leaf.containers.len(), depth, "{src:?}: {leaf:?}");
     }
+}
+
+/// Codex review of the beta.3 stack: lines written after a compact quote marker (`>- `) keep
+/// the item's content column, whichever rule writes the continuation prefix.
+#[test]
+fn continuation_prefixes_after_a_compact_quote_marker_stay_in_the_item() {
+    script(">- a‸\n", &[("edit.newline", ">- a\n>- ‸\n")]);
+    script(">- a‸\n", &[("block.codeFence", ">- ```\n>   a‸\n>   ```\n")]);
+    let code = ">- ```\n>   x‸\n>   ```\n";
+    script(
+        code,
+        &[
+            ("edit.newline", ">- ```\n>   x\n>   ‸\n>   ```\n"),
+            ("type:y", ">- ```\n>   x\n>   y‸\n>   ```\n"),
+        ],
+    );
 }

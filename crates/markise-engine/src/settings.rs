@@ -937,11 +937,7 @@ pub struct SettingsPatch {
     pub source: Option<SourceSettings>,
     pub markdown: Option<MarkdownSettings>,
     pub images: Option<ImageSettings>,
-    /// The `files` object except `restoreSession`, which has its own field below.
     pub files: Option<FileSettings>,
-    /// `files.restoreSession` on its own: an instance changing another `files` key must not
-    /// write back its stale copy of it (issue #299).
-    pub restore_session: Option<bool>,
     pub focus: Option<FocusSettings>,
     pub overrides: OverridesPatch,
     pub side_by_side_split: Option<f32>,
@@ -950,6 +946,12 @@ pub struct SettingsPatch {
     pub update_auto: Option<bool>,
     pub update_last_check: Option<u64>,
     pub update_dismissed: Option<String>,
+    /// The settings as the writing instance last read or wrote them. With it, a settings object
+    /// (`editing`, `source`, `markdown`, `images`, `files`, `focus`) is written key by key: only
+    /// the keys this instance changed since then, so another instance's newer values of the
+    /// other keys stay (issue #299, Codex review of the beta.3 stack). Without it, an object
+    /// replaces the file's whole.
+    pub base: Option<Box<Settings>>,
 }
 
 /// Valid whole-window zoom factors (issue #43: 50–300 %).
@@ -980,12 +982,35 @@ fn round_split(v: f32) -> Value {
     Value::from(((v as f64) * 1000.0).round() / 1000.0)
 }
 
-/// Key of [`SettingsPatch::restore_session`] in a pending patch file.
-const RESTORE_SESSION_PATCH_KEY: &str = "files.restoreSession";
-
 impl SettingsPatch {
     pub fn is_empty(&self) -> bool {
         *self == SettingsPatch::default()
+    }
+
+    /// Settings object `new` written onto the file's `disk`: with a [`SettingsPatch::base`],
+    /// only the keys of `new` that differ from the base's object; else `new` whole.
+    fn keys<T>(
+        &self,
+        disk: T,
+        base_of: impl Fn(&Settings) -> T,
+        new: T,
+        to: impl Fn(T) -> Value,
+        from: impl Fn(&Value) -> Option<T>,
+    ) -> T
+    where
+        T: Clone,
+    {
+        let Some(base) = &self.base else { return new };
+        let (b, n, mut d) = (to(base_of(base)), to(new.clone()), to(disk));
+        let (Some(b), Some(n), Some(d_map)) = (b.as_object(), n.as_object(), d.as_object_mut()) else {
+            return new;
+        };
+        for (k, v) in n {
+            if b.get(k) != Some(v) {
+                d_map.insert(k.clone(), v.clone());
+            }
+        }
+        from(&d).unwrap_or(new)
     }
 
     pub fn apply(&self, s: &mut Settings) {
@@ -1017,28 +1042,35 @@ impl SettingsPatch {
             s.toolbar_position = v;
         }
         if let Some(v) = self.editing {
-            s.editing = v;
+            s.editing = self.keys(s.editing, |b| b.editing, v, |x| x.to_json(), EditingSettings::from_json);
         }
         if let Some(v) = self.source {
-            s.source = v;
+            s.source = self.keys(s.source, |b| b.source, v, |x| x.to_json(), SourceSettings::from_json);
         }
         if let Some(v) = self.markdown {
-            s.markdown = v;
+            s.markdown = self.keys(
+                s.markdown,
+                |b| b.markdown,
+                v,
+                |x| x.to_json(),
+                MarkdownSettings::from_json,
+            );
         }
         if let Some(v) = self.files {
-            s.files = FileSettings {
-                restore_session: s.files.restore_session,
-                ..v
-            };
-        }
-        if let Some(v) = self.restore_session {
-            s.files.restore_session = v;
+            s.files = self.keys(s.files, |b| b.files, v, |x| x.to_json(), FileSettings::from_json);
         }
         if let Some(v) = self.focus {
-            s.focus = v;
+            s.focus = self.keys(s.focus, |b| b.focus, v, |x| x.to_json(), FocusSettings::from_json);
         }
         if let Some(v) = &self.images {
-            s.images = v.clone();
+            let disk = s.images.clone();
+            s.images = self.keys(
+                disk,
+                |b| b.images.clone(),
+                v.clone(),
+                |x| x.to_json(),
+                ImageSettings::from_json,
+            );
         }
         self.overrides.apply(&mut s.overrides);
         if let Some(v) = self.side_by_side_split {
@@ -1121,9 +1153,6 @@ impl SettingsPatch {
         if saved.files.is_some() {
             self.files = None;
         }
-        if saved.restore_session.is_some() {
-            self.restore_session = None;
-        }
         if saved.focus.is_some() {
             self.focus = None;
         }
@@ -1195,8 +1224,9 @@ impl SettingsPatch {
         if later.files.is_some() {
             self.files = later.files;
         }
-        if later.restore_session.is_some() {
-            self.restore_session = later.restore_session;
+        if self.base.is_none() {
+            // the earlier patch's base: what was read before either change
+            self.base = later.base;
         }
         if later.focus.is_some() {
             self.focus = later.focus;
@@ -1285,9 +1315,6 @@ impl SettingsPatch {
         if let Some(v) = self.files {
             m.insert("files".into(), v.to_json());
         }
-        if let Some(v) = self.restore_session {
-            m.insert(RESTORE_SESSION_PATCH_KEY.into(), Value::from(v));
-        }
         if let Some(v) = self.focus {
             m.insert("focus".into(), v.to_json());
         }
@@ -1319,6 +1346,11 @@ impl SettingsPatch {
         }
         if !o.is_empty() {
             m.insert("overrides".into(), Value::Object(o));
+        }
+        if let Some(b) = &self.base
+            && let Ok(v) = serde_json::from_str::<Value>(&b.to_json())
+        {
+            m.insert("base".into(), v);
         }
         Value::Object(m).to_string()
     }
@@ -1352,8 +1384,11 @@ impl SettingsPatch {
             markdown: m.get("markdown").and_then(MarkdownSettings::from_json),
             images: m.get("images").and_then(ImageSettings::from_json),
             files: m.get("files").and_then(FileSettings::from_json),
-            restore_session: m.get(RESTORE_SESSION_PATCH_KEY).and_then(Value::as_bool),
             focus: m.get("focus").and_then(FocusSettings::from_json),
+            base: m
+                .get("base")
+                .and_then(|v| Settings::from_json(&v.to_string()))
+                .map(Box::new),
             ..Default::default()
         };
         if let Some(Value::Object(o)) = m.get("overrides") {
@@ -1842,22 +1877,48 @@ mod tests {
         assert_eq!(Settings::from_json(&changed.to_json()).unwrap().focus, on);
     }
 
-    /// Issue #299: a `files` patch of an instance with a stale copy of `restoreSession` (it
-    /// changed another key) leaves the saved `restoreSession` as it is.
+    /// Codex review of the beta.3 stack (#299): an instance writes only the keys it changed of a
+    /// settings object, in both directions, never its stale copies of the others.
     #[test]
-    fn a_files_patch_keeps_the_saved_restore_session() {
-        let mut saved = Settings::from_json(r#"{"version":2,"files":{"restoreSession":false}}"#).unwrap();
-        let stale = FileSettings {
-            autosave: true,
-            ..FileSettings::default()
+    fn settings_objects_are_written_key_by_key() {
+        // another instance turned restoring off and autosave on since this one read the file
+        let disk = r#"{"version":2,"files":{"restoreSession":false,"enableAutoSave":true}}"#;
+        let base = Settings::default();
+        let write = |files: FileSettings| {
+            let mut saved = Settings::from_json(disk).unwrap();
+            let patch = SettingsPatch {
+                files: Some(files),
+                base: Some(Box::new(base.clone())),
+                ..Default::default()
+            };
+            SettingsPatch::from_json(&patch.to_json()).unwrap().apply(&mut saved);
+            saved.files
         };
+        // this one changes only the recent-files key: its stale copies of the others stay out
+        let f = write(FileSettings {
+            record_recent: false,
+            ..base.files
+        });
+        assert!(!f.record_recent && !f.restore_session && f.autosave, "{f:?}");
+        // and the other way round: only restoring, back on
+        let mut disk_off = Settings::from_json(disk).unwrap();
+        disk_off.files.record_recent = false;
         let patch = SettingsPatch {
-            files: Some(stale),
+            files: Some(FileSettings {
+                restore_session: true,
+                ..base.files
+            }),
+            base: Some(Box::new(Settings {
+                files: FileSettings {
+                    restore_session: false,
+                    ..base.files
+                },
+                ..base.clone()
+            })),
             ..Default::default()
         };
-        SettingsPatch::from_json(&patch.to_json()).unwrap().apply(&mut saved);
-        assert!(saved.files.autosave, "the changed key is written");
-        assert!(!saved.files.restore_session, "the other instance's choice stays");
+        patch.apply(&mut disk_off);
+        assert!(disk_off.files.restore_session && disk_off.files.autosave && !disk_off.files.record_recent);
     }
 
     /// Issue #290: session restore defaults to on, round-trips off, and is kept when absent.
@@ -1866,7 +1927,10 @@ mod tests {
         let s = Settings::from_json(r#"{"version":2,"files":{"enableAutoSave":true}}"#).unwrap();
         assert!(s.files.restore_session && FileSettings::default().restore_session);
         let patch = SettingsPatch {
-            restore_session: Some(false),
+            files: Some(FileSettings {
+                restore_session: false,
+                ..s.files
+            }),
             ..Default::default()
         };
         let patch = SettingsPatch::from_json(&patch.to_json()).unwrap();

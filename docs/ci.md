@@ -32,6 +32,11 @@ workspace tests). Its screenshots, a few hundred KB, are uploaded on every run a
 `text-gate-<os>` (kept 7 days), so the macOS and Windows evidence of a `full-ci` run can be
 looked at without those machines.
 
+Every test job also runs markise-spell's **platform smoke tests** once more with their output
+shown (step `Spell platform smoke (shown)`): each skip (no dictionary for a language) becomes a
+warning annotation and a line of the job summary, so a skip is not mistaken for a pass. A skip of
+a dictionary every runner has (English) fails the test on CI.
+
 Every run (PR pushes included) also runs the **wasm smoke** of the parley path (ADR 0005 T6,
 job `wasm smoke (Linux, headless Chrome)`, part of `CI result`): `apps/markise-wasm-smoke`
 is built for `wasm32-unknown-unknown` and its `tests/browser.rs` run in the runner image's

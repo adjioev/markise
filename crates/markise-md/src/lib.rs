@@ -60,6 +60,9 @@ pub use tops::Top;
 
 use tops::TopBlocks;
 
+/// Longest front matter `lang` read as a language (bytes): BCP 47 tags in use are far shorter.
+pub const MAX_LANGUAGE_BYTES: usize = 64;
+
 /// A parsed Markdown document: the text plus its block tree.
 ///
 /// The top-level blocks are stored with relative offsets (ADR 0006 §7.6 G1; see [`Top`]):
@@ -502,9 +505,14 @@ impl Document {
     }
 
     /// The `lang` of the front matter. Reading it costs the front matter once: an edit that does
-    /// not reach the first block keeps the answer.
+    /// not reach the first block keeps the answer. A value longer than [`MAX_LANGUAGE_BYTES`] is
+    /// no language tag and is left out here, before anyone copies or hashes it (issue #301).
     pub fn language(&self) -> Option<&str> {
-        let read = || frontmatter::get(&frontmatter::front_matter(self), "lang").map(str::to_string);
+        let read = || {
+            frontmatter::get(&frontmatter::front_matter(self), "lang")
+                .filter(|v| v.len() <= MAX_LANGUAGE_BYTES)
+                .map(str::to_string)
+        };
         self.language.get_or_init(read).as_deref()
     }
 

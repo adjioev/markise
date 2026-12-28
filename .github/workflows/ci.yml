@@ -154,6 +154,16 @@ jobs:
         run: cargo test --workspace --locked --no-run
       - name: Test (warm)
         run: cargo test --workspace --locked
+      # markise-spell's platform smoke tests once more, with their output: a skip prints a
+      # "markise-spell smoke SKIPPED" line, which a passing test's captured output would hide.
+      # Each skip becomes a warning annotation and a line of the job summary (issue #301).
+      - name: Spell platform smoke (shown)
+        run: |
+          cargo test --locked -p markise-spell smoke -- --nocapture 2>&1 | tee spell-smoke.log
+          grep "markise-spell smoke SKIPPED" spell-smoke.log | while read -r line; do
+            echo "::warning::$line"
+            echo "- $line" >> "$GITHUB_STEP_SUMMARY"
+          done || true
       # ADR 0005 T5 platform gate for the parley text path: colour emoji and CJK fallback with
       # the platform's own fonts (macOS: Apple Color Emoji + Hiragino; Windows: Segoe UI Emoji +
       # Microsoft YaHei; Linux: Noto Color Emoji + Noto Sans CJK, installed here only, after the
