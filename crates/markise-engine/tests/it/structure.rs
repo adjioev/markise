@@ -338,3 +338,31 @@ fn typing_into_a_new_empty_block_stays_inside_its_containers() {
         assert_eq!(leaf.containers.len(), depth, "{src:?}: {leaf:?}");
     }
 }
+
+/// Issue #310: ``` + Enter in a container writes the empty code line with the whole container
+/// prefix, so text typed there stays in the code block and its list item or quote.
+#[test]
+fn typing_a_fence_and_enter_stays_inside_its_containers() {
+    let cases = [
+        ("- ‸\n", "- ```\n  ‸\n  ```\n", "- ```\n  x‸\n  ```\n", 2),
+        ("> ‸\n", "> ```\n> ‸\n> ```\n", "> ```\n> x‸\n> ```\n", 1),
+        ("> - ‸\n", "> - ```\n>   ‸\n>   ```\n", "> - ```\n>   x‸\n>   ```\n", 3),
+    ];
+    for (src, entered, typed, depth) in cases {
+        script(
+            src,
+            &[
+                ("type:```", &src.replace('‸', "```‸")),
+                ("edit.newline", entered),
+                ("type:x", typed),
+            ],
+        );
+        let mut t = T::at(src);
+        t.typ("```");
+        t.run("edit.newline");
+        t.typ("x");
+        let leaf = t.ed.session.doc().leaf(t.caret().offset).expect("a block");
+        assert!(matches!(leaf.kind, LeafKind::CodeBlock { .. }), "{src:?}: {leaf:?}");
+        assert_eq!(leaf.containers.len(), depth, "{src:?}: {leaf:?}");
+    }
+}
