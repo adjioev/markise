@@ -565,6 +565,10 @@ pub struct MarkiseApp {
     /// A command the document view handed over this frame (its shortcut or context menu item
     /// opens a dialog first), run like its menu item after the view.
     pending_command: Option<&'static str>,
+    /// Undo, Redo or Select All for the focused text field, given to it before the Find bar
+    /// reads its input: the same frame from a menu or shortcut, the next one when chosen later
+    /// in the frame, e.g. in the command palette (issue #295).
+    field_keys: Vec<egui::Event>,
     /// The Preferences window (issue #50).
     prefs: crate::prefs::PrefsState,
     /// Colours of the Preferences theme cards (refreshed while the window is open).
@@ -727,6 +731,7 @@ impl MarkiseApp {
             whole_images: Default::default(),
             full_view_request: None,
             pending_command: None,
+            field_keys: Vec::new(),
             prefs: Default::default(),
             swatches: Vec::new(),
             installed: None,
@@ -2687,6 +2692,7 @@ impl MarkiseApp {
         self.find_update(ctx);
         self.drag_holds_the_keyboard(ctx);
         self.menus_ui(ui);
+        self.give_field_keys(ctx);
         self.find_ui(ui);
         if self.chrome_shown() {
             self.status_bar(ui);

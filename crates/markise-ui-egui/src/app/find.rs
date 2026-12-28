@@ -50,6 +50,10 @@ impl MarkiseApp {
         self.find.query = query;
         self.find_invalidate();
     }
+    /// The text in the Find field (tests).
+    pub fn find_query_text(&self) -> &str {
+        &self.find.query.text
+    }
     /// The find bar is open.
     pub fn find_open(&self) -> bool {
         self.find.open
