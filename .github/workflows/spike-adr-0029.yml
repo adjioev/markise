@@ -1,0 +1,46 @@
+# ADR 0029 spike S0, CI part (spikes/adr-0029/ci-smoke): on Windows (WebView2 child of a winit
+# window) and on Linux under a virtual display (WebKitGTK in a helper process), open a web view,
+# make one bridge round trip with a stub host and exit. Throwaway, like the spike.
+# Manual (workflow_dispatch). The push trigger is for the spike's own branch only, because a
+# workflow can be dispatched only once it is on main; drop it when the spike is done.
+name: Spike ADR 0029
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [docs/adr-plugins]
+    paths:
+      - "spikes/adr-0029/ci-smoke/**"
+      - ".github/workflows/spike-adr-0029.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: web view round trip (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/adr-0029/ci-smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: spike-adr-0029
+      - name: WebKitGTK and a virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev xvfb
+      - run: cargo build --release --locked
+      - name: Round trip (Windows)
+        if: runner.os == 'Windows'
+        run: timeout 90 ./target/release/spike-adr-0029-ci-smoke.exe
+      - name: Round trip (Linux, virtual display)
+        if: runner.os == 'Linux'
+        run: timeout 90 xvfb-run -a ./target/release/spike-adr-0029-ci-smoke
