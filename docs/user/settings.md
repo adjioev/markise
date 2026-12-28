@@ -107,5 +107,6 @@ colour instead of in colour ([Editing](editing.md#languages-scripts-and-input)),
 
 You can edit it by hand while Markise is closed; changes made while it runs are read at the
 next start. Keys Markise does not know are kept. If the file cannot be read, Markise starts with
-the defaults and does not overwrite the file until you change a setting. Several running
-instances do not overwrite each other's changes.
+the defaults and does not overwrite the file until you change a setting. With two Markise
+windows open, one can overwrite preferences changed in the other, so change preferences with one
+window open.

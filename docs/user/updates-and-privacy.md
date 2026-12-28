@@ -40,7 +40,7 @@ date, a newer version, or the error (for example offline or rate-limited).
 A check is an HTTPS `GET` request to GitHub's public API for this repository's releases:
 
 - A **stable** build requests `https://api.github.com/repos/adjioev/markise/releases/latest`.
-- A **beta** build, such as 0.1.0-beta.1, requests
+- A **beta** build, such as 0.1.0-beta.3, requests
   `https://api.github.com/repos/adjioev/markise/releases?per_page=20` **and** the address
   above, so it finds both newer betas and newer stable releases.
 
