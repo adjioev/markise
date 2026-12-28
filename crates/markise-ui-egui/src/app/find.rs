@@ -64,6 +64,12 @@ impl MarkiseApp {
     pub fn find_active(&self) -> Option<usize> {
         self.find.active
     }
+    /// The find bar has nothing outstanding: closed, empty, or its search of the current text
+    /// answered (tests wait for this instead of a number of frames, issue #285).
+    pub(super) fn find_settled(&self) -> bool {
+        let f = &self.find;
+        !f.open || f.query.text.is_empty() || (f.submitted && f.operation.is_none() && self.find_results().is_some())
+    }
     fn find_current(&self, key: Key) -> bool {
         self.doc
             .as_ref()

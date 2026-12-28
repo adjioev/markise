@@ -634,21 +634,26 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let p = dir.join("sub").join("n.md");
         std::fs::write(&p, "one").unwrap();
-        let hooks = Arc::new(crate::jobs::JobHooks {
-            before_watch: Some(Box::new(|| std::thread::sleep(Duration::from_millis(400)))),
-            ..Default::default()
-        });
+        // the worker is held inside its registration while the requests are made: they must
+        // return without it (issue #285: a condition, not a 50 ms wall-clock limit)
+        let (gate, hooks) = Gate::new();
         let mut w = FileWatcher::with_hooks(Arc::new(|| {}), hooks).unwrap();
-        let t = Instant::now();
+        gate.hold();
         w.watch_folder(&dir);
-        w.watch_file(&p, None);
-        w.watch_file(&dir.join("sub").join("other.md"), None);
-        w.watch_file(&p, None);
-        assert!(
-            t.elapsed() < Duration::from_millis(50),
-            "watch requests blocked: {:?}",
-            t.elapsed()
-        );
+        gate.wait_entered();
+        let (done, returned) = channel();
+        let (file, other) = (p.clone(), dir.join("sub").join("other.md"));
+        let caller = std::thread::spawn(move || {
+            w.watch_file(&file, None);
+            w.watch_file(&other, None);
+            w.watch_file(&file, None);
+            let _ = done.send(());
+            w
+        });
+        let in_time = returned.recv_timeout(HANG_GUARD).is_ok();
+        gate.release();
+        let w = caller.join().unwrap();
+        assert!(in_time, "watch requests blocked on the busy worker");
         // still effective: a change of the open file inside the mounted folder is reported
         w.sync().unwrap();
         std::thread::sleep(Duration::from_millis(300));
