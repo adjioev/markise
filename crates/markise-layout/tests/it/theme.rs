@@ -682,3 +682,32 @@ fn a_tag_paints_one_pill_in_the_tag_colour() {
         assert_eq!(pills, 1, "{src}");
     }
 }
+
+/// The rect of the one tag pill of a one-paragraph `src`.
+fn tag_pill(src: &str) -> epaint::Rect {
+    let t = Theme::light();
+    let mut f = testing::parley();
+    let mut v = testing::Shown::new(Arc::new(markise_md::parse(src))).view(t.clone(), 600.0, 1.0);
+    let _ = v.frame(2000.0, 0.0, &mut f, &NoImages);
+    let l = v.layout(0, &mut f, &NoImages);
+    let pill = color(t.tag_colors().1);
+    let found = l.prims.iter().find_map(|p| match p {
+        Prim::Rect { rect, fill, .. } if *fill == pill => Some(*rect),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no tag pill in {src:?}"))
+}
+
+/// Issue #286: a tag pill in a superscript is raised with its glyphs and as small as they are;
+/// in a subscript it is lowered.
+#[test]
+fn a_tag_pill_follows_the_sub_or_superscript_shift_and_size() {
+    let plain = tag_pill("Raised #idea here.\n");
+    let sup = tag_pill("Raised ^(#idea)^ here.\n");
+    let sub = tag_pill("Lowered ~(#idea)~ here.\n");
+    assert!(sup.height() < plain.height() - 1.0, "smaller: {sup:?} vs {plain:?}");
+    assert!(sub.height() < plain.height() - 1.0, "smaller: {sub:?} vs {plain:?}");
+    // superscript raises by a third of the parent size (16 px text: about 5 px)
+    assert!(sup.center().y < plain.center().y - 3.0, "raised: {sup:?} vs {plain:?}");
+    assert!(sub.center().y > plain.center().y + 1.0, "lowered: {sub:?} vs {plain:?}");
+}

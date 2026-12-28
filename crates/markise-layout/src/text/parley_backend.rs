@@ -980,19 +980,56 @@ impl ParleyBlock {
         out
     }
 
-    /// A span of one cluster: its row's baseline and font extents.
+    /// A span of one cluster: its row's baseline and font extents, shifted and scaled for a
+    /// run raised or lowered and set smaller than its line (sub/superscript, issue #286).
     fn span_start(&self, c: &Cluster) -> InkSpan {
         let s = self.layout.scale();
         let l = &self.lines[c.line];
-        let (ascent, descent) = (l.ascent / s, l.descent / s);
+        let (shift, ratio) = self.run_shift_and_ratio(c);
+        let (ascent, descent) = (l.ascent / s * ratio, l.descent / s * ratio);
         InkSpan {
             x0: c.x,
             x1: c.x + c.advance,
-            baseline: self.rows[c.line].baseline / s,
+            baseline: self.rows[c.line].baseline / s - shift,
             ascent,
             descent: descent * 0.8,
             stroke: ((ascent + descent) * 0.06).clamp(1.0, 2.5),
         }
+    }
+
+    /// The baseline shift (points, up) of the cluster's style and its font size per the
+    /// largest font size on its line; `(0, 1)` for runs that are not shifted.
+    fn run_shift_and_ratio(&self, c: &Cluster) -> (f32, f32) {
+        let Some(style) = self.input_style_at(c.byte) else {
+            return (0.0, 1.0);
+        };
+        if style.baseline_shift == 0.0 {
+            return (0.0, 1.0);
+        }
+        let line_size = self.line_font_size(c.line).max(style.size);
+        let ratio = if line_size > 0.0 { style.size / line_size } else { 1.0 };
+        (style.baseline_shift, ratio)
+    }
+
+    /// The style of the input run holding `byte`.
+    fn input_style_at(&self, byte: usize) -> Option<&TextStyle> {
+        let runs = &self.input_runs;
+        let i = runs.partition_point(|r| r.range.end <= byte);
+        runs.get(i).filter(|r| r.range.contains(&byte)).map(|r| &r.style)
+    }
+
+    /// The largest font size of the unshifted input runs on line `line` (its line metrics
+    /// come from them).
+    fn line_font_size(&self, line: usize) -> f32 {
+        let (start, end) = self.lines[line].text_range;
+        let runs = &self.input_runs;
+        let first = runs.partition_point(|r| r.range.end <= start);
+        runs[first..]
+            .iter()
+            .take_while(|r| r.range.start < end.max(start + 1))
+            .filter(|r| r.style.baseline_shift == 0.0)
+            .map(|r| r.style.size)
+            .fold(0.0, f32::max)
     }
 
     /// Clusters of the lines in `lines` (see [`TextBlock::clusters`]).
