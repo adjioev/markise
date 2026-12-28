@@ -6,11 +6,17 @@ The beta covers everyday writing, but some things are not there yet:
 
 - **Signing:** the macOS and Windows builds are not code-signed; macOS builds are not notarized
   ([Getting started](getting-started.md#install)).
-- **Documents and files:** one document per window, no tabs; no full-text search across a folder (search by tag works); links are
-  not updated when a file is renamed.
+- **Documents and files:** one document per window, no tabs; no full-text search across a folder
+  (search by tag works); links are not updated when a file is renamed.
+- **Two windows:** with two Markise windows open, one can overwrite preferences changed in the
+  other.
+- **Network drives:** an unavailable network drive in the recent files can delay crash recovery
+  at start.
 - **Editing:** paste inserts plain text (rich text is not converted to Markdown); in Source Code
   Mode the text being composed with an input method (IME) is not shown inline until it is
-  committed; the arrow keys move through right-to-left text in logical order; the spell
+  committed, and real input methods were not fully checked by hand; a code fence typed in a
+  compact `>- ` item may leave the item; typing in a single line of several megabytes is slow; the
+  arrow keys move through right-to-left text in logical order; the spell
   checker has no grammar checking and checks one language per alphabet (a German word in an
   English sentence is flagged; [Editing → Spelling](editing.md#spelling)).
 - **Wikilinks:** note embeds (`![[note]]`, shown as a link) and block references (`#^id`) are
@@ -19,7 +25,8 @@ The beta covers everyday writing, but some things are not there yet:
 - **Export:** no export settings; PDF and PNG show math and diagrams as source text and use
   local images only; the Pandoc path cannot be set by hand ([Export](export.md#limitations-in-the-beta)).
 - **Screen readers:** reading on past the visible part without moving the caret stops at its
-  end; list numbers, callout titles, image descriptions and text formatting are not read
+  end; list numbers, callout titles, image descriptions and text formatting are not read;
+  screen readers on Windows and Linux have not been checked by hand
   ([Editing](editing.md#languages-scripts-and-input)).
 - **Folders:** backlinks list linked mentions only, not a note's name in plain text; tags and
   backlinks are read from saved files, not while you type

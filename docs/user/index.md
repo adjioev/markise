@@ -4,12 +4,11 @@ Markise is a Markdown editor for macOS, Windows and Linux. You write in the rend
 plain Markdown source, or in both side by side; the file on disk is always plain Markdown that
 any other tool can read.
 
-This guide describes the second public beta, **0.1.0-beta.2**, and what has been added since:
-tags and backlinks, the command palette, spell checking, folding, focus mode and session
-restore, subscript and superscript, a new text engine (theme fonts, complex scripts,
-right-to-left text, colour emoji, input methods, screen readers) and more. Those additions come
-with the next beta; the list is in the
-[notes for the next release](https://github.com/adjioev/markise/blob/main/docs/release/next.md).
+This guide describes the third public beta, **0.1.0-beta.3**. New in it: tags and backlinks, the
+command palette, spell checking, folding, focus mode and session restore, subscript and
+superscript, and a new text engine (theme fonts, complex scripts, right-to-left text, colour
+emoji, input methods, screen readers). The full list is in the
+[release notes](https://github.com/adjioev/markise/blob/main/docs/release/0.1.0-beta.3.md).
 New to Markise? Start with
 [Getting started](getting-started.md), then open **Help → Tutorial** in the app: a hands-on tour
 in a scratch document that never touches your own files.
@@ -44,7 +43,7 @@ most important limits, all described in the [FAQ](faq.md#known-limitations):
 
 - The builds are not code-signed, so the first launch needs an extra step
   ([Getting started](getting-started.md)).
-- One document per window, no tabs, and no search across a whole folder yet.
+- One document per window, no tabs, and no full-text search across a whole folder yet.
 - PDF and PNG export show math and diagrams as source text; HTML export draws them.
 - Of the Mermaid diagram types, only flowcharts and sequence diagrams are drawn.
 

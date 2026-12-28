@@ -3,7 +3,7 @@
 ## Download
 
 Markise is published on the [GitHub releases page](https://github.com/adjioev/markise/releases).
-The current version is the second beta, [**0.1.0-beta.2**](https://github.com/adjioev/markise/releases/tag/v0.1.0-beta.2).
+The current version is the third beta, [**0.1.0-beta.3**](https://github.com/adjioev/markise/releases/tag/v0.1.0-beta.3).
 
 | Platform | File | Requirements |
 |---|---|---|
