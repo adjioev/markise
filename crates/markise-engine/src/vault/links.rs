@@ -300,7 +300,7 @@ impl<'a, 'n> Resolver<'a, 'n> {
 }
 
 /// The vault path a link in the note at `from` names, if it names a vault file.
-fn resolve<'a>(files: &'a VaultIndex, dest: &LinkDest, from: &str) -> Option<&'a str> {
+pub fn resolve<'a>(files: &'a VaultIndex, dest: &LinkDest, from: &str) -> Option<&'a str> {
     match dest {
         LinkDest::Wiki(t) => files.resolve_wikilink(t, Some(from)).map(|f| f.rel.as_str()),
         LinkDest::Path(p) => {

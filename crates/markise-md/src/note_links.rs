@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use crate::Document;
 use crate::block::{Block, BlockKind};
-use crate::inline::{Inline, InlineKind, parse_inlines_bounded};
+use crate::inline::{Inline, InlineKind, parse_inlines_shared_budget};
+use crate::table::CellText;
 use crate::text::Span;
 
 /// Most links kept per note: a guard against generated or hostile files.
@@ -101,6 +102,9 @@ struct Extract<'d> {
     /// The note's destinations, each stored once.
     dests: HashSet<Arc<str>>,
     dest_bytes: usize,
+    /// What reference links may still copy of their definitions in this note (one budget for
+    /// the whole traversal, issue #297).
+    budget: std::cell::Cell<usize>,
     out: Vec<NoteLink>,
 }
 
@@ -110,8 +114,15 @@ impl<'d> Extract<'d> {
             doc,
             dests: HashSet::new(),
             dest_bytes: 0,
+            budget: std::cell::Cell::new(REF_EXPANSION_BUDGET),
             out: Vec::new(),
         }
+    }
+
+    /// The inline tree of `s`, its reference links held to the note's budget.
+    fn parse(&self, s: &str) -> Vec<Inline> {
+        let doc = self.doc;
+        parse_inlines_shared_budget(s, doc.options(), &doc.ref_context().inline, &self.budget)
     }
 
     fn full(&self) -> bool {
@@ -136,13 +147,12 @@ impl<'d> Extract<'d> {
     /// editor parses them; content offsets map back to the source through the line spans,
     /// walked once in order.
     fn leaf(&mut self, b: &Block) {
-        let doc = self.doc;
-        let (text, opts) = (doc.text(), doc.options());
+        let text = self.doc.text();
         let content = b.content(text);
         if !content.contains('[') {
             return;
         }
-        let nodes = parse_inlines_bounded(&content, opts, &doc.ref_context().inline, REF_EXPANSION_BUDGET);
+        let nodes = self.parse(&content);
         let mut found = Vec::new();
         inline_links(&content, &nodes, &mut found);
         found.sort_by_key(|f| f.at);
@@ -155,8 +165,8 @@ impl<'d> Extract<'d> {
     }
 
     /// The links of a table, row by row and cell by cell (cells beyond the header's columns are
-    /// not shown, so not read). A cell's text is parsed in place: a `\|` inside a link reads
-    /// as the table's escape, as in the editor.
+    /// not shown, so not read). A cell's text is parsed as the editor parses it, its `\|` read
+    /// as `|` ([`CellText`], issue #297); offsets and literals are the source's.
     fn table(&mut self, b: &Block) {
         let doc = self.doc;
         let (text, opts) = (doc.text(), doc.options());
@@ -173,19 +183,26 @@ impl<'d> Extract<'d> {
             .map_or(0, |l| crate::table::row_cells(text, *l, rules).len());
         for line in rows {
             for cell in crate::table::row_cells(text, line, rules).into_iter().take(columns) {
-                let s = cell.slice(text);
-                if !s.contains('[') {
-                    continue;
-                }
-                let nodes = parse_inlines_bounded(s, opts, &doc.ref_context().inline, REF_EXPANSION_BUDGET);
-                let mut found = Vec::new();
-                inline_links(s, &nodes, &mut found);
-                found.sort_by_key(|f| f.at);
-                for f in found {
-                    let at = cell.start + f.at;
-                    self.push(&f, at, line.slice(text), at - line.start, &s[f.at..f.end]);
-                }
+                self.cell(cell, line, text);
             }
+        }
+    }
+
+    /// The links of one table cell `cell` of row `line`.
+    fn cell(&mut self, cell: Span, line: Span, text: &str) {
+        let raw = cell.slice(text);
+        if !raw.contains('[') {
+            return;
+        }
+        let c = CellText::of(raw);
+        let nodes = self.parse(&c.text);
+        let mut found = Vec::new();
+        inline_links(&c.text, &nodes, &mut found);
+        found.sort_by_key(|f| f.at);
+        for f in found {
+            let (at, end) = (c.source_offset(f.at), c.source_offset(f.end));
+            let offset = cell.start + at;
+            self.push(&f, offset, line.slice(text), offset - line.start, &raw[at..end]);
         }
     }
 
@@ -437,6 +454,35 @@ mod tests {
             panic!()
         };
         assert!(Arc::ptr_eq(x, y));
+    }
+
+    /// Issue #297: the reference budget is one for the whole note, not one per paragraph or
+    /// cell: many paragraphs each referencing a long definition stop copying it once the
+    /// note's budget is spent (for links and for tags).
+    #[test]
+    fn the_reference_budget_is_shared_by_the_whole_note() {
+        let mid = "y".repeat(1500);
+        let text = format!("{}[m]: {mid}.md\n", "[r][m]\n\n".repeat(4000));
+        let n = links(&text).len();
+        assert!(n > 0 && n <= REF_EXPANSION_BUDGET / (mid.len() + 3), "{n}");
+        let long = "x".repeat(64 << 10);
+        let text = format!("{}#t\n\n[a]: {long}\n", "[ #in][a]\n\n".repeat(200));
+        let tags = crate::tags::document_tags(&Document::parse(&text, ParseOptions::default()));
+        assert_eq!(tags, ["in", "t"], "references past the note's budget read as text");
+    }
+
+    /// Issue #297: a table cell's `\|` is read as `|` before reference lookup, as the editor
+    /// reads it; the link's offset and literal are the source's.
+    #[test]
+    fn table_cells_unescape_pipes_before_reference_lookup() {
+        let text = "| a |\n| - |\n| [ #inside][a\\|b] x |\n\n[a|b]: Note.md\n";
+        let got = links(text);
+        assert_eq!(got.iter().map(|l| &l.0).collect::<Vec<_>>(), [&path("Note.md")]);
+        assert_eq!(got[0].1, text.find("[ #inside]").unwrap());
+        let doc = Document::parse(text, ParseOptions::default());
+        assert_eq!(document_links(&doc)[0].literal, "[ #inside][a\\|b]");
+        let tags = crate::tags::document_tags(&doc);
+        assert!(tags.is_empty(), "the link text is not a tag: {tags:?}");
     }
 
     /// Review of #292, round 2 (P1): paragraphs with many different numbers of brackets do

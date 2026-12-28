@@ -171,6 +171,10 @@ See [Folders and vaults → Tags](https://github.com/adjioev/markise/blob/main/d
 - It works in any opened folder and follows the files on disk: saving a note or changing it in
   another program updates the list. The links are read in the background, in the same pass as
   tags.
+- Fixes from review (issue #297): a link in a table cell written with `\|` (`[x][a\|b]`) is
+  found as the editor reads it; a click on a backlink whose reference now points to another note
+  opens the note at its top instead of jumping to that link; a note with many references to one
+  long definition is indexed within one bound for the whole note.
 - Not yet: unlinked mentions (a note's name in plain text).
 
 See [Folders and vaults → Backlinks](https://github.com/adjioev/markise/blob/main/docs/user/folders-and-vaults.md#backlinks).

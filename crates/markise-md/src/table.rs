@@ -32,6 +32,44 @@ impl Default for CellRules {
     }
 }
 
+/// A cell's text as inline parsing reads it (GFM: `\\|` in a cell is a literal `|` before
+/// inline parsing), with what maps its offsets back to the cell's source.
+pub(crate) struct CellText<'a> {
+    pub(crate) text: std::borrow::Cow<'a, str>,
+    /// Offsets in `text` of the `|`s whose backslash was dropped.
+    removed: Vec<usize>,
+}
+
+impl<'a> CellText<'a> {
+    pub(crate) fn of(raw: &'a str) -> Self {
+        if !raw.contains("\\|") {
+            return CellText {
+                text: raw.into(),
+                removed: Vec::new(),
+            };
+        }
+        let mut text = String::with_capacity(raw.len());
+        let mut removed = Vec::new();
+        let mut rest = raw;
+        while let Some(i) = rest.find("\\|") {
+            text.push_str(&rest[..i]);
+            removed.push(text.len());
+            text.push('|');
+            rest = &rest[i + 2..];
+        }
+        text.push_str(rest);
+        CellText {
+            text: text.into(),
+            removed,
+        }
+    }
+
+    /// The offset in the cell's source of offset `k` of [`CellText::text`].
+    pub(crate) fn source_offset(&self, k: usize) -> usize {
+        k + self.removed.partition_point(|&r| r <= k)
+    }
+}
+
 /// Cell spans of a table block: `rows[0]` is the header, the delimiter row is skipped.
 pub fn cell_spans(text: &str, table: &Block, rules: CellRules) -> Vec<Vec<Span>> {
     let b = text.as_bytes();
