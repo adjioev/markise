@@ -65,6 +65,8 @@ release, copy this into `docs/release/<version>.md` (keep the structure of
   `lang` sets the language of its own alphabet. Dictionaries load only when their alphabet is on
   screen; an alphabet with no dictionary is not checked.
 - On Linux, Hunspell dictionaries in older encodings (KOI8-R and others) are read.
+- A front matter `lang` longer than 64 characters is not a language tag and is ignored; the
+  language is now looked up once per alphabet of a paragraph, not for every word (issue #301).
 - **Preferences → Editor → Check spelling as you type** (setting `editing.spellcheck`, on by
   default) turns it off.
 

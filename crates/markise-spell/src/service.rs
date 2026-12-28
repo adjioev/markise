@@ -43,6 +43,14 @@ const MAX_WORDS: usize = 100_000;
 const MAX_SUGGESTION_SETS: usize = 256;
 /// Longest time between wakes while a batch is being checked.
 const WAKE_EVERY: Duration = Duration::from_millis(30);
+/// Longest document language tag taken (bytes). BCP 47 tags in use are far shorter; a longer
+/// front matter `lang` is no language tag and is ignored (issue #301).
+const MAX_LANG_BYTES: usize = 64;
+
+/// `tag` as a document language: empty (none set) when it is too long to be one.
+fn document_lang(tag: &str) -> &str {
+    if tag.len() > MAX_LANG_BYTES { "" } else { tag }
+}
 
 /// A misspelled word: its byte range in the block's text and the word.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,7 +198,7 @@ impl Speller {
         }
         let job = Job {
             key,
-            lang: lang.to_string(),
+            lang: document_lang(lang).to_string(),
             text,
             prose,
         };
@@ -217,7 +225,7 @@ impl Speller {
     /// Corrections for `word` of a document in language `lang`, from the dictionary its script
     /// picks, once the spell thread has them (asked on first call).
     pub fn suggestions(&self, lang: &str, word: &str) -> Option<Vec<String>> {
-        let k = (lang.to_string(), word.to_string());
+        let k = (document_lang(lang).to_string(), word.to_string());
         {
             let mut s = self.shared();
             if let Some(v) = s.suggestions.get(&k) {
@@ -255,6 +263,9 @@ struct Worker {
     dicts: HashMap<(String, Script), Option<String>>,
     /// Per dictionary: word → correct.
     known: HashMap<String, HashMap<String, bool>>,
+    /// Dictionary lookups by document language and script so far (tests: once per script and
+    /// job, not per word).
+    resolved: usize,
 }
 
 impl Worker {
@@ -264,11 +275,13 @@ impl Worker {
             preferred: None,
             dicts: HashMap::new(),
             known: HashMap::new(),
+            resolved: 0,
         }
     }
 
     /// The dictionary for words in `script` of a document in language `tag` (empty: none set).
     fn dictionary(&mut self, tag: &str, script: Script) -> Option<String> {
+        self.resolved += 1;
         let key = (normalize(tag), script);
         if let Some(d) = self.dicts.get(&key) {
             return d.clone();
@@ -312,11 +325,19 @@ impl Worker {
         self.dictionary(tag, script)
     }
 
+    /// The misspelled words of `job`; the document language is resolved once per script of
+    /// the job, not per word (issue #301).
     fn check(&mut self, job: &Job) -> Vec<Miss> {
         let mut out = Vec::new();
+        let mut per_script: HashMap<Script, Option<String>> = HashMap::new();
         for range in words(&job.text, &job.prose) {
             let word = &job.text[range.clone()];
-            let Some(dict) = self.dictionary_of_word(&job.lang, word) else {
+            let Some(script) = word_script(word) else { continue };
+            let dict = per_script
+                .entry(script)
+                .or_insert_with(|| self.dictionary(&job.lang, script))
+                .clone();
+            let Some(dict) = dict else {
                 continue;
             };
             if !self.correct(&dict, word) {
@@ -550,6 +571,18 @@ mod tests {
             ["миир"],
             "a `lang` with no dictionary leaves its script unchecked, not the others"
         );
+    }
+
+    /// Issue #301: the document language is resolved once per script of a job, not for every
+    /// word, and a `lang` too long to be a language tag is ignored.
+    #[test]
+    fn the_language_is_resolved_once_per_script_and_job() {
+        let mut w = worker(bilingual());
+        let text = "hello world привет мир ".repeat(500);
+        assert!(misses(&mut w, "en", &text).is_empty());
+        assert_eq!(w.resolved, 2, "Latin and Cyrillic");
+        assert_eq!(document_lang(&"x".repeat(1 << 20)), "");
+        assert_eq!(document_lang("en-US"), "en-US");
     }
 
     #[test]

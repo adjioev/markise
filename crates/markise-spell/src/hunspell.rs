@@ -309,7 +309,11 @@ mod tests {
     fn system_english_dictionary_smoke() {
         let mut h = Hunspell::system();
         let Some(lang) = h.resolve("en-US") else {
-            eprintln!("skipped: no English Hunspell dictionary on this system");
+            crate::smoke::skipped(
+                "system_english_dictionary_smoke",
+                "no English Hunspell dictionary",
+                true,
+            );
             return;
         };
         assert!(h.check(&lang, "spelling"));
