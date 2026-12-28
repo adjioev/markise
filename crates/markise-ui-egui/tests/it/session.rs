@@ -318,6 +318,43 @@ fn the_source_top_line_comes_back_with_wrapped_lines() {
     assert!((top.floor() - before.floor()).abs() < 1.0, "top line {top} vs {before}");
 }
 
+/// Issue #299: the source top line comes back where it was when short lines and heavily wrapped
+/// ones are mixed (the line's y is resolved from its laid-out item, not an estimate).
+#[test]
+fn the_source_top_line_comes_back_with_mixed_line_lengths() {
+    let root = tmpdir("mixed");
+    let cfg = root.join("config");
+    let file = root.join("mixed.md");
+    let words = "word ".repeat(300);
+    // per run of 64 lines, short ones then a few long ones: a line's share of the run's lines
+    // is far from its share of the run's height
+    let line = |i: usize| match i % 64 {
+        49..=56 => format!("Long {i} {words}\n"),
+        _ => format!("s{i}\n"),
+    };
+    let text: String = (0..400).map(line).collect();
+    std::fs::write(&file, &text).unwrap();
+    let at = text.find("s304\n").unwrap();
+    let before = {
+        let mut h = harness(vec![file.clone()], &cfg);
+        wait_until(&mut h, "open", started);
+        set_caret(&mut h, at);
+        h.state_mut().viewer().unwrap().ed.view.scroll_to_source(at, 0, 0.0);
+        h.run_steps(2);
+        h.state_mut().set_view_mode(ViewMode::Source);
+        h.run_steps(4);
+        let top = h.state().source_top_line().unwrap();
+        quit(h);
+        top
+    };
+    assert!(before > 200.0, "scrolled: {before}");
+    let mut h = harness(vec![], &cfg);
+    wait_until(&mut h, "restored", |a| started(a) && a.model().is_some());
+    h.run_steps(4);
+    let top = h.state().source_top_line().unwrap();
+    assert!((top.floor() - before.floor()).abs() < 1.0, "top line {top} vs {before}");
+}
+
 /// Codex review of #290: the record is shared by every instance; one quitting after another
 /// turned the setting off does not write it back from its stale copy of the setting.
 #[test]
@@ -336,6 +373,34 @@ fn a_second_instance_respects_the_setting_saved_by_the_first() {
     assert!(!session_file(&cfg).exists());
     quit(b);
     assert!(!session_file(&cfg).exists(), "B follows the saved setting");
+}
+
+/// Issue #299: an instance with a stale copy of the setting that changes another Files setting
+/// does not turn restoring back on (only the changed key is written).
+#[test]
+fn a_stale_instance_changing_another_files_setting_keeps_restore_off() {
+    use markise_ui_egui::prefs::Change;
+    let (cfg, _folder, file) = notes("stale");
+    let mut b = harness(vec![file], &cfg);
+    wait_until(&mut b, "open", started);
+    {
+        let mut a = harness(vec![], &cfg);
+        wait_until(&mut a, "start", started);
+        a.state_mut().set_restore_session(false);
+        a.run_steps(2);
+        quit(a);
+    }
+    let autosave_on = markise_engine::settings::FileSettings {
+        autosave: true,
+        ..b.state().theme_manager().file_settings()
+    };
+    let ctx = b.ctx.clone();
+    b.state_mut().apply_preference(&ctx, Change::Files(autosave_on));
+    b.run_steps(2);
+    quit(b);
+    let saved = markise_engine::settings::Settings::load(&markise_engine::settings::settings_path(&cfg));
+    assert!(saved.files.autosave, "B's change is saved");
+    assert!(!saved.files.restore_session, "A's choice stays");
 }
 
 /// Codex review of #290: Files → Reset to Defaults does not reset the (General) session

@@ -1008,6 +1008,22 @@ impl SourceView {
         self.anchor_off = (y - self.heights.prefix(self.anchor)).max(0.0) as f32;
     }
 
+    /// Scrolls so the (fractional) physical line `line` is at the viewport top. Its item is laid
+    /// out first, so the offset inside it is exact however its lines wrap, and the scroll is
+    /// anchored to that item: items above it laid out later do not move it (issue #299).
+    pub fn scroll_to_line(&mut self, line: f32, ctx: &SourceCtx<'_>, shaper: &mut dyn TextShaper) {
+        if self.items.is_empty() {
+            return;
+        }
+        let text = ctx.doc.text();
+        let l = (line.max(0.0).floor() as usize).min(self.line_count().saturating_sub(1));
+        let i = self.item_at(self.line_start(text, l));
+        self.layout(i, ctx, shaper);
+        let local = self.y_of_line(text, line) - self.item_y(i);
+        self.anchor = i;
+        self.anchor_off = local.max(0.0) as f32;
+    }
+
     pub fn scroll_by(&mut self, dy: f32) {
         let n = self.items.len();
         if n == 0 {

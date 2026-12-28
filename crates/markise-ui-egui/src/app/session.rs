@@ -15,8 +15,10 @@ pub(super) struct SessionRestore {
     /// The start may restore and the last session has not been read yet (nothing was given
     /// to open, nothing was opened yet).
     pub(super) allowed: bool,
-    /// The last session as read, waiting for the settings.
-    waiting: Option<(LastSession, Vec<PathBuf>)>,
+    /// The last session as read (its paths not checked yet), waiting for the settings.
+    waiting: Option<LastSession>,
+    /// Its paths being checked on a thread of their own (issue #299).
+    checking: Option<SessionCheck>,
     /// The document being reopened: its place is applied once it is installed whole.
     doc: Option<SessionDoc>,
     /// The reopened document's revision, caret and top block when its first part was shown
@@ -31,9 +33,38 @@ impl SessionRestore {
             enabled,
             allowed: enabled && nothing_to_open,
             waiting: None,
+            checking: None,
             doc: None,
             seen: None,
         }
+    }
+}
+
+/// How long resolving the last session's paths may take before the restore is given up (an
+/// unavailable network mount can block a path lookup for much longer).
+const SESSION_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The last session's paths being resolved off the UI thread and the recovery worker.
+pub(super) struct SessionCheck {
+    rx: std::sync::mpsc::Receiver<(LastSession, Vec<PathBuf>)>,
+    deadline: Instant,
+}
+
+impl SessionCheck {
+    /// Starts resolving `s` against the state folder `state_dir` ([`LastSession::checked`]);
+    /// `wake` is called when the answer is there.
+    fn start(s: LastSession, state_dir: PathBuf, wake: Wake) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("markise-session-check".into())
+            .spawn(move || {
+                let _ = tx.send(s.checked(&state_dir));
+                wake();
+            });
+        spawned.ok().map(|_| SessionCheck {
+            rx,
+            deadline: Instant::now() + SESSION_CHECK_TIMEOUT,
+        })
     }
 }
 
@@ -93,7 +124,7 @@ impl MarkiseApp {
     }
 
     /// The recovery worker read the last session.
-    pub(super) fn session_read(&mut self, s: Option<(LastSession, Vec<PathBuf>)>) {
+    pub(super) fn session_read(&mut self, s: Option<LastSession>) {
         if std::mem::take(&mut self.session.allowed) {
             self.session.waiting = s;
         }
@@ -103,17 +134,19 @@ impl MarkiseApp {
     pub(super) fn session_cancel(&mut self) {
         self.session.allowed = false;
         self.session.waiting = None;
+        self.session.checking = None;
         self.session.doc = None;
     }
 
     /// The last session is not read or not started yet (the first-launch tutorial waits).
     pub(super) fn session_deciding(&self) -> bool {
-        self.session.allowed || self.session.waiting.is_some()
+        self.session.allowed || self.session.waiting.is_some() || self.session.checking.is_some()
     }
 
     /// Nothing of the restore is outstanding (tests: background settled).
     pub(super) fn session_settled(&self) -> bool {
-        !self.session.allowed && self.session.waiting.is_none() && self.session.doc.is_none()
+        let s = &self.session;
+        !s.allowed && s.waiting.is_none() && s.checking.is_none() && s.doc.is_none()
     }
 
     /// The document being reopened, if any (tests).
@@ -130,15 +163,53 @@ impl MarkiseApp {
         }
         if self.session.waiting.is_some() && self.themes.settings_loaded() {
             let waiting = self.session.waiting.take();
-            if let Some((s, missing)) = waiting
-                && self.themes.file_settings().restore_session
-                && self.doc.is_none()
-                && !self.is_loading()
+            if let Some(s) = waiting
+                && self.session_may_start()
             {
-                self.session_start(s, &missing);
+                self.session_check_start(s);
             }
         }
+        self.session_check_poll();
         self.session_follow_doc();
+    }
+
+    /// Restoring is on and nothing was opened meanwhile.
+    fn session_may_start(&self) -> bool {
+        self.themes.file_settings().restore_session && self.doc.is_none() && !self.is_loading()
+    }
+
+    /// Resolves the last session's paths on a thread of its own: only now that it is restored,
+    /// never on the recovery worker (issue #299).
+    fn session_check_start(&mut self, s: LastSession) {
+        let Some(state) = self.state_dir() else { return };
+        self.session.checking = SessionCheck::start(s, state, self.wake_handle());
+    }
+
+    /// The paths are resolved: the restore starts; they did not answer in time: it is given up.
+    fn session_check_poll(&mut self) {
+        let Some(c) = self.session.checking.as_ref() else {
+            return;
+        };
+        match c.rx.try_recv() {
+            Ok((s, missing)) => {
+                self.session.checking = None;
+                if self.session_may_start() {
+                    self.session_start(s, &missing);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) if Instant::now() < c.deadline => {
+                let left = c.deadline.saturating_duration_since(Instant::now());
+                if let Some(ctx) = &self.ctx {
+                    ctx.request_repaint_after(left);
+                }
+            }
+            Err(_) => {
+                self.session.checking = None;
+                self.banner = Some(Banner::Info(
+                    "The last session was not reopened: its files did not answer in time.".into(),
+                ));
+            }
+        }
     }
 
     fn session_start(&mut self, s: LastSession, missing: &[PathBuf]) {

@@ -764,8 +764,14 @@ impl ThemeManager {
     pub fn file_settings(&self) -> markise_engine::settings::FileSettings {
         self.settings.files
     }
+    /// Changes the file settings; persisted like the other settings. `restoreSession` is
+    /// written only when it changes (the `files` patch leaves it alone), so a stale copy never
+    /// overwrites another instance's choice (issue #299).
     pub fn set_file_settings(&mut self, value: markise_engine::settings::FileSettings) {
         self.chose_files = true;
+        if value.restore_session != self.settings.files.restore_session {
+            self.dirty.restore_session = Some(value.restore_session);
+        }
         self.settings.files = value;
         self.dirty.files = Some(value);
         self.schedule_save();

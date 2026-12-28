@@ -436,6 +436,18 @@ impl EditorView {
         pane.view.frame(vh, margin, &ctx, shaper)
     }
 
+    /// Scrolls the source view so the physical line `line` is at its top, placed on the line's
+    /// laid-out item (see [`SourceView::scroll_to_line`]).
+    pub fn source_scroll_to_line(&mut self, line: f32, shaper: &mut dyn TextShaper) {
+        let Some(pane) = self.source.as_mut() else { return };
+        let ctx = SourceCtx {
+            doc: self.session.doc_arc(),
+            model: Some(self.view.model()),
+            highlights: &**self.view.highlights(),
+        };
+        pane.view.scroll_to_line(line, &ctx, shaper);
+    }
+
     /// Scrolls the source view so the caret is visible in a viewport `vh` tall.
     pub fn source_scroll_to_caret(&mut self, vh: f32, shaper: &mut dyn TextShaper) {
         let Some(r) = self.source_caret_rect(shaper) else {
